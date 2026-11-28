@@ -7,6 +7,7 @@ import {guestHubCheckInPolicyKey} from "@/platform/config/guest-hub-check-in-pol
 import {authContextForAccount} from "@/platform/authz/account-context";
 import {reviewGuestHubIssue,issueGuestHubLink} from "@/modules/guest-hub/application/guest-hub-service";
 import {visitGuestHubLink} from "@/modules/guest-hub/application/guest-hub-visit";
+import {readGuestHubWorkspace} from "@/modules/guest-hub/application/guest-hub-workspace";
 import {reviewGuestHubProfileGrant,recordGuestHubProfileGrant,recoverGuestHubProfileGrant} from "@/modules/guest-hub/application/guest-hub-profile-grants";
 import {viewGuestHubProfile,reviewGuestHubProfile,submitGuestHubProfile,recoverGuestHubProfile} from "@/modules/guest-hub/application/guest-hub-profile";
 import {GuestHubProfileAccessError,GuestHubProfileConflictError,guestHubProfilePolicyKey} from "@/modules/guest-hub/domain/guest-hub-profile-policy";
@@ -34,7 +35,7 @@ beforeAll(async()=>{
 afterAll(async()=>{try{if(financial)await financial.assertPreserved(organizations);if(originalSource)expect(await sourceWitness()).toBe(originalSource);}finally{await db?.$disconnect();await admin?.$disconnect();}});
 describe("actual signed form grants and encrypted native reservation profiles",()=>{
  it("requires the original approved profile before the authorized reservation check-in", async () => {
-  const { fixture, capability, visit } = await fresh();
+  const { fixture, issued: originalLink, capability, visit } = await fresh();
   const { organizationId, account, person, property, reservation } = fixture;
   await withTenant(db, organizationId, async tx => {
    const permission = await tx.permission.findFirstOrThrow({ where: { organizationId, key: "reservation:edit" } });
@@ -57,6 +58,10 @@ describe("actual signed form grants and encrypted native reservation profiles",(
     ...command, status: "GUEST_PREPARATION", expectedVersion: initial.version, idempotencyKey: randomUUID()
    }, { db, requestId });
    const checkIn = { ...command, status: "CHECKED_IN", expectedVersion: preparing.version, idempotencyKey: randomUUID() };
+   const staffStatus = () => readGuestHubWorkspace(operator, { reservationId: reservation.id }, deps());
+   const pending = await staffStatus();
+   expect(pending.checkIn).toEqual({ ready: false, requirements: [{ form: "PROFILE", complete: false }] });
+   expect(pending.items.find(item => item.id === originalLink.id)?.lastOpenedAt).toBeNull();
    expect((await visitGuestHubLink(capability, visit)).home.checkInReadiness)
     .toEqual({ ready: false, requirements: [{ form: "PROFILE", complete: false }] });
    await expect(changeReservation(operator, checkIn, { db, requestId })).rejects.toThrow("guest_check_in_requirements_pending");
@@ -68,7 +73,15 @@ describe("actual signed form grants and encrypted native reservation profiles",(
    const readiness = (await visitGuestHubLink(capability, visit)).home.checkInReadiness;
    expect(readiness).toEqual({ ready: true, requirements: [{ form: "PROFILE", complete: true }] });
    expect(JSON.stringify(readiness)).not.toContain("owned-check-in@example.test");
+   const completed = await staffStatus();
+   expect(completed.checkIn).toEqual(readiness);
+   expect(completed.items.find(item => item.id === originalLink.id)?.lastOpenedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
+   expect(JSON.stringify(completed.checkIn)).not.toContain("owned-check-in@example.test");
    expect(await changeReservation(operator, checkIn, { db, requestId })).toMatchObject({ id: reservation.id, status: "CHECKED_IN", version: preparing.version + 1 });
+   await withTenant(db, organizationId, tx => tx.roleAssignment.update({
+    where: { id: fixture.grants["guest_hub_profile:view"] }, data: { archivedAt: new Date() }
+   }));
+   expect((await staffStatus()).checkIn).toBeUndefined();
   } finally {
    vi.unstubAllEnvs();
   }

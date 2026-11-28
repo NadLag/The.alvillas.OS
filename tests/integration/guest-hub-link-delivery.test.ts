@@ -72,6 +72,8 @@ it("shares only the reviewed original contact and retains a single native email 
   }
   const receipt = await queue(issued.id);
   expect(await queue(issued.id)).toEqual(receipt);
+  const staffStatus = () => readGuestHubWorkspace(ctx, { reservationId: reservation.id }, deps);
+  expect((await staffStatus()).items.find(item => item.id === issued.id)?.emailStatus).toBe("QUEUED");
   const events = () => withTenant(db, organizationId, tx => tx.outboxEvent.findMany({ where: { organizationId, type: guestLinkEmailEvent }, orderBy: { occurredAt: "asc" } }));
   const pending = await events();
   expect(pending).toHaveLength(1);
@@ -85,6 +87,7 @@ it("shares only the reviewed original contact and retains a single native email 
   expect(sent[0].to).toBe(email);
   expect(sent[0].locale).toBe("fr");
   expect(sent[0].text?.includes(issued.token)).toBe(true);
+  expect((await staffStatus()).items.find(item => item.id === issued.id)?.emailStatus).toBe("ACCEPTED");
 
   const withdrawn = await issue();
   await queue(withdrawn.id);
@@ -98,4 +101,5 @@ it("shares only the reviewed original contact and retains a single native email 
   expect(sent).toHaveLength(1);
   expect(await withTenant(db, organizationId, tx => tx.notificationDelivery.findFirstOrThrow({ where: { organizationId, eventId: second.id } })))
     .toMatchObject({ status: "SUPPRESSED", errorCode: "preferences_or_access_changed" });
+  expect((await staffStatus()).items.find(item => item.id === withdrawn.id)?.emailStatus).toBe("SUPPRESSED");
 });

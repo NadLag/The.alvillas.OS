@@ -6312,6 +6312,22 @@
     }
   },
   "GuestLinkManagement": {
+    "progress": {
+      "refresh": "Refresh guest status",
+      "pending": "Required forms are still pending.",
+      "ready": "Required forms are complete.",
+      "lastOpened": "Guest last opened the link on {date} UTC",
+      "neverOpened": "The guest has not opened this link yet.",
+      "email": {
+        "QUEUED": "Email queued",
+        "ACCEPTED": "Email accepted by the provider",
+        "DELIVERED": "Email delivered",
+        "FAILED": "Email delivery failed",
+        "SUPPRESSED": "Email delivery withheld",
+        "BOUNCED": "Email bounced",
+        "COMPLAINED": "Recipient reported this email"
+      }
+    },
     "eyebrow": "Guest experience",
     "title": "Guest access",
     "guidance": "Manage private stay links for this reservation. Creating a link does not send it to the guest.",

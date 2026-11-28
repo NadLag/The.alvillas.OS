@@ -1,5 +1,6 @@
 import {Prisma} from "@prisma/client";
 import type {TenantTransaction} from "@/platform/db/tenant";
+import { guestLinkEmailEvent, guestLinkEmailKey } from "@/platform/events/guest-link-email";
 
 export type GuestHubNativeSource={
  propertyName:string;photoUrls:Prisma.JsonValue;adultCount:number;childCount:number;reservationId:string;propertyId:string;guestId:string;reservationStatus:string;bookingSource:string;sourceAvailable:boolean;checkIn:Date;checkOut:Date;timezone:string;
@@ -31,6 +32,22 @@ export class GuestHubRepository{
   return this.tx.reservation.findFirst({
    where: { organizationId: this.organizationId, id: reservationId, guestId, archivedAt: null },
    select: { guestEmail: true, guestPhone: true, guestPreferredLocale: true }
+  });
+ }
+ latestOpenings(propertyId: string, linkIds: string[], asOf: Date) {
+  return this.tx.auditLog.groupBy({
+   by: ["resourceId"], _max: { occurredAt: true },
+   where: { organizationId: this.organizationId, propertyScopeId: propertyId, resourceType: "guest_hub",
+    resourceId: { in: linkIds }, actorId: null, action: "guest_hub.link_opened", occurredAt: { lte: asOf } }
+  });
+ }
+ emailDeliveries(linkIds: string[]) {
+  return this.tx.outboxEvent.findMany({
+   where: { organizationId: this.organizationId, type: guestLinkEmailEvent, idempotencyKey: { in: linkIds.map(guestLinkEmailKey) } },
+   select: { idempotencyKey: true, status: true, notificationDeliveries: {
+    where: { organizationId: this.organizationId, channel: "email", deliveryKey: "email", kind: "guest_hub.private_link" },
+    select: { status: true }, take: 1
+   } }
   });
  }
  byNonce(commandKey:string){return this.tx.guestHubLink.findFirst({where:{organizationId:this.organizationId,commandKey}});}

@@ -6312,6 +6312,22 @@
     }
   },
   "GuestLinkManagement": {
+    "progress": {
+      "refresh": "Actualiser le statut du voyageur",
+      "pending": "Des formulaires obligatoires restent à compléter.",
+      "ready": "Les formulaires obligatoires sont complets.",
+      "lastOpened": "Dernière ouverture du lien par le voyageur le {date} UTC",
+      "neverOpened": "Le voyageur n’a pas encore ouvert ce lien.",
+      "email": {
+        "QUEUED": "E-mail en attente d’envoi",
+        "ACCEPTED": "E-mail accepté par le prestataire",
+        "DELIVERED": "E-mail distribué",
+        "FAILED": "Échec de l’envoi de l’e-mail",
+        "SUPPRESSED": "Envoi de l’e-mail bloqué",
+        "BOUNCED": "E-mail rejeté par le serveur destinataire",
+        "COMPLAINED": "E-mail signalé par le destinataire"
+      }
+    },
     "eyebrow": "Expérience voyageur",
     "title": "Accès voyageur",
     "guidance": "Gérez les liens privés de ce séjour. La création d’un lien ne l’envoie pas au voyageur.",

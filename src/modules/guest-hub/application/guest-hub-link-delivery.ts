@@ -11,7 +11,7 @@ import { guestHubLinkDeliveryPolicyKey, guestHubLinkDeliveryPolicySchema,
   type GuestHubLinkDeliveryChannel } from "@/platform/config/guest-hub-link-delivery-policy";
 import { withTenant, type TenantTransaction } from "@/platform/db/tenant";
 import { guestHubLinkMessage } from "@/platform/email/guest-hub-link-template";
-import { guestLinkEmailEvent } from "@/platform/events/guest-link-email";
+import { guestLinkEmailEvent, guestLinkEmailKey } from "@/platform/events/guest-link-email";
 import { OutboxRepository } from "@/platform/events/outbox-repository";
 import { jsonbFingerprint } from "@/platform/http/command-fingerprint";
 import { whatsappPhone, whatsappUrl } from "@/platform/notifications/whatsapp";
@@ -36,10 +36,6 @@ function linkAddress(origin: string, locale: string, token: string) {
   const url = new URL(`/${locale}/guest`, base);
   url.hash = token;
   return url.href;
-}
-
-function emailKey(linkId: string) {
-  return `guest-hub-link-email:${linkId}`;
 }
 
 export async function guestHubLinkDeliverySettings(tx: TenantTransaction, organizationId: string, scopes: ConfigScopeCandidate[], now: Date) {
@@ -99,7 +95,7 @@ export async function admitGuestHubLinkDelivery(actor: AccountActorContext, raw:
     const { row, now } = prepared, outbox = new OutboxRepository(tx, actor.organizationId);
     const metadata = { linkId: row.id, reservationId: row.reservationId, channel: input.channel };
     if (input.channel === "EMAIL") {
-      const prior = await outbox.byIdempotencyKey(emailKey(row.id));
+      const prior = await outbox.byIdempotencyKey(guestLinkEmailKey(row.id));
       if (prior) {
         const payload = emailPayload.parse(prior.payload);
         if (prior.type !== guestLinkEmailEvent || payload.actorId !== actor.actorId || payload.linkId !== row.id) throw new GuestHubConflictError();
@@ -108,7 +104,7 @@ export async function admitGuestHubLinkDelivery(actor: AccountActorContext, raw:
       }
       await outbox.append(guestLinkEmailEvent, { linkId: row.id, actorId: actor.actorId,
         authority: captureAuthorizationCap(actor.authContext), reviewFingerprint: input.reviewFingerprint,
-        kind: "guest_hub.private_link", channel: "email" }, emailKey(row.id), now);
+        kind: "guest_hub.private_link", channel: "email" }, guestLinkEmailKey(row.id), now);
     }
     await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.actorId,
       action: input.channel === "EMAIL" ? guestLinkEmailEvent : "guest_hub.link_whatsapp_prepared",
@@ -123,7 +119,7 @@ export async function resolveGuestHubLinkEmail(tx: TenantTransaction, event: Out
   if (event.type !== guestLinkEmailEvent) throw new GuestHubLinkDeliveryAccessError();
   const payload = emailPayload.parse(event.payload);
   const authority = restoreAuthorizationCap(payload.authority);
-  if (event.idempotencyKey !== emailKey(payload.linkId) || authority.organizationId !== event.organizationId || authority.userAccountId !== payload.actorId) {
+  if (event.idempotencyKey !== guestLinkEmailKey(payload.linkId) || authority.organizationId !== event.organizationId || authority.userAccountId !== payload.actorId) {
     throw new GuestHubLinkDeliveryAccessError();
   }
   const actor = { organizationId: event.organizationId, actorId: payload.actorId, authContext: authority };
