@@ -16,6 +16,7 @@ import {nativeInventoryMovementResources} from "@/platform/inventory/movement-re
 import {nativeInventoryReorderResources,nativeInventoryAutomationAuditResources} from "@/platform/inventory/reorder-resource";
 
 export type FinancialAuditResource = NativeFinancialResource & { inventorySources?:readonly Resource[]; attachmentSource?: NativeFinancialResource; attachmentRootId?: string; attachmentChecks?: readonly CurrentAuthorityCheck[]; externalPayment?: ExternalPaymentFinancialSources };
+import { ownerPayoutResource } from "@/platform/authz/financial-resource";
 
 export type AuditHistoryFilters = {
   action?: string;
@@ -199,5 +200,12 @@ export class AuditRepository {
         property: { select: { city: true, cityId: true, region: true, regionId: true, timezone: true } } } });
     const purchases=await new FinancialTransactionResourceRepository(this.tx,this.organizationId).purchaseDisclosures(ids);
     return new Map(rows.map(row => {const resource=expenseResource(this.organizationId,{...row.property,id:row.propertyId},{...row,amount:row.amount.toString()}),purchase=purchases.get(row.id);return[row.id,{...resource,...purchase?{personalExpenseSources:purchase}:{}}];}));
+  }
+  async payoutResources(ids:string[]):Promise<Map<string,Resource>>{
+    if(!ids.length)return new Map();
+    const rows=await this.tx.ownerPayout.findMany({where:{organizationId:this.organizationId,id:{in:ids}},
+      select:{id:true,ownerId:true,propertyId:true,reservationId:true,amount:true,state:true,createdBy:true,createdAt:true,paidAt:true,
+        property:{select:{cityId:true,regionId:true}}}});
+    return new Map(rows.map(row=>[row.id,ownerPayoutResource(this.organizationId,row,row.property)]));
   }
 }

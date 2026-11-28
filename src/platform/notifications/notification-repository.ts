@@ -110,7 +110,7 @@ export class NotificationRepository {
     const approval = input.kind === "approval_requested" ? await this.tx.approvalRequest.findFirst({ where: { organizationId: this.organizationId, id: input.targetId },
       include: { recipients: true, financialStages: { orderBy: { position: "asc" }, include: { recipients: true } } } }) : null;
     const stage = approval?.financialStages.find(stage => stage.state === "PENDING");
-    if ((approval?.expenseId||approval?.invoiceSubmissionId||approval?.employeeSubmissionId) && (!stage || approval.state !== "PENDING")) return this.finish(event.id, batch);
+    if ((approval?.expenseId||approval?.invoiceSubmissionId||approval?.employeeSubmissionId||approval?.payoutId) && (!stage || approval.state !== "PENDING")) return this.finish(event.id, batch);
     const approvalRecipients = stage?.recipients ?? approval?.recipients;
     const routingKey = JSON.stringify([input.kind, target.propertyId, event.occurredAt]);
     let routing:NotificationRouting;
@@ -558,7 +558,7 @@ export class NotificationRepository {
     const approvals = approvalIds.length ? await this.tx.approvalRequest.findMany({ where: { organizationId: this.organizationId, id: { in: approvalIds },
       OR: [{ invoiceSubmissionId: { not: null } },{employeeSubmissionId:{not:null}}, { invoiceSubmissionId: null, property: { archivedAt: null } }] },
       include:approvalInclude }) : [];
-    const approvalReader = readerId && approvals.some(row => row.invoiceSubmissionId||row.employeeSubmissionId) ? await authContextForAccountInTransaction(this.tx, this.organizationId, readerId) : null;
+    const approvalReader = readerId && approvals.some(row => row.invoiceSubmissionId||row.employeeSubmissionId||row.payoutId) ? await authContextForAccountInTransaction(this.tx, this.organizationId, readerId) : null;
     for (const row of approvals) {
       if(row.employeeSubmission?.withdrawal)continue;
       const lineSource=Boolean(row.invoiceSubmissionId||row.employeeSubmissionId),active = row.financialStages.find(stage => stage.state === "PENDING");
@@ -568,6 +568,7 @@ export class NotificationRepository {
       const shown = ownStage ?? active ?? row.financialStages.at(-1);
       if (lineSource && !shown) continue;
       const resource = approvalResource(row, shown?.ownerId, shown);
+      if (readerId && row.payoutId && (!approvalReader || !authorizeApprovalResource(approvalReader, "view", resource))) continue;
       if(readerId&&row.employeeSubmissionId&&shown?.employeeCost?.propertyId===null&&(!approvalReader||!authorizeApprovalResource(approvalReader,"view",resource)))continue;
       targets.set(row.id, lineSource ? resource : { ...resource, assignedUserAccountId: row.requestedBy });
     }
@@ -615,7 +616,7 @@ export class NotificationRepository {
     const row = await this.tx.approvalRequest.findFirst({ where: { organizationId: this.organizationId, id: approvalId },
       include: { employeeSubmission:{select:{withdrawal:true}},recipients: true, financialStages: { orderBy: { position: "asc" }, include: { recipients: true } } } });
     if (!row || row.state !== "PENDING"||row.employeeSubmission?.withdrawal) return false;
-    if (!row.expenseId && !row.invoiceSubmissionId&&!row.employeeSubmissionId) return row.recipients.some(recipient => recipient.userAccountId === recipientId);
+    if (!row.expenseId && !row.invoiceSubmissionId&&!row.employeeSubmissionId&&!row.payoutId) return row.recipients.some(recipient => recipient.userAccountId === recipientId);
     const stage = row.financialStages.find(stage => stage.state === "PENDING");
     if (!stage || !sourceEventId || !stage.recipients.some(recipient => recipient.userAccountId === recipientId)) return false;
     const event = await this.tx.outboxEvent.findFirst({ where: { organizationId: this.organizationId, id: sourceEventId, type: notificationEventType } });
