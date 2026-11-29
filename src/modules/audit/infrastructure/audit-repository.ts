@@ -11,12 +11,13 @@ import { externalPaymentSourceSchema } from "@/platform/ledger/external-payment-
 import { Money } from "@/platform/money/money";
 import { externalPaymentFinancialSources, type ExternalPaymentFinancialSources } from "@/platform/authz/external-payment-resource";
 import { expenseResource } from "@/platform/authz/expense-resource";
+import { ownerPayoutResource } from "@/platform/authz/financial-resource";
 import {nativeInventoryLocationResources} from "@/platform/inventory/location-resource";
 import {nativeInventoryMovementResources} from "@/platform/inventory/movement-resource";
+import {nativeLaundryBatchResources} from "@/platform/inventory/laundry-resource";
 import {nativeInventoryReorderResources,nativeInventoryAutomationAuditResources} from "@/platform/inventory/reorder-resource";
 
-export type FinancialAuditResource = NativeFinancialResource & { inventorySources?:readonly Resource[]; attachmentSource?: NativeFinancialResource; attachmentRootId?: string; attachmentChecks?: readonly CurrentAuthorityCheck[]; externalPayment?: ExternalPaymentFinancialSources };
-import { ownerPayoutResource } from "@/platform/authz/financial-resource";
+export type FinancialAuditResource = NativeFinancialResource & { inventorySources?:readonly Resource[]; laundrySupplier?:Resource; attachmentSource?: NativeFinancialResource; attachmentRootId?: string; attachmentChecks?: readonly CurrentAuthorityCheck[]; externalPayment?: ExternalPaymentFinancialSources };
 
 export type AuditHistoryFilters = {
   action?: string;
@@ -81,6 +82,7 @@ export class AuditRepository {
   inventoryAutomationResources(ids:string[]){return nativeInventoryAutomationAuditResources(this.tx,this.organizationId,ids);}
   inventoryReorderResources(ids:string[]){return nativeInventoryReorderResources(this.tx,this.organizationId,ids);}
   inventoryMovementResources(ids:string[]){return nativeInventoryMovementResources(this.tx,this.organizationId,ids);}
+  laundryBatchResources(ids:string[],type:"laundry_batch"|"laundry_batch_event"){return nativeLaundryBatchResources(this.tx,this.organizationId,ids,type);}
   inventoryLocationResources(ids:string[]){return nativeInventoryLocationResources(this.tx,this.organizationId,ids);}
   constructor(
     private readonly tx: TenantTransaction,
