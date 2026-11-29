@@ -7,6 +7,9 @@ import {bootstrapOrganizationId} from "@/platform/identity/bootstrap";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {guestHubIssueCommandSchema,guestHubRevokeCommandSchema,guestHubRecoveryResultSchema,guestHubPublicViewSchema} from "@/modules/guest-hub/domain/guest-hub-contract";
 import {guestHubLinkPolicyKey} from "@/modules/guest-hub/domain/guest-hub-policy";
+import { guestHubLinkDeliveryPolicyKey } from "@/platform/config/guest-hub-link-delivery-policy";
+import { guestHubPropertyInformationKey } from "@/platform/config/guest-hub-property-information";
+import { protectGuestHubPropertyInformation } from "@/platform/config/guest-hub-property-information-encryption";
 import {prepareNativeGuestHubBrowserFixture,openNativeGuestHubWorkspace,nativeGuestHubResponse,retainNativeGuestHubResponses} from "./support/guest-hub-fixture";
 import {e2eEmail,ensureE2EAccount,waitForE2EAdminLoginWindow,completeE2EAdminMfa} from "./support/auth";
 import {nativeLeadBrowserFinancial,privateNativeLeadBrowserStorage} from "./support/crm-document-fixtures";
@@ -31,6 +34,23 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
   await ensureE2EAccount(email,password,{permissionKeys:[],page});const account=await withTenant(db,bootstrapOrganizationId,tx=>tx.userAccount.findUniqueOrThrow({where:{organizationId_email:{organizationId:bootstrapOrganizationId,email}}}));
   await page.goto("/en/login");await waitForE2EAdminLoginWindow(page,email);await page.getByTestId("login-email").fill(email);await page.getByTestId("login-password").fill(password);await page.getByTestId("login-submit").click();await Promise.all([page.waitForURL(/\/en\/app/u,{timeout:30000}),completeE2EAdminMfa(page,email)]);
   const financial=await nativeLeadBrowserFinancial(db),fixture=await prepareNativeGuestHubBrowserFixture({organizationId:bootstrapOrganizationId,accountId:account.id,personId:account.personId,guestLocale:locale,output:info.outputPath("native-guest-hub-fixture.private.json")}),origin=new URL(page.url()).origin,scope=fixture.organizationId+"."+account.id,nonceRoot="alvillas:guest-hub:"+scope+":"+fixture.reservation.id,issueKey=nonceRoot+":issue",reason="Explicit native Guest Hub access "+locale+" "+randomUUID();
+  const guestInformation = { supportPhone: "+212612345678", instructions: { en: "Meet at reception", fr: "Rendez-vous à la réception", ar: "توجه إلى الاستقبال" }, wifi: { network: "Owned test Wi-Fi", password: randomUUID() } };
+  await withTenant(db, fixture.organizationId, tx => new ConfigRuleRepository(tx, fixture.organizationId).createVersion({
+    key: guestHubPropertyInformationKey, scopeType: "property", scopeId: fixture.property.id, createdBy: account.id,
+    effectiveFrom: new Date("2020-01-01"), value: protectGuestHubPropertyInformation(guestInformation, fixture.organizationId, fixture.property.id),
+    reason: "Publish synthetic villa details for the original Guest Hub journey"
+  }));
+  if (locale === "ar") {
+    await withTenant(db, fixture.organizationId, async tx => {
+      await tx.reservation.update({ where: { id: fixture.reservation.id }, data: { guestPhone: "+212612345678" } });
+      await new ConfigRuleRepository(tx, fixture.organizationId).createVersion({
+        key: guestHubLinkDeliveryPolicyKey, scopeType: "property", scopeId: fixture.property.id, createdBy: account.id,
+        effectiveFrom: new Date("2020-01-01"), value: {
+          source: "ORIGINAL_RESERVATION_CONTACT", channels: ["WHATSAPP"], approval_reference: "Synthetic browser acceptance"
+        }, reason: "Allow a manual WhatsApp draft for the synthetic original reservation"
+      });
+    });
+  }
   if(info.project.name==="field-mobile")await page.setViewportSize({width:360,height:800});
   await openNativeGuestHubWorkspace(page,fixture.reservation.id,async()=>{await page.goto(`/${locale}/app/reservations/${fixture.reservation.id}`);await page.getByTestId("reservation-guest-access").click();});
   const panel=page.getByTestId("guest-link-manager"),form=page.getByTestId("guest-link-form"),history=page.getByTestId("guest-link-history");await expect(form).toBeVisible();await expect(history).toContainText(t.empty);expect(await page.evaluate(()=>document.documentElement.dir)).toBe(locale==="ar"?"rtl":"ltr");
@@ -49,8 +69,33 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
   const original=await withTenant(db,fixture.organizationId,async tx=>{const rows=await tx.guestHubLink.findMany({where:{reservationId:fixture.reservation.id}});expect(rows).toHaveLength(1);expect(rows[0].commandKey===nonce).toBe(true);expect(await tx.outboxEvent.count({where:{id:rows[0].outboxEventId,type:"guest_hub.link_issued"}})).toBe(1);expect(await tx.auditLog.count({where:{resourceId:rows[0].id,action:"guest_hub.link_issued"}})).toBe(1);return rows[0];});
   // Exercise the actual browser clipboard action. The authenticated response supplies only the original bearer.
   await context.grantPermissions(["clipboard-read","clipboard-write"],{origin});const copy=response(page,"issue/recover").then(async result=>{expect(result.status()).toBe(200);return guestHubRecoveryResultSchema.parse(await result.json());});const[,copied]=await Promise.all([page.getByTestId("guest-link-copy").click(),copy]);if(!copied.recorded||!copied.token)throw Error("Actual original guest capability required");const token=copied.token;expect(copied.id).toBe(original.id);await expect(page.getByTestId("guest-link-status")).toContainText(t.notices.copied);const shared=await page.evaluate(()=>navigator.clipboard.readText());expect(shared===origin+"/"+locale+"/guest#"+token).toBe(true);await privateStorage(page,[token,reason]);
+  if (locale === "ar") {
+    const delivery = messages.ar.GuestLinkDelivery;
+    await expect(page.getByTestId("guest-link-last-opened")).toHaveText(t.progress.neverOpened);
+    await page.getByTestId("guest-link-delivery-open").click();
+    const deliveryPanel = page.getByTestId("guest-link-delivery-panel");
+    const [contactReview] = await Promise.all([response(page, "delivery/review"), deliveryPanel.getByRole("button", { name: delivery.whatsapp, exact: true }).click()]);
+    expect(contactReview.status()).toBe(200);
+    await expect(deliveryPanel).toContainText("5678");
+    await expect(deliveryPanel).not.toContainText("+212612345678");
+    const [draft] = await Promise.all([response(page, "delivery/admit"), deliveryPanel.getByRole("button", { name: delivery.prepareWhatsapp, exact: true }).click()]);
+    expect(draft.status()).toBe(200);
+    const href = await deliveryPanel.getByRole("link", { name: delivery.openWhatsapp, exact: true }).getAttribute("href");
+    const target = new URL(href ?? "https://missing.invalid");
+    expect(target.origin).toBe("https://wa.me");
+    expect(target.pathname).toBe("/212612345678");
+    expect(target.searchParams.get("text")?.includes(`/ar/guest#${token}`)).toBe(true);
+    await expect(deliveryPanel.getByRole("link", { name: delivery.openWhatsapp, exact: true })).toHaveAttribute("rel", "noopener noreferrer");
+    await deliveryPanel.getByRole("button", { name: delivery.close, exact: true }).click();
+    await expect(deliveryPanel).toHaveCount(0);
+    await privateStorage(page, [token, "+212612345678"]);
+  }
   expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   let photoRequests=0;await visitor.route("https://photos.example.test/**",async route=>{photoRequests++;expect(route.request().url().includes(token)).toBe(false);const headers=await route.request().allHeaders();expect(headers.referer).toBeUndefined();expect(headers.cookie).toBeUndefined();await route.fulfill({status:200,contentType:"image/png",headers:{"Cache-Control":"private, no-store"},body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=","base64")});});const guest=await visitor.newPage();guest.on("pageerror",error=>errors.push(error.name));await guest.bringToFront();let opened=response(guest,"visit");await guest.goto(shared);expect((await opened).status()).toBe(200);const record=guest.getByTestId("guest-access-record");await expect(record.locator("time")).toHaveCount(2);await expect(guest).toHaveURL(new RegExp("/"+locale+"/guest/"+original.id+"$","u"));expect(await guest.evaluate(()=>location.hash)).toBe("");await expect(guest.getByTestId("guest-stay-home")).toContainText(fixture.property.name);await expect(guest.getByTestId("guest-stay-stage")).toContainText(messages[locale].GuestStay.calendarStage.UPCOMING);const image=guest.getByTestId("guest-stay-photo").locator("img");await expect(image).toBeVisible();await expect.poll(()=>image.evaluate(node=>(node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);expect(photoRequests).toBeGreaterThan(0);
+  const guestDetails = guest.getByTestId("guest-property-information");
+  await expect(guestDetails).toContainText(guestInformation.instructions[locale]);
+  await expect(guestDetails.getByRole("link")).toHaveAttribute("href", `tel:${guestInformation.supportPhone}`);
+  await expect(guestDetails).not.toContainText(guestInformation.wifi.network);
   const cookies=await visitor.cookies(origin+"/api/guest-hub/links/"+original.id+"/visit"),cookie=cookies.find(value=>value.name.endsWith(original.id));if(!cookie)throw Error("Actual essential scoped Guest Hub cookie required");expect(cookie.value===token).toBe(true);expect({httpOnly:cookie.httpOnly,sameSite:cookie.sameSite,path:cookie.path,expires:cookie.expires}).toEqual({httpOnly:true,sameSite:"Strict",path:"/api/guest-hub/links/"+original.id,expires:-1});expect(await guest.evaluate(()=>document.cookie.includes("alvillas_guest"))).toBe(false);
   opened=response(guest,"links/"+original.id+"/visit");await guest.reload();expect((await opened).status()).toBe(200);await expect(record.locator("time")).toHaveCount(2);await privateStorage(guest,[token,reason]);expect(await guest.evaluate(async()=>{const value:unknown=await(await fetch("/api/auth/session")).json();return Boolean(value&&typeof value==="object"&&"user"in value&&value.user);})).toBe(false);
   const otherLocale=locale==="ar"?"en":"ar";opened=response(guest,"links/"+original.id+"/visit");await guest.getByRole("link",{name:messages[locale].GuestAccess.languages[otherLocale],exact:true}).click();expect((await opened).status()).toBe(200);expect(await guest.evaluate(()=>document.documentElement.dir)).toBe(otherLocale==="ar"?"rtl":"ltr");await expect(guest.getByTestId("guest-stay-home")).toContainText(fixture.property.name);opened=response(guest,"links/"+original.id+"/visit");await guest.getByRole("link",{name:messages[otherLocale].GuestAccess.languages[locale],exact:true}).click();expect((await opened).status()).toBe(200);expect(await guest.evaluate(()=>document.documentElement.dir)).toBe(locale==="ar"?"rtl":"ltr");const foreign=await visitor.request.post("/api/guest-hub/links/"+randomUUID()+"/visit",{headers:{Origin:origin},data:{}});expect(foreign.status()).toBe(404);expect((await visitor.cookies(origin+"/api/guest-hub/links/"+original.id+"/visit")).find(value=>value.name===cookie.name)?.value===token).toBe(true);
@@ -60,7 +105,16 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
    await withTenant(db,fixture.organizationId,tx=>new ConfigRuleRepository(tx,fixture.organizationId).createVersion({key:"guest_hub.presentation",scopeType:"property",scopeId:fixture.property.id,createdBy:account.id,effectiveFrom:new Date("2020-01-01"),value:{source:"NATIVE_GUEST_STAY_PRESENTATION",public_image_origins:[]},reason:"Actual public photo approval withdrawal in the native guest home"}));opened=response(guest,"links/"+original.id+"/visit");await guest.getByTestId("guest-access-refresh").click();expect((await opened).status()).toBe(200);await expect(guest.getByTestId("guest-stay-photo").locator("img")).toHaveCount(0);await expect(guest.getByTestId("guest-stay-photo").getByRole("img")).toBeVisible();
    await withTenant(db,fixture.organizationId,tx=>new ConfigRuleRepository(tx,fixture.organizationId).createVersion({key:guestHubLinkPolicyKey,scopeType:"property",scopeId:fixture.property.id,createdBy:account.id,effectiveFrom:new Date("2020-01-01"),value:{...fixture.policy,checkout_grace_seconds:0},reason:"Actual later tightening retains the immutable original capability"}));opened=response(guest,"links/"+original.id+"/visit");await guest.getByTestId("guest-access-refresh").click();const tighter=guestHubPublicViewSchema.parse(await(await opened).json());expect(new Date(tighter.expiresAt).getTime()).toBe(new Date(original.expiresAt).getTime()-3600000);await expect(record.locator("time")).toHaveCount(2);
   }
-  await page.bringToFront();await expect(page.getByTestId("guest-link-revoke")).toBeVisible();await page.getByTestId("guest-link-revoke").click();await form.getByRole("textbox").fill(reason);reviewed=response(page,"revoke/review");await page.getByTestId("guest-link-review").click();expect((await reviewed).status()).toBe(200);await expect(page.getByTestId("guest-link-review-record")).toContainText(reason);
+  await page.bringToFront();
+  if (locale === "ar") {
+    const refresh = page.getByTestId("guest-link-refresh-status");
+    await expect(refresh).toBeEnabled();
+    await refresh.click();
+    const lastOpened = page.getByTestId("guest-link-last-opened");
+    await expect(lastOpened).toBeVisible();
+    await expect(lastOpened).not.toHaveText(t.progress.neverOpened);
+  }
+  await expect(page.getByTestId("guest-link-revoke")).toBeVisible();await page.getByTestId("guest-link-revoke").click();await form.getByRole("textbox").fill(reason);reviewed=response(page,"revoke/review");await page.getByTestId("guest-link-review").click();expect((await reviewed).status()).toBe(200);await expect(page.getByTestId("guest-link-review-record")).toContainText(reason);
   const revoked=acknowledgementBarrier();let revokeSends=0,revokeNonce:string|null=null;await page.route("**/api/guest-hub/revoke/admit",async route=>{try{const command=guestHubRevokeCommandSchema.parse(route.request().postDataJSON());expect(command.linkId).toBe(original.id);revokeNonce=command.idempotencyKey;revokeSends++;expect(await forwardBrowserPostOnce(route.request())).toBe(200);await route.abort();revoked.resolve();}catch(error){revoked.reject(error);throw error;}});
   const revokeAttempt=page.waitForRequest(value=>new URL(value.url()).pathname==="/api/guest-hub/revoke/admit"&&value.method()==="POST",{timeout:30000});await page.getByTestId("guest-link-confirm").click();await revokeAttempt;await revoked.promise;await page.unroute("**/api/guest-hub/revoke/admit");await expect(page.getByTestId("guest-link-recover")).toBeVisible();const recoveredRevoke=response(page,"revoke/recover");await page.reload();expect((await recoveredRevoke).status()).toBe(200);await expect(history).toContainText(t.linkStates.REVOKED);await expect(page.getByTestId("guest-link-copy")).toHaveCount(0);expect(revokeSends).toBe(1);expect(await page.evaluate(key=>sessionStorage.getItem(key),nonceRoot+":revoke:"+original.id)).toBeNull();
   await withTenant(db,fixture.organizationId,async tx=>{const rows=await tx.guestHubLinkRevocation.findMany({where:{linkId:original.id}});expect(rows).toHaveLength(1);expect(rows[0].commandKey===revokeNonce).toBe(true);expect(await tx.auditLog.count({where:{resourceId:original.id,action:"guest_hub.link_revoked"}})).toBe(1);expect(await tx.outboxEvent.count({where:{id:rows[0].outboxEventId,type:"guest_hub.link_revoked"}})).toBe(1);expect(await tx.guestHubLink.findUniqueOrThrow({where:{id:original.id}})).toEqual(original);});
