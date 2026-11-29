@@ -33,7 +33,8 @@ beforeAll(async () => {
   await control.$executeRawUnsafe('CREATE DATABASE "' + database + '"');
   const shadow = new URL(url!); shadow.pathname = "/" + database;
   const directory = resolve(".tmp/provenance-upgrade-" + database), migrationRoot = resolve("prisma/migrations"), migrations = readdirSync(migrationRoot, { withFileTypes: true }).filter(item => item.isDirectory()).map(item => item.name).sort(), previous = migrations.filter(name => name < "20261105051500_guest_payment_provenance");
-  if (previous.length !== 168) throw Error("Preserve the complete original migration chain");
+  // The four original native payout migrations precede guest payment provenance.
+  if (previous.length !== 172) throw Error("Preserve the complete original migration chain");
   mkdirSync(directory + "/migrations", { recursive: true }); copyFileSync("prisma/schema.prisma", directory + "/schema.prisma"); copyFileSync(migrationRoot + "/migration_lock.toml", directory + "/migrations/migration_lock.toml");
   for (const name of previous) { mkdirSync(directory + "/migrations/" + name); copyFileSync(migrationRoot + "/" + name + "/migration.sql", directory + "/migrations/" + name + "/migration.sql"); }
   const migrate = (schema: string) => execFileSync(process.execPath, ["node_modules/prisma/build/index.js", "migrate", "deploy", "--schema", schema], { env: { ...process.env, DATABASE_URL: shadow.toString() }, stdio: "pipe" });
