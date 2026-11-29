@@ -112,7 +112,9 @@ test("an Arabic guest books one property-local transfer pickup", async ({ page }
   await fields.getByLabel(ar.Transfers.flightReference, { exact: true }).fill("SYN-2031");
   await expect(orders.getByLabel(ar.GuestServiceOrders.pickupDate, { exact: true })).toHaveValue("2031-05-01");
   await expect(orders.getByLabel(ar.GuestServiceOrders.lastServiceDate, { exact: true })).toHaveCount(0);
+  const reviewed = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/service-orders/review"));
   await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
+  expect((await reviewed).status()).toBe(200);
   const review = orders.getByTestId("guest-service-order-review");
   const pickup = review.getByTestId("transfer-details");
   await expect(pickup.getByText("باب المطار", { exact: true })).toBeVisible();
