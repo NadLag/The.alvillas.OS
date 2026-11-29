@@ -68,7 +68,11 @@ for(const locale of ["en","fr","ar"] as const)test(`Native owner payout review, 
       return{ownerId:owner.id,propertyId:property.id,unrelatedOwnerId:unrelated.id,bankId:bank.id,bankName:bank.name,methodId:method.id,openingId:opening.id,reviewerId:recipient.id,authorId:author.id};
     });
     const workspace=ownerPayoutWorkspacePath(locale,source.ownerId,source.propertyId),purpose=`Dedicated reviewed payout ${suffix}`;
-    await operator.goto(`${origin}${ownerLedgerPath(locale,source.ownerId,source.propertyId)}`);await operator.getByTestId("owner-ledger-payouts").click();
+    await operator.goto(`${origin}${ownerLedgerPath(locale,source.ownerId,source.propertyId)}`);
+    await Promise.all([
+      operator.waitForURL(new URL(workspace, origin).href),
+      operator.getByTestId("owner-ledger-payouts").click()
+    ]);
     await expect(operator.getByTestId("payout-workspace-page")).toBeVisible();await expect(operator.getByTestId("payout-empty")).toBeVisible();
     const search=operator.getByTestId("payout-source-search");await search.locator('input[name="fundingQuery"]').fill(source.bankName);
     await search.getByRole("button").click();await expect(operator).toHaveURL(url=>url.searchParams.get("fundingQuery")===source.bankName);
