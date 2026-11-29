@@ -1,9 +1,9 @@
 import type { AppLocale } from "@/i18n/routing";
 import { escapeHtml } from "@/platform/encoding/html";
 import { renderEmailDocument } from "./email-layout";
-import en from "../../../messages/en.json";
-import fr from "../../../messages/fr.json";
-import ar from "../../../messages/ar.json";
+import en from "../../../messages/en.json" with { type: "json" };
+import fr from "../../../messages/fr.json" with { type: "json" };
+import ar from "../../../messages/ar.json" with { type: "json" };
 
 const messages = { en, fr, ar };
 
