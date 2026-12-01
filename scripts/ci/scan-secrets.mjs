@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import process from "node:process";
 
 const [scanner] = process.argv.slice(2);
 const { GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventPath, RUNNER_TEMP: runnerTemp } = process.env;
