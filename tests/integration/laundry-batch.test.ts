@@ -66,20 +66,15 @@ it("rechecks every original batch page source after its final identity query",as
 
  const original = originalPrototypeMethod(LaundryBatchRepository.prototype, "page");
  let calls = 0;
- vi.spyOn(LaundryBatchRepository.prototype, "page").mockImplementation(function(this: LaundryBatchRepository, ...args) {
-  const query = original.apply(this, args);
-  const resolveQuery = query.then.bind(query);
-  // Keep the real PrismaPromise and withdraw authority after its second identity read.
-  query.then = (onfulfilled, onrejected) => resolveQuery(async rows => {
-   if (++calls === 2) {
-    await withTenant(db, f.organizationId, tx => tx.roleAssignment.update({
-     where: {id:f.grants["inventory_location:view"]},
-     data: {archivedAt:new Date()},
-    }));
-   }
-   return rows;
-  }).then(onfulfilled, onrejected);
-  return query;
+ vi.spyOn(LaundryBatchRepository.prototype, "page").mockImplementation(async function(this: LaundryBatchRepository, before) {
+  const rows = await original.call(this, before);
+  if (++calls === 2) {
+   await withTenant(db, f.organizationId, tx => tx.roleAssignment.update({
+    where: { id: f.grants["inventory_location:view"] },
+    data: { archivedAt: new Date() },
+   }));
+  }
+  return rows;
  });
  await expect(laundryBatchPage(f.ctx, {}, f.deps)).rejects.toBeInstanceOf(InventoryCatalogAccessError);
  expect(calls).toBe(2);
