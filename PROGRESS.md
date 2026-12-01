@@ -343,7 +343,7 @@ F-SEC-03 | TODO |
 F-SEC-04 | TODO |
 F-SEC-05 | TODO |
 F-SEC-06 | TODO |
-F-SEC-07 | TODO |
+F-SEC-07 | IN-PROGRESS | The public readiness probe preserves deployment and check status while keeping internal connection and provider diagnostics private. Hosted verification and the remaining admin hardening work are pending. |
 F-PRF-01 | TODO |
 F-PRF-02 | TODO |
 F-PRF-03 | TODO |
