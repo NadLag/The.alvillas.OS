@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { PrismaClient } from "@prisma/client";
+import { advisoryTransactionLock } from "../src/platform/db/advisory-lock-repository";
 import { withTenant, type TenantTransactionRunner } from "../src/platform/db/tenant";
 
 export const demoOrganizationId = "018f0a0b-0000-7000-9000-000000000100";
@@ -8,16 +9,6 @@ export const demoPropertyId = "018f0a0b-0000-7000-9000-000000000102";
 export const demoReservationId = "018f0a0b-0000-7000-9000-000000000103";
 export const demoTaskId = "018f0a0b-0000-7000-9000-000000000104";
 export const demoTransactionId = "018f0a0b-0000-7000-9000-000000000105";
-
-type DemoSeedClient = TenantTransactionRunner & {
-  organization: {
-    upsert(args: {
-      where: { id: string };
-      update: { name: string; baseCurrency: string };
-      create: { id: string; name: string; baseCurrency: string };
-    }): Promise<unknown>;
-  };
-};
 
 export type DemoSeedSummary = {
   organizationId: string;
@@ -35,21 +26,20 @@ export function assertDemoSeedAllowed(env: Partial<NodeJS.ProcessEnv> = process.
   }
 }
 
-export async function seedDemoData(client: DemoSeedClient): Promise<DemoSeedSummary> {
-  await client.organization.upsert({
-    where: { id: demoOrganizationId },
-    update: {
-      name: "ALVILLAS Demo",
-      baseCurrency: "MAD"
-    },
-    create: {
-      id: demoOrganizationId,
-      name: "ALVILLAS Demo",
-      baseCurrency: "MAD"
-    }
-  });
-
+export async function seedDemoData(client: TenantTransactionRunner): Promise<DemoSeedSummary> {
+  assertDemoSeedAllowed();
   return withTenant(client, demoOrganizationId, async (tx) => {
+    await advisoryTransactionLock(tx, `demo-seed:${demoOrganizationId}`);
+    await tx.organization.upsert({
+      where: { id: demoOrganizationId },
+      update: {},
+      create: {
+        id: demoOrganizationId,
+        name: "ALVILLAS Demo",
+        baseCurrency: "MAD"
+      }
+    });
+
     const owner = await tx.owner.upsert({
       where: { id: demoOwnerId },
       update: {
@@ -239,7 +229,7 @@ export async function seedDemoData(client: DemoSeedClient): Promise<DemoSeedSumm
 
     const bank = await tx.ledgerAccount.upsert({
       where: { organizationId_code: { organizationId: demoOrganizationId, code: "DEMO_BANK" } },
-      update: { name: "Demo bank", accountType: "ASSET_LOCATION", normalSide: "DEBIT" },
+      update: {},
       create: {
         organizationId: demoOrganizationId,
         code: "DEMO_BANK",
@@ -250,7 +240,7 @@ export async function seedDemoData(client: DemoSeedClient): Promise<DemoSeedSumm
     });
     const ownerPayable = await tx.ledgerAccount.upsert({
       where: { organizationId_code: { organizationId: demoOrganizationId, code: "OWNER_PAYABLE" } },
-      update: { name: "Owner payable", accountType: "CLAIM_OWNERSHIP", normalSide: "CREDIT" },
+      update: {},
       create: {
         organizationId: demoOrganizationId,
         code: "OWNER_PAYABLE",
@@ -267,9 +257,7 @@ export async function seedDemoData(client: DemoSeedClient): Promise<DemoSeedSumm
           idempotencyKey: "demo-owner-opening-balance"
         }
       },
-      update: {
-        description: "Demo owner opening balance"
-      },
+      update: {},
       create: {
         id: demoTransactionId,
         organizationId: demoOrganizationId,
@@ -314,20 +302,11 @@ export async function seedDemoData(client: DemoSeedClient): Promise<DemoSeedSumm
         organizationId: demoOrganizationId,
         key: "demo.localized_paths",
         scopeType: "organization",
-        scopeId: null,
-        archivedAt: null
+        scopeId: null
       }
     });
 
-    if (existingPathRule) {
-      await tx.configRule.update({
-        where: { id: existingPathRule.id },
-        data: {
-          value: localizedPaths,
-          reason: "Refresh deterministic demo EN/FR paths"
-        }
-      });
-    } else {
+    if (!existingPathRule) {
       await tx.configRule.create({
         data: {
           organizationId: demoOrganizationId,
@@ -353,11 +332,10 @@ export async function seedDemoData(client: DemoSeedClient): Promise<DemoSeedSumm
       }),
       localizedPaths: localizedPaths.paths.length
     };
-  });
+  }, { isolationLevel: "ReadCommitted" });
 }
 
 async function main(): Promise<void> {
-  assertDemoSeedAllowed();
   const prisma = new PrismaClient();
 
   try {
