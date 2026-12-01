@@ -140,7 +140,7 @@ import { pushSyncOps } from "@/modules/reservations/application/sync-service";
 import { requiredAuditEventCoverage } from "@/platform/audit/audit-event-catalog";
 import { REDACTED_AUDIT_VALUE, writeAuditEvent } from "@/platform/audit/audit-writer";
 import { authorize, permissionKey, type AuthContext, type DataClass } from "@/platform/authz/authorize";
-import { hashCredentialSecret, verifyPassword } from "@/platform/auth/password";
+import { hashCredentialSecret, hashPassword, verifyPassword } from "@/platform/auth/password";
 import { present, maskedValue, type FieldPolicy, type PresentationContext } from "@/platform/authz/present";
 import { coHostSpecScenarios, simulateAccess } from "@/platform/authz/simulator";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
@@ -1730,11 +1730,31 @@ describe("PostgreSQL baseline", () => {
   });
 
   it("dispatches localized invitation emails and persists redacted provider retries in PostgreSQL", async () => {
-    if (!adminPrisma) throw new Error("Expected local administrator connection");
     const email = `delivery-admin-${randomUUID()}@example.test`;
     const password = "local delivery integration password";
     const runner = prisma as unknown as TenantTransactionRunner;
-    await bootstrapFirstAdmin(adminPrisma, { ADMIN_EMAIL: email, ADMIN_PASSWORD: password });
+    const deliveryTenant = await prisma.organization.upsert({
+      where: { id: bootstrapOrganizationId },
+      update: {},
+      create: { id: bootstrapOrganizationId, name: "ALVILLAS SARL" }
+    });
+    await ensureStandardIdentitySetup(deliveryTenant.id, { db: runner });
+    const passwordHash = await hashPassword(password);
+    await withTenant(runner, deliveryTenant.id, async (tx) => {
+      const person = await tx.person.create({ data: { organizationId: deliveryTenant.id, email, displayName: "Delivery administrator" } });
+      const account = await tx.userAccount.create({ data: { organizationId: deliveryTenant.id, personId: person.id, email, passwordHash } });
+      await tx.authCredential.create({ data: { organizationId: deliveryTenant.id, userAccountId: account.id, type: "PASSWORD", secretHash: passwordHash } });
+      const adminRole = await tx.role.findUniqueOrThrow({
+        where: { organizationId_key: { organizationId: deliveryTenant.id, key: "admin" } },
+        include: { rolePermissions: { select: { permissionId: true } } }
+      });
+      const role = await tx.role.create({ data: { organizationId: deliveryTenant.id, key: `delivery-operator-${randomUUID()}`,
+        name: "Invitation delivery operator" } });
+      await tx.rolePermission.createMany({ data: adminRole.rolePermissions.map(({ permissionId }) =>
+        ({ organizationId: deliveryTenant.id, roleId: role.id, permissionId })) });
+      await tx.roleAssignment.create({ data: { organizationId: deliveryTenant.id, personId: person.id, userAccountId: account.id,
+        roleId: role.id, scopeType: "organization", validFrom: new Date(0) } });
+    });
     const first = await authenticatePassword({ email, password, deviceId: "delivery-integration-device", headers: new Headers() });
     if (!first) throw new Error("Expected verified first-factor setup");
     const setup = await identityActorContextFromSession({ user: { ...first, sessionRevoked: false }, expires: new Date(Date.now() + 3600000).toISOString() }, { db: runner });
@@ -1820,10 +1840,26 @@ describe("PostgreSQL baseline", () => {
 
   it("consumes invitation and recovery codes once under concurrency and prevents offboard recovery", async () => {
     if (!adminPrisma) throw new Error("Expected local administrator connection");
-    const email = `idn-bootstrap-${randomUUID()}@example.test`;
-    await bootstrapFirstAdmin(adminPrisma, { ADMIN_EMAIL: email, ADMIN_PASSWORD: "local integration bootstrap password" });
+    const firstAdminClient = adminPrisma;
+    const bootstrapAddresses = [`idn-bootstrap-${randomUUID()}@example.test`, `idn-bootstrap-${randomUUID()}@example.test`];
+    await Promise.all(bootstrapAddresses.map((address) =>
+      bootstrapFirstAdmin(firstAdminClient, { ADMIN_EMAIL: address, ADMIN_PASSWORD: "local integration bootstrap password" })));
     const runner = prisma as unknown as TenantTransactionRunner;
-    const admin = await withTenant(runner, bootstrapOrganizationId, (tx) => tx.userAccount.findFirstOrThrow({ where: { email } }));
+    const accounts = await withTenant(runner, bootstrapOrganizationId, (tx) =>
+      tx.userAccount.findMany({ where: { organizationId: bootstrapOrganizationId, email: { in: bootstrapAddresses } } }));
+    expect(accounts).toHaveLength(1);
+    const admin = accounts[0];
+    const email = admin.email;
+    if (!email) throw new Error("Expected a bootstrapped administrator email");
+    await withTenant(runner, bootstrapOrganizationId, async (tx) => {
+      const assignments = await tx.roleAssignment.findMany({ where: { organizationId: bootstrapOrganizationId, role: { key: "admin" } } });
+      expect(assignments).toHaveLength(1);
+      expect(assignments[0].userAccountId).toBe(admin.id);
+      const auditRows = await tx.auditLog.findMany({ where: { organizationId: bootstrapOrganizationId,
+        action: "authorization.role_assignment.create", resourceId: assignments[0].id } });
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0].reason).toBe("First administrator bootstrap");
+    });
     const credentialBefore = await withTenant(runner, bootstrapOrganizationId, async (tx) => {
       await tx.person.update({ where: { id: admin.personId }, data: { displayName: "Owner-managed profile" } });
       // This case exercises MFA, not grant activation at the DB/app clock boundary.
@@ -1844,8 +1880,14 @@ describe("PostgreSQL baseline", () => {
     const totp = await startTotpEnrollment(setup, { db: runner });
     await confirmTotpEnrollment(setup, totp.credentialId, totpCode(totp.secret), { db: runner });
     const enrolled = await withTenant(runner, bootstrapOrganizationId, (tx) => tx.authCredential.findFirstOrThrow({ where: { id: totp.credentialId } }));
+    const settings = await firstAdminClient.organization.update({ where: { id: bootstrapOrganizationId },
+      data: { name: "Owner-managed organization settings" } });
     await bootstrapFirstAdmin(adminPrisma, { ADMIN_EMAIL: email, ADMIN_PASSWORD: "must not replace enrolled credentials" });
+    const replacementAddress = `replacement-bootstrap-${randomUUID()}@example.test`;
+    await bootstrapFirstAdmin(adminPrisma, { ADMIN_EMAIL: replacementAddress, ADMIN_PASSWORD: "must not create another administrator" });
+    expect(await firstAdminClient.organization.findUniqueOrThrow({ where: { id: bootstrapOrganizationId } })).toEqual(settings);
     await withTenant(runner, bootstrapOrganizationId, async (tx) => {
+      expect(await tx.userAccount.count({ where: { organizationId: bootstrapOrganizationId, email: replacementAddress } })).toBe(0);
       const preserved = await tx.userAccount.findFirstOrThrow({ where: { id: admin.id }, include: { person: true } });
       expect(preserved.passwordHash).toBe(admin.passwordHash);
       expect(preserved.mfaRequired).toBe(true);
