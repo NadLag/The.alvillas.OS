@@ -277,6 +277,11 @@ test.describe("audit history", () => {
       const resourceId = await seedAuditEvents(await userAccountId(email), label);
       await login(page, email, password);
       await page.goto(`/${locale}/app/audit?resourceId=${resourceId}`);
+      if (locale === "ar") {
+        await expect(page.getByRole("heading", { name: "سجل التدقيق", exact: true })).toBeVisible();
+        await expect(page.getByTestId("audit-filter-submit")).toHaveText("تطبيق عوامل التصفية");
+        await expect(page.getByTestId("audit-count")).toContainText("من أصل");
+      }
       const row = page.getByTestId("audit-row").filter({ hasText: `reservation.revenue.posted.${label}` });
       await expect(row).toBeVisible();
       await row.locator("summary").click();
