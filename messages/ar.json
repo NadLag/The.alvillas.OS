@@ -356,71 +356,71 @@
     }
   },
   "Configuration": {
-    "eyebrow": "Configuration",
-    "title": "Business rules",
-    "subtitle": "Create, activate, retire and preview effective business rules for organization and property scopes.",
-    "backToWorkspace": "Workspace",
-    "createTitle": "Create version",
-    "historyTitle": "Rule history",
-    "previewTitle": "As-of preview",
-    "empty": "No configuration rules have been created for this organization yet.",
+    "eyebrow": "الإعدادات",
+    "title": "قواعد العمل",
+    "subtitle": "أنشئ قواعد العمل وفعّلها وأوقف العمل بها، وعاين القواعد السارية على مستوى المؤسسة أو العقار.",
+    "backToWorkspace": "مساحة العمل",
+    "createTitle": "إنشاء إصدار",
+    "historyTitle": "سجل القواعد",
+    "previewTitle": "معاينة القاعدة في تاريخ محدد",
+    "empty": "لم تُنشأ أي قواعد لهذه المؤسسة بعد.",
     "form": {
-      "key": "Rule key",
-      "customFeatureFlagKey": "Feature flag suffix",
+      "key": "مفتاح القاعدة",
+      "customFeatureFlagKey": "لاحقة مفتاح تفعيل الميزة",
       "propertySearch": "البحث عن عقارات",
       "moreProperties": "المزيد من العقارات",
-      "scopeType": "Scope",
-      "scopeOrganization": "Organization",
-      "scopeProperty": "Property",
-      "scopeId": "Property",
-      "noProperties": "Create a property before adding property-scoped rules.",
-      "lifecycle": "Lifecycle",
-      "value": "Rule JSON",
-      "valuePlaceholder": "Paste a valid JSON value for the selected rule key.",
+      "scopeType": "النطاق",
+      "scopeOrganization": "المؤسسة",
+      "scopeProperty": "العقار",
+      "scopeId": "العقار",
+      "noProperties": "أنشئ عقارًا قبل إضافة قواعد خاصة به.",
+      "lifecycle": "حالة الإصدار",
+      "value": "قيمة القاعدة بصيغة JSON",
+      "valuePlaceholder": "ألصق قيمة JSON صالحة لمفتاح القاعدة المحدد.",
       "effectiveFrom": "ساري من (UTC)",
       "effectiveTo": "ساري حتى (UTC)",
-      "reason": "Reason",
-      "createVersion": "Create version",
-      "saving": "Saving...",
-      "activate": "Activate",
-      "retire": "Retire",
+      "reason": "السبب",
+      "createVersion": "إنشاء الإصدار",
+      "saving": "جارٍ الحفظ…",
+      "activate": "تفعيل",
+      "retire": "إيقاف العمل",
       "asOf": "في (UTC)",
-      "preview": "Preview"
+      "preview": "معاينة"
     },
     "lifecycle": {
-      "DRAFT": "Draft",
-      "ACTIVE": "Active",
-      "RETIRED": "Retired"
+      "DRAFT": "مسودة",
+      "ACTIVE": "سارية",
+      "RETIRED": "موقوفة"
     },
     "columns": {
-      "version": "Version",
-      "scope": "Scope",
-      "status": "Status",
+      "version": "الإصدار",
+      "scope": "النطاق",
+      "status": "الحالة",
       "dates": "التواريخ (UTC)",
-      "diff": "Diff",
-      "value": "Value"
+      "diff": "الفروق",
+      "value": "القيمة"
     },
     "diff": {
-      "none": "No previous version",
-      "changed": "Changed"
+      "none": "لا يوجد إصدار سابق",
+      "changed": "التغييرات"
     },
     "preview": {
-      "resolved": "Resolved rule",
-      "none": "No rule resolves for this date and scope"
+      "resolved": "القاعدة السارية",
+      "none": "لا توجد قاعدة سارية في هذا التاريخ ضمن هذا النطاق"
     },
     "messages": {
-      "created": "Configuration version created.",
-      "activated": "Configuration version activated.",
-      "retired": "Configuration rule retired.",
-      "validation": "Check the highlighted fields and valid JSON, then try again.",
-      "unauthorized": "Sign in again to continue.",
-      "forbidden": "You do not have access to configure business rules.",
-      "notFound": "The configuration rule was not found.",
-      "generic": "Configuration action failed. Try again."
+      "created": "تم إنشاء إصدار القاعدة.",
+      "activated": "تم تفعيل إصدار القاعدة.",
+      "retired": "تم إيقاف العمل بالقاعدة.",
+      "validation": "راجع الحقول المميزة وتأكد من صحة صيغة JSON، ثم حاول مرة أخرى.",
+      "unauthorized": "سجّل الدخول مرة أخرى للمتابعة.",
+      "forbidden": "ليس لديك إذن بضبط قواعد العمل.",
+      "notFound": "لم يُعثر على القاعدة.",
+      "generic": "تعذّر تنفيذ إجراء الإعدادات. حاول مرة أخرى."
     },
     "denied": {
-      "title": "Configuration access denied",
-      "subtitle": "This account does not have permission to view configuration history."
+      "title": "الوصول إلى الإعدادات مرفوض",
+      "subtitle": "لا يملك هذا الحساب إذنًا بعرض سجل القواعد."
     },
     "browse": {
       "allScopes": "جميع النطاقات",
