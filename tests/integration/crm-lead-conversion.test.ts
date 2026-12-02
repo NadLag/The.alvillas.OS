@@ -11,7 +11,7 @@ import {createOwner} from "@/modules/core/application/core-service";
 import {ownerInputSchema} from "@/modules/core/domain/owner-property";
 import {reviewLeadStage,admitLeadStage} from "@/modules/crm/application/lead-stage-service";
 import {reviewLeadProfile,admitLeadProfile} from "@/modules/crm/application/lead-profile-service";
-import {reviewLeadConversion,admitLeadConversion,recoverLeadConversion,readLeadConversion,readLeadConversionChoices} from "@/modules/crm/application/lead-conversion-service";
+import {reviewLeadConversion,admitLeadConversion,recoverLeadConversion,readLeadConversion,readLeadConversionChoices,readLeadConversionOptions} from "@/modules/crm/application/lead-conversion-service";
 import {leadConversionPolicyKey} from "@/modules/crm/domain/lead-conversion";
 import {leadCapturePolicyKey,leadCapturePolicySchema} from "@/modules/crm/domain/lead-capture";
 
@@ -125,6 +125,55 @@ describe("native reviewed Lead to Owner conversion",()=>{
   const f=await fixture(),owner=await createOwner(f.ctx,ownerInputSchema.parse({displayName:"Actual private Owner choices before a concurrent correction"}),{db,requestId:randomUUID()}),original=auditWriter.writeAuditEvent;let changed=0;
   const spy=vi.spyOn(auditWriter,"writeAuditEvent").mockImplementation(async(tx,event)=>{const result=await original(tx,event);if(event.action==="crm.lead_conversion_owner_choices_read"){changed++;const native=tx as unknown as TenantTransaction;if(change==="owner")await native.owner.update({where:{id:owner.id},data:{displayName:"Actual corrected identity withheld from the stale search"}});else await new ConfigRuleRepository(native,f.organizationId).createVersion({key:leadConversionPolicyKey,scopeType:"organization",createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),value:{...conversionPolicy,modes:["CREATE"]},reason:"Actual conversion policy closes existing Owner linking at read audit"});}return result;});
   try{await expect(readLeadConversionChoices(f.ctx,{leadId:f.lead.id,query:owner.displayName},{db,env})).rejects.toThrow("lead_conversion_changed");expect(changed).toBe(1);expect(await withTenant(db,f.organizationId,tx=>tx.auditLog.count({where:{action:"crm.lead_conversion_owner_choices_read"}}))).toBe(0);expect(await withTenant(db,f.organizationId,tx=>tx.owner.findUniqueOrThrow({where:{id:owner.id}}))).toMatchObject({displayName:owner.displayName});expect(await withTenant(db,f.organizationId,tx=>tx.leadConversion.count())).toBe(0);}finally{spy.mockRestore();}
+ });
+ it.each(["history", "options", "choices"] as const)("withholds stale %s when a canonical conversion commits during its read audit", async kind => {
+  const f = await fixture();
+  const deps = { db, env };
+  const target = await createOwner(f.ctx, ownerInputSchema.parse({ displayName: "Actual private concurrent matching Owner" }),
+    { db, requestId: randomUUID() });
+  const review = await reviewLeadConversion(f.ctx, f.draft, deps);
+  const command = { ...f.draft, idempotencyKey: randomUUID(), reviewFingerprint: review.reviewFingerprint,
+    reason: "Native concurrent conversion after its read audit" };
+  const originals = () => withTenant(db, f.organizationId, tx => Promise.all([
+    tx.lead.findUniqueOrThrow({ where: { id: f.lead.id } }),
+    tx.leadStageRevision.findUniqueOrThrow({ where: { id: f.draft.signedStageId } }),
+    tx.signatureSignedArchive.findUniqueOrThrow({ where: { id: f.archive.id } }),
+    tx.owner.findUniqueOrThrow({ where: { id: target.id } })
+  ]));
+  const before = await originals();
+  const providerCalls = f.http.calls.length;
+  const input = { leadId: f.lead.id };
+  const endpoints = {
+    history: { action: "crm.lead_conversion_read", read: () => readLeadConversion(f.ctx, input, deps) },
+    options: { action: "crm.lead_conversion_options_read", read: () => readLeadConversionOptions(f.ctx, input, deps) },
+    choices: { action: "crm.lead_conversion_owner_choices_read", read: () => readLeadConversionChoices(f.ctx, { ...input, query: target.displayName }, deps) }
+  };
+  const endpoint = endpoints[kind];
+  const writeAudit = auditWriter.writeAuditEvent;
+  let conversions = 0;
+  const spy = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementation(async (tx, event) => {
+    const result = await writeAudit(tx, event);
+    if (event.action === endpoint.action) {
+      await admitLeadConversion(f.ctx, command, deps);
+      conversions++;
+    }
+    return result;
+  });
+  const read = await endpoint.read().then(value => ({ value }), (error: unknown) => ({ error })).finally(() => spy.mockRestore());
+
+  expect(conversions).toBe(1);
+  expect(await originals()).toEqual(before);
+  expect(f.http.calls).toHaveLength(providerCalls);
+  const recovered = await recoverLeadConversion(f.ctx, { idempotencyKey: command.idempotencyKey }, deps);
+  expect(recovered).toMatchObject({ recorded: true, conversion: { leadId: f.lead.id, signedStageId: f.draft.signedStageId,
+    signedArchiveId: f.archive.id, locale: f.input.locale, mode: "CREATE", replayed: true } });
+  expect(read).toMatchObject({ error: { message: "lead_conversion_changed" } });
+  await withTenant(db, f.organizationId, async tx => {
+    expect(await tx.owner.count()).toBe(2);
+    expect(await tx.leadConversion.count()).toBe(1);
+    expect(await tx.outboxEvent.count({ where: { type: "crm.lead_converted" } })).toBe(1);
+    expect(await tx.auditLog.count({ where: { action: endpoint.action, resourceId: f.lead.id } })).toBe(0);
+  });
  });
  it("pages all500 actual independently authorized Owners with bounded native queries and private bound cursors",async()=>{
   const f=await fixture(),marker="OWNED-500-CONVERSION-"+randomUUID(),ids=Array.from({length:500},()=>randomUUID());await withTenant(db,f.organizationId,tx=>tx.owner.createMany({data:ids.map((id,index)=>({id,organizationId:f.organizationId,displayName:marker+"-"+index,createdBy:f.account.id}))}));const url=new URL(process.env.TEST_DATABASE_URL!);url.username=url.password="alvillas_ops_tests";const measured=new PrismaClient({datasourceUrl:url.toString(),log:[{emit:"event",level:"query"}]}),measure=transactionQueryMeter(listener=>measured.$on("query",listener));
