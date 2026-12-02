@@ -305,6 +305,7 @@ jobs:
     needs: [static, unit, postgres, restore-build, playwright]
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: read
     steps:
       - uses: actions/checkout@v4
@@ -327,20 +328,20 @@ jobs:
           }
           console.log("All five mandatory jobs passed for this exact source head.");
           NODE
-      - name: Read both original browser project reports
+      - name: Identify artifacts from successful executions in this workflow run
+        id: evidence
+        run: node scripts/ci/workflow-evidence.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Read original browser, compiler and production build evidence
         uses: actions/download-artifact@v4
         with:
-          pattern: verification-playwright-*-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ci-browser-evidence/
-          merge-multiple: false
-      - name: Require complete original browser coverage
-        run: node scripts/ci/check-browser-coverage.mjs
-      - name: Read all original compiler and production build evidence
-        uses: actions/download-artifact@v4
-        with:
-          pattern: verification-*-${{ github.run_id }}-${{ github.run_attempt }}
+          artifact-ids: ${{ steps.evidence.outputs.artifact_ids }}
           path: ci-typecheck-evidence/
           merge-multiple: false
+          github-token: ${{ github.token }}
+      - name: Require complete original browser coverage
+        run: node scripts/ci/check-browser-coverage.mjs
       - name: Require complete original compiler coverage
         run: node scripts/ci/check-typecheck-coverage.mjs
       - name: Record verification outcome
