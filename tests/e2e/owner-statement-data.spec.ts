@@ -8,6 +8,7 @@ import { Money } from "@/platform/money/money";
 import { LedgerCalendarRepository } from "@/platform/ledger/ledger-calendar-repository";
 import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
+import type { FinancePostingDraft } from "@/modules/finance/domain/reservation-revenue";
 import { calendarDateAt, formatDate } from "@/i18n/format";
 import en from "../../messages/en.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
@@ -39,13 +40,13 @@ for (const locale of ["en", "fr", "ar"] as const) test(`original owner statement
       for (const row of [{ currency: "EUR", amount: "9007199254740993.07", side: "CREDIT", at: firstAt },
         { currency: "EUR", amount: "0.03", side: "DEBIT", at: laterAt }, { currency: "MAD", amount: "0.07", side: "CREDIT", at: laterAt }] as const) {
         const amount = Money.of(row.amount, row.currency), bucket = row.side === "CREDIT" ? "OWNER_REVENUE" : "OWNER_EXPENSE",
-          locationSide = row.side === "CREDIT" ? "DEBIT" : "CREDIT";
+          locationSide: FinancePostingDraft["side"] = row.side === "CREDIT" ? "DEBIT" : "CREDIT";
         const locations = row.currency === "EUR" && row.side === "CREDIT"
           ? [{ ledgerAccountId: bank.id, amount: Money.of("9007199254740993.02", "EUR") }, { ledgerAccountId: reserve.id, amount: Money.of("0.05", "EUR") }]
           : [{ ledgerAccountId: bank.id, amount }];
         await repository.createFinancialTransaction({ reference: "ORIGINAL-STATEMENT:" + randomUUID(), description: "Actual original document source", occurredAt: new Date(row.at), createdBy: account.id,
           idempotencyKey: randomUUID(), postings: [
-            ...locations.map(location => ({ ...location, side: locationSide, bucket, dimensions })),
+            ...locations.map<FinancePostingDraft>(location => ({ ...location, side: locationSide, bucket, dimensions })),
             { ledgerAccountId: claim.id, amount, side: row.side, bucket, dimensions }
           ] });
       }
