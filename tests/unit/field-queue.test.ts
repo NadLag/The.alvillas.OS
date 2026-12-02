@@ -2,6 +2,8 @@ import "fake-indexeddb/auto";
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FieldQueue, syncFieldQueue, type FieldQueueScope } from "@/platform/offline/field-queue";
+import { refreshFieldCache } from "@/platform/offline/field-pull";
+import type { FieldAcknowledgement } from "@/platform/offline/field-sync";
 import { syncPushInputSchema } from "@/modules/reservations/domain/sync-protocol";
 
 const databases: FieldQueue[] = [];
@@ -19,7 +21,7 @@ function input(options?: RequestInit) {
   if (typeof options?.body !== "string") throw new Error("Expected JSON body");
   return syncPushInputSchema.parse(JSON.parse(options.body) as unknown);
 }
-afterEach(async () => { vi.restoreAllMocks(); await Promise.all(databases.splice(0).map(queue => queue.delete())); });
+afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllGlobals(); await Promise.all(databases.splice(0).map(queue => queue.delete())); });
 
 describe("durable field operation queue", () => {
   it("retains ordered work across reopening and applies only acknowledged operations", async () => {
@@ -88,12 +90,35 @@ describe("durable field operation queue", () => {
   it("does not notify an old account when ownership changes before an acknowledgement is stored", async () => {
     const queue = await setup(), op = operation(); await queue.enqueue(scope, op);
     const other = { organizationId: randomUUID(), userId: randomUUID() }, acknowledged = vi.fn().mockResolvedValue(undefined);
+    const foreground = new EventTarget(), navigate = vi.fn();
+    foreground.addEventListener("alvillas-field-acknowledged", navigate);
+    vi.stubGlobal("window", foreground);
     const send = vi.fn<typeof fetch>().mockImplementation(async () => {
       await queue.activate(other); await queue.enqueue(other, operation());
       return response(op.client_op_id);
     });
     expect(await syncFieldQueue(queue, scope, send, acknowledged)).toBe("rejected");
+    expect(navigate).not.toHaveBeenCalled();
     expect(acknowledged).not.toHaveBeenCalled(); expect(await queue.entries(other)).toHaveLength(1);
+  });
+
+  it("delivers a confirmed completion to the open task after a simultaneous cache denial", async () => {
+    const queue = await setup(), op = operation(); await queue.enqueue(scope, op);
+    const foreground = new EventTarget(), navigate = vi.fn(), notifyWorkerClients = vi.fn();
+    foreground.addEventListener("alvillas-field-acknowledged", event => {
+      navigate((event as CustomEvent<FieldAcknowledgement>).detail);
+    });
+    vi.stubGlobal("window", foreground);
+    const send = vi.fn<typeof fetch>().mockImplementation(async () => {
+      const denied = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 403 }));
+      await expect(refreshFieldCache(queue, scope, denied)).rejects.toThrow("FIELD_SESSION_CHANGED");
+      return response(op.client_op_id);
+    });
+
+    expect(await syncFieldQueue(queue, scope, send, notifyWorkerClients)).toBe("rejected");
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ ...scope, taskId: op.payload.taskId, clientOpId: op.client_op_id });
+    expect(notifyWorkerClients).not.toHaveBeenCalled();
+    expect(await Promise.all(queue.tables.map(table => table.count()))).toEqual(Array(queue.tables.length).fill(0));
   });
 
   it("does not send another user's operations and rejects stale tabs after an account switch", async () => {

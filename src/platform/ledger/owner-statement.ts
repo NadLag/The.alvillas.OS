@@ -15,6 +15,8 @@ export const ownerStatementBuckets = [
 
 export type OwnerStatementBucket = (typeof ownerStatementBuckets)[number];
 
+type OwnerCustodyAllocation = { locationName: string; amount: string };
+
 export type RawOwnerLedgerPosting = {
   id: string;
   transactionId: string;
@@ -29,6 +31,7 @@ export type RawOwnerLedgerPosting = {
   dimensions: Record<string, unknown> | null;
   locationName: string | null;
   locationCode: string | null;
+  locationAllocations?: OwnerCustodyAllocation[];
   propertyName?: string | null;
 };
 
@@ -142,7 +145,7 @@ function postingMoney(posting: RawOwnerLedgerPosting): Money {
   return Money.of(posting.amount, posting.currency);
 }
 
-function signedPostingMoney(posting: RawOwnerLedgerPosting): Money {
+function signedPostingMoney(posting: Pick<RawOwnerLedgerPosting, "amount" | "side" | "currency">): Money {
   const amount = new Decimal(posting.amount);
   return Money.of(posting.side === "CREDIT" ? amount : amount.negated(), posting.currency);
 }
@@ -202,7 +205,13 @@ export function buildOwnerStatement<TPropertyId extends string | null>(input: {
     }
 
     if (posting.occurredAt < input.periodEnd) {
-      addToMap(heldByLocation, locationName, signedAmount);
+      if (posting.locationAllocations?.length) {
+        for (const allocation of posting.locationAllocations) {
+          addToMap(heldByLocation, allocation.locationName, signedPostingMoney({ amount: allocation.amount, side: posting.side, currency: posting.currency }));
+        }
+      } else {
+        addToMap(heldByLocation, locationName, signedAmount);
+      }
     }
 
     if (posting.occurredAt >= input.periodStart && posting.occurredAt < input.periodEnd) {

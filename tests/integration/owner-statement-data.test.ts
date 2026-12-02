@@ -79,6 +79,59 @@ async function exporter(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("native shared statement generation", () => {
+  it("attributes exact owner custody credits and debits across both original asset accounts", async () => {
+    const f = await fixture();
+    const reserve = await withTenant(db, f.org, tx => new FinanceRepository(tx, f.org).ensureLedgerAccount({
+      code: "STATEMENT_RESERVE", name: "Original reserve custody", accountType: "ASSET_LOCATION", normalSide: "DEBIT"
+    }));
+    await withTenant(db, f.org, async tx => {
+      const finance = new FinanceRepository(tx, f.org), dimensions = { owner_id: f.owner.id, property_id: f.property.id };
+      for (const movement of [
+        { side: "CREDIT", amount: "0.07", bank: "0.03", reserve: "0.04", bucket: "OWNER_REVENUE" },
+        { side: "DEBIT", amount: "0.03", bank: "0.01", reserve: "0.02", bucket: "OWNER_EXPENSE" }
+      ] as const) {
+        const opposite = movement.side === "CREDIT" ? "DEBIT" : "CREDIT", bucket = movement.bucket;
+        await finance.createFinancialTransaction({ reference: "SPLIT-STATEMENT:" + randomUUID(), description: "Original split custody statement source",
+          occurredAt: new Date("2026-11-02T12:00:00Z"), createdBy: f.account.id, idempotencyKey: randomUUID(),
+          postings: [
+            { ledgerAccountId: f.bank.id, side: opposite, amount: Money.of(movement.bank, "MAD"), bucket, dimensions },
+            { ledgerAccountId: reserve.id, side: opposite, amount: Money.of(movement.reserve, "MAD"), bucket, dimensions },
+            { ledgerAccountId: f.claim.id, side: movement.side, amount: Money.of(movement.amount, "MAD"), bucket, dimensions }
+          ] });
+      }
+    });
+    await append(f, "EUR", "9007199254740993.07", "2026-11-02T12:01:00Z");
+    const original = await facts(f.org), statement = await getOwnerStatement(f.ctx, f.property.id, { from: "2026-11-02", to: "2026-11-02", currency: "MAD" }, { db, requestId: randomUUID() });
+    expect(statement.currency).toBe("MAD");
+    expect(statement.closingBalance.toJSON().amount).toBe("0.04");
+    expect(statement.heldBreakdown.map(row => [row.locationName, row.amount.toJSON().amount])).toEqual([
+      [f.bank.name, "0.02"], [reserve.name, "0.02"]
+    ]);
+    expect(await facts(f.org)).toEqual(original);
+  });
+
+  it("leaves shared multi-owner custody unallocated without disclosing another owner's sources", async () => {
+    const f = await fixture();
+    await withTenant(db, f.org, async tx => {
+      const finance = new FinanceRepository(tx, f.org), other = await tx.owner.create({ data: { organizationId: f.org, displayName: "Another retained owner" } });
+      const reserve = await finance.ensureLedgerAccount({ code: "OTHER_RESERVE", name: "Other original custody", accountType: "ASSET_LOCATION", normalSide: "DEBIT" });
+      const bucket = "OWNER_REVENUE";
+      await finance.createFinancialTransaction({ reference: "SHARED-STATEMENT:" + randomUUID(), description: "Original ambiguous shared custody source",
+        occurredAt: new Date("2026-11-02T12:00:00Z"), createdBy: f.account.id, idempotencyKey: randomUUID(),
+        postings: [
+          { ledgerAccountId: f.bank.id, side: "DEBIT", amount: Money.of("0.06", "MAD"), bucket, dimensions: {} },
+          { ledgerAccountId: reserve.id, side: "DEBIT", amount: Money.of("0.05", "MAD"), bucket, dimensions: {} },
+          { ledgerAccountId: f.claim.id, side: "CREDIT", amount: Money.of("0.04", "MAD"), bucket, dimensions: { owner_id: f.owner.id, property_id: f.property.id } },
+          { ledgerAccountId: f.claim.id, side: "CREDIT", amount: Money.of("0.07", "MAD"), bucket, dimensions: { owner_id: other.id, property_id: f.property.id } }
+        ] });
+    });
+    const original = await facts(f.org), statement = await getOwnerStatement(f.ctx, f.property.id, { from: "2026-11-02", to: "2026-11-02", currency: "MAD" }, { db, requestId: randomUUID() });
+    expect(statement.closingBalance.toJSON().amount).toBe("0.04");
+    expect(statement.lines).toHaveLength(1);
+    expect(statement.heldBreakdown.map(row => [row.locationName, row.amount.toJSON().amount])).toEqual([["UNALLOCATED", "0.04"]]);
+    expect(await facts(f.org)).toEqual(original);
+  });
+
   it("withholds rendered bytes and success history when the financial calendar changes during export", async () => {
     const f = await fixture(), actor = await exporter(f); await append(f, "MAD", "0.07", "2026-11-01T23:30:00Z"); const original = await facts(f.org);
     const input = { kind: "OWNER_STATEMENTS", format: "CSV", locale: "en", fromOn: "2026-11-02", toOn: "2026-11-02", currency: "MAD", ownerId: f.owner.id,

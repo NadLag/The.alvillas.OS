@@ -339,7 +339,7 @@ F-PER-10 | TODO |
 F-PER-11 | TODO |
 F-SEC-01 | TODO |
 F-SEC-02 | TODO |
-F-SEC-03 | TODO |
+F-SEC-03 | IN-PROGRESS | The required static CI gate runs the existing dependency audit and a pinned, redacted secret scan of the exact PR or push commit range. Local checks cover shallow checkouts, removed credentials and inline suppression. Hosted verification and baseline finding review are pending. |
 F-SEC-04 | TODO |
 F-SEC-05 | TODO |
 F-SEC-06 | TODO |
