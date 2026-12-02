@@ -66,6 +66,7 @@ import { generateTotpSecret, totpUri, verifyTotpCode } from "@/platform/auth/tot
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
+import { qaRuntimeEnv } from "@/platform/env/qa";
 import {
   consumeRateLimit
 } from "@/platform/rate-limit/postgres-rate-limiter";
@@ -153,7 +154,7 @@ function newRecoveryCode(): string {
 }
 
 function webAuthnOrigin(deps: IdentityServiceDeps): string {
-  return deps.origin ?? process.env.APP_URL ?? "http://localhost:3000";
+  return deps.origin ?? qaRuntimeEnv(process.env).APP_URL ?? "http://localhost:3000";
 }
 
 function identityUrl(deps: IdentityServiceDeps, path: string): string {

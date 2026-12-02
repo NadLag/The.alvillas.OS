@@ -4,6 +4,7 @@ import { getMessages, getTranslations, setRequestLocale } from "next-intl/server
 import { notFound } from "next/navigation";
 import "../globals.css";
 import { localeDirection, routing, type AppLocale } from "@/i18n/routing";
+import { isQaAcceptance } from "@/platform/env/qa";
 
 export async function generateMetadata({
   params
@@ -41,12 +42,16 @@ export default async function LocaleLayout({
 
   const appLocale = locale as AppLocale;
   setRequestLocale(appLocale);
-  const messages = await getMessages({locale:appLocale});
+  const [messages, qaMessages] = await Promise.all([
+    getMessages({ locale: appLocale }),
+    isQaAcceptance() ? getTranslations({ locale: appLocale, namespace: "Metadata" }) : null
+  ]);
 
   return (
     <html lang={appLocale} dir={localeDirection(appLocale)}>
       <body>
         <NextIntlClientProvider locale={appLocale} messages={messages}>
+          {qaMessages && <aside className="qa-acceptance-banner" data-testid="qa-acceptance-banner">{qaMessages("qaAcceptance")}</aside>}
           <main className="shell">{children}</main>
         </NextIntlClientProvider>
       </body>

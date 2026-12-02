@@ -1,4 +1,7 @@
 import { PrismaClient } from "@prisma/client";
+import { assertQaIsolation } from "@/platform/env/qa";
+
+assertQaIsolation();
 
 const globalForPrisma = globalThis as unknown as {
   prisma?: PrismaClient;

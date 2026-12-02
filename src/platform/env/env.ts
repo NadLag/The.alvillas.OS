@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { assertQaIsolation, qaRuntimeEnv } from "./qa";
 
 const optionalUrl = z.string().url().optional().or(z.literal(""));
 
@@ -47,7 +48,8 @@ export const envSchema = z.object({
 export type AppEnv = z.infer<typeof envSchema>;
 
 export function readEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
-  return envSchema.parse(source);
+  assertQaIsolation(source);
+  return envSchema.parse(qaRuntimeEnv(source));
 }
 
 export type EnvValidationIssue = {
@@ -67,7 +69,13 @@ export function validateRuntimeEnv(source: NodeJS.ProcessEnv = process.env): {
   ok: boolean;
   issues: EnvValidationIssue[];
 } {
-  const parsed = envSchema.safeParse(source);
+  try {
+    assertQaIsolation(source);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "QA isolation validation failed";
+    return { ok: false, issues: [{ key: "schema", severity: "error", message }] };
+  }
+  const parsed = envSchema.safeParse(qaRuntimeEnv(source));
 
   if (!parsed.success) {
     return {

@@ -2956,3 +2956,11 @@ textarea:disabled {
 .inventory-location-page :is(fieldset, .resource-form, .field, .form-grid, section, ul, li) { min-inline-size: 0; max-inline-size: 100%; }
 .inventory-location-page .resource-form { grid-template-columns: minmax(0, 1fr); }
 .inventory-location-page :is(button, input, select) { max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; }
+.qa-acceptance-banner {
+  padding: var(--space-2) var(--space-4);
+  border-block-end: 1px solid var(--border-subtle);
+  background: var(--surface-critical);
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
