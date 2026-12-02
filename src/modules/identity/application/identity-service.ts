@@ -1134,10 +1134,14 @@ export async function activateInvitation(
       throw new IdentityConflictError("Invitation phone verification failed");
     }
 
-    await new TeamRepository(tx, organizationId).lock(invitation.personId);
+    const team = new TeamRepository(tx, organizationId);
+    await team.lock(invitation.personId);
     const repository = new IdentityRepository(tx, organizationId);
     const person = await repository.invitationProfile(invitation.personId);
     if (!person || person.accountCount || person.email !== invitation.email || person.phone !== invitation.phone) throw new IdentityConflictError("Invitation profile changed or already has an account");
+    if (teamAssignmentScopeTypes.has(invitation.scopeType) && !await team.assignmentScope(invitation.scopeType, invitation.scopeId)) {
+      throw new IdentityConflictError("Invitation role scope is unavailable");
+    }
     const account = await repository.createInvitationAccount({ personId: person.id, email: invitation.email, phone: parsed.phone });
 
     await tx.authCredential.create({

@@ -7,6 +7,7 @@ import { TeamRepository } from "@/modules/identity/infrastructure/team-repositor
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { permissionCatalog } from "@/platform/authz/catalog";
+import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
 import {
   IdentityAuthorizationError,
   type IdentityActorContext
@@ -16,6 +17,7 @@ import {
   deactivateAccount,
   getInvitationProfile,
   createInvitation,
+  activateInvitation,
   createPersonProfile,
   IdentityConflictError,
   IdentityNotFoundError
@@ -72,9 +74,8 @@ function actor(
     }
   };
 }
-async function fixture() {
-  const org = randomUUID();
-  await admin.organization.create({ data: { id: org, name: "Team integration", baseCurrency: "MAD" } });
+async function fixture(org = randomUUID()) {
+  await admin.organization.upsert({ where: { id: org }, update: {}, create: { id: org, name: "Team integration", baseCurrency: "MAD" } });
   await ensureStandardIdentitySetup(org, { db });
   const rows = await withTenant(db, org, async (tx) => {
     const person = await tx.person.create({
@@ -252,6 +253,30 @@ describe("team management on real PostgreSQL", () => {
     expect(saved.invitations).toMatchObject([{ id: invitation.invitationId, personId: person.id, scopeType: "job", scopeId: localJob.id }]);
     expect(saved.delivery).toBe(1);
     expect(saved.audit).toBe(1);
+  });
+  it("activates a Job invitation once and preserves pending history when its scope was archived", async () => {
+    const f = await fixture(bootstrapOrganizationId);
+    const [activeJob, archivedJob] = await Promise.all([task(f), task(f)]);
+    const admitted = await createPersonProfile(f.ctx, { displayName: "Current Job invitee", phone: "+212600000006" }, deps());
+    const retired = await createPersonProfile(f.ctx, { displayName: "Archived Job invitee", phone: "+212600000007" }, deps());
+    const create = (personId: string, scopeId: string) => createInvitation(f.ctx, {
+      personId, displayName: "Job invitation recipient", roleKey: f.role.key, scopeType: "job", scopeId, expiresInHours: 24
+    }, deps());
+    const activeInvite = await create(admitted.id, activeJob.id);
+    const retiredInvite = await create(retired.id, archivedJob.id);
+    await withTenant(db, f.org, tx => tx.operationTask.update({ where: { id: archivedJob.id }, data: { archivedAt: new Date() } }));
+
+    const valid = { code: activeInvite.code, phone: "+212600000006", pin: "654321" };
+    const activated = await activateInvitation(valid, deps());
+    await expect(activateInvitation(valid, deps())).rejects.toBeInstanceOf(IdentityConflictError);
+    await expect(activateInvitation({ code: retiredInvite.code, phone: "+212600000007", pin: "654321" }, deps())).rejects.toBeInstanceOf(IdentityConflictError);
+    await withTenant(db, f.org, async tx => {
+      const assignment = await tx.roleAssignment.findMany({ where: { userAccountId: activated.userAccountId }, select: { roleId: true, scopeType: true, scopeId: true } });
+      expect(assignment).toEqual([{ roleId: f.role.id, scopeType: "job", scopeId: activeJob.id }]);
+      expect(await tx.userAccount.count({ where: { personId: retired.id } })).toBe(0);
+      expect(await tx.invitation.findUniqueOrThrow({ where: { id: retiredInvite.invitationId }, select: { acceptedAt: true, scopeId: true } }))
+        .toEqual({ acceptedAt: null, scopeId: archivedJob.id });
+    });
   });
   it("isolates directory, documents and foreign-key references across tenants with RLS", async () => {
     const f = await fixture(),
