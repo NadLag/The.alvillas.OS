@@ -16,6 +16,7 @@ type OwnerLedgerPostingRow = {
   dimensions: Prisma.JsonValue | null;
   locationName: string | null;
   locationCode: string | null;
+  locationAllocations: RawOwnerLedgerPosting["locationAllocations"] | null;
   propertyName: string | null;
 };
 
@@ -50,7 +51,9 @@ export class OwnerStatementRepository {
         p.bucket,
         p.dimensions,
         property.name AS "propertyName",
-        ${input.includeLocations === false ? Prisma.sql`NULL::text AS "locationName", NULL::text AS "locationCode"` : Prisma.sql`location.name AS "locationName", location.code AS "locationCode"`}
+        ${input.includeLocations === false
+          ? Prisma.sql`NULL::text AS "locationName", NULL::text AS "locationCode", NULL::jsonb AS "locationAllocations"`
+          : Prisma.sql`location.name AS "locationName", location.code AS "locationCode", location.allocations AS "locationAllocations"`}
       FROM posting p
       INNER JOIN ledger_account owner_account
         ON owner_account.id = p.ledger_account_id
@@ -62,17 +65,23 @@ export class OwnerStatementRepository {
       LEFT JOIN employee_compensation_cost employee_cost ON employee_cost.organization_id=employee_link.organization_id AND employee_cost.id=employee_link.cost_id
       LEFT JOIN property ON property.organization_id=p.organization_id AND property.id::text=p.dimensions->>'property_id'
       ${input.includeLocations === false ? Prisma.empty : Prisma.sql`LEFT JOIN LATERAL (
-        SELECT location_account.name, location_account.code
-        FROM posting location_posting
-        INNER JOIN ledger_account location_account
-          ON location_account.id = location_posting.ledger_account_id
-         AND location_account.organization_id = location_posting.organization_id
-        WHERE location_posting.organization_id = p.organization_id
-          AND location_posting.transaction_id = p.transaction_id
-          AND location_posting.id <> p.id
-          AND location_account.account_type = 'ASSET_LOCATION'
-        ORDER BY location_posting.created_at ASC, location_posting.id ASC
-        LIMIT 1
+        SELECT CASE WHEN count(DISTINCT counterpart.location_id) = 1 THEN min(counterpart.name) FILTER (WHERE counterpart.matches) END AS name,
+          CASE WHEN count(DISTINCT counterpart.location_id) = 1 THEN min(counterpart.code) FILTER (WHERE counterpart.matches) END AS code,
+          CASE WHEN count(DISTINCT counterpart.location_id) > 1
+            AND bool_and(counterpart.matches) AND sum(counterpart.amount) = p.amount
+            THEN jsonb_agg(jsonb_build_object('locationName', counterpart.name, 'amount', counterpart.amount::text)
+              ORDER BY counterpart.location_id) FILTER (WHERE counterpart.matches)
+          END AS allocations
+        FROM (
+          SELECT CASE WHEN location_account.account_type = 'ASSET_LOCATION' THEN location_account.id END AS location_id,
+            location_account.name, location_account.code, location_posting.amount,
+            location_account.account_type = 'ASSET_LOCATION' AND location_posting.side <> p.side AND location_posting.currency = p.currency AS matches
+          FROM posting location_posting
+          JOIN ledger_account location_account ON location_account.id = location_posting.ledger_account_id
+            AND location_account.organization_id = location_posting.organization_id
+          WHERE location_posting.organization_id = p.organization_id
+            AND location_posting.transaction_id = p.transaction_id AND location_posting.id <> p.id
+        ) counterpart
       ) location ON true`}
       WHERE p.organization_id = ${this.organizationId}::uuid
         AND owner_account.code = 'OWNER_PAYABLE'
@@ -84,8 +93,9 @@ export class OwnerStatementRepository {
       ORDER BY ft.occurred_at ASC, ft.reference ASC, p.id ASC
     `);
 
-    return rows.map((row) => ({
+    return rows.map(({ locationAllocations, ...row }) => ({
       ...row,
+      ...(locationAllocations ? { locationAllocations } : {}),
       dimensions: jsonObject(row.dimensions)
     }));
   }
