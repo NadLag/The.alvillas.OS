@@ -26,7 +26,7 @@ const dimensionSources = [
   { keys: ["receivable_collection_id"], table: "receivable_collection" },
   { keys: ["original_posting_id", "receivable_posting_id"], table: "posting" },
   { keys: ["from_account_id", "to_account_id", "ledger_account_id"], table: "ledger_account" },
-  { keys: ["cash_collection_id", "cashCollectionId"], table: "cash_collection" },
+  { keys: ["cash_collection_id", "cashCollectionId", "custody_collection_id"], table: "cash_collection" },
   { keys: ["original_transaction_id", "source_transaction_id", "reversal_of_transaction_id", "allocation_parent_transaction_id", "original_collection_transaction_id"], table: "financial_transaction" }
 ] as const;
 const uuidPattern = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
