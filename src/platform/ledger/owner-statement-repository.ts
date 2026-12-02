@@ -27,6 +27,16 @@ function jsonObject(value: Prisma.JsonValue | null): Record<string, unknown> | n
   return value;
 }
 
+function ownerClaimPostings(organizationId: string) {
+  return Prisma.sql`
+    SELECT p.dimensions
+    FROM posting p
+    JOIN ledger_account a ON a.id=p.ledger_account_id AND a.organization_id=p.organization_id
+    JOIN financial_transaction ft ON ft.id=p.transaction_id AND ft.organization_id=p.organization_id
+    WHERE p.organization_id=${organizationId}::uuid AND a.code='OWNER_PAYABLE' AND a.account_type='CLAIM_OWNERSHIP'
+  `;
+}
+
 export class OwnerStatementRepository {
   constructor(private readonly tx:TenantTransaction,private readonly organizationId:string){}
   async listOwnerLedgerPostings(input: {
@@ -92,11 +102,20 @@ export class OwnerStatementRepository {
 
   async hasOwnerLedgerPropertyHistory(ownerId:string,propertyId:string):Promise<boolean>{
     const [row]=await this.tx.$queryRaw<Array<{found:boolean}>>(Prisma.sql`SELECT EXISTS(
-      SELECT 1 FROM posting p JOIN ledger_account a ON a.id=p.ledger_account_id AND a.organization_id=p.organization_id
-      JOIN financial_transaction ft ON ft.id=p.transaction_id AND ft.organization_id=p.organization_id
-      WHERE p.organization_id=${this.organizationId}::uuid AND a.code='OWNER_PAYABLE' AND a.account_type='CLAIM_OWNERSHIP'
+      ${ownerClaimPostings(this.organizationId)}
       AND p.dimensions @> jsonb_build_object('owner_id',${ownerId},'property_id',${propertyId})) AS found`);
     return row.found;
+  }
+
+  listOwnerLedgerHistoricalProperties(ownerIds: readonly string[]) {
+    if (!ownerIds.length) return [];
+    const owners = ownerIds.map(id => Prisma.sql`p.dimensions @> jsonb_build_object('owner_id',${id})`);
+    return this.tx.$queryRaw<Array<{ ownerId: string; id: string; name: string; cityId: string | null; regionId: string | null }>>(Prisma.sql`
+      SELECT DISTINCT history.dimensions->>'owner_id' AS "ownerId", property.id, property.name, property.city_id AS "cityId", property.region_id AS "regionId"
+      FROM (${ownerClaimPostings(this.organizationId)} AND (${Prisma.join(owners, " OR ")})) history
+      JOIN property ON property.organization_id=${this.organizationId}::uuid AND property.id::text=history.dimensions->>'property_id'
+      ORDER BY "ownerId", property.id
+    `);
   }
 
 }
