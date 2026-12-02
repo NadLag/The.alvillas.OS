@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { authorize, type Resource } from "@/platform/authz/authorize";
 import { authContextForAccountInTransaction } from "@/platform/authz/account-context";
+import { assertAccountAuthorization } from "@/platform/authz/current-authority";
+import { authorizeOrganizationSource } from "@/platform/authz/organization-authority";
+import type { Resource } from "@/platform/authz/authorize";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction, type TenantTransactionRunner } from "@/platform/db/tenant";
@@ -18,8 +20,9 @@ async function access(ctx: FinanceActorContext, tx: TenantTransaction, configure
   const repository = new TransactionGroupRepository(tx, ctx.organizationId), now = await repository.clock();
   const current = await authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId);
   const resource: Resource = { type: "financial_transaction", organizationId: ctx.organizationId, dataClass: "financial" };
-  const canConfigure = authorize(current, "configure", resource, now);
-  if (!authorize(current, "view", resource, now) || (configure && !canConfigure)) throw new TransactionGroupAccessError();
+  assertAccountAuthorization(ctx, current, now, [{ action: "view", resource, organizationOnly: true }], new TransactionGroupAccessError());
+  const canConfigure = authorizeOrganizationSource(ctx.authContext, "configure", resource, now) && authorizeOrganizationSource(current, "configure", resource, now);
+  if (configure && !canConfigure) throw new TransactionGroupAccessError();
   return { repository, now, canConfigure };
 }
 const page = <T extends { id: string }>(rows: T[]) => ({ rows: rows.slice(0, 50), next: rows.length > 50 ? rows[49].id : undefined });
