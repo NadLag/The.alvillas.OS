@@ -254,10 +254,11 @@ for (const locale of ["en", "fr", "ar"] as const) {
       await expect(page.getByTestId("document-expiry-load")).toBeEnabled();
       await expect(page.getByTestId("document-source").filter({hasText:journal.reference})).toHaveCount(1);
       await change("",4);await page.getByTestId("document-expiry-load").click();await expect(page.getByTestId("document-expiry-current")).toHaveText(messages.DocumentExpiry.none);expect((await scheduleDocumentExpiryReminders(f.organizationId,{db:f.db})).occurrences).toBe(0);expect(await snapshot()).toEqual(before);await privatePresentation(page,pageErrors);await page.screenshot({path:info.outputPath("actual-version-expiry-history.png"),fullPage:true});
-      await page.getByTestId("document-expiry-reason").fill("Unsent private expiry reason "+randomUUID());await context.setOffline(true);await page.evaluate(()=>window.dispatchEvent(new Event("offline")));await expect(page.getByTestId("document-expiry")).toHaveCount(0);await expect(page.getByTestId("document-history")).toHaveCount(0);
-      const reconnected=nextHistory();await context.setOffline(false);await page.evaluate(()=>window.dispatchEvent(new Event("online")));
+      await page.getByTestId("document-expiry-reason").fill("Unsent private expiry reason "+randomUUID());await context.setOffline(true);await expect(page.getByTestId("document-expiry")).toHaveCount(0);await expect(page.getByTestId("document-history")).toHaveCount(0);
+      const reconnected=nextHistory();await context.setOffline(false);
       const resumedHistory=await reconnected;expect(resumedHistory.status()).toBe(200);expect(resumedHistory.request().postDataJSON()).toMatchObject({documentId:original.id,before:version.number+1});
       await expect(page.getByTestId("document-expiry-load")).toBeEnabled();await page.getByTestId("document-expiry-load").click();await expect(page.getByTestId("document-expiry-reason")).toHaveValue("");
+      await expect(page.getByTestId("document-source").filter({hasText:journal.reference})).toHaveCount(1);
       await withTenant(f.db,f.organizationId,tx=>tx.roleAssignment.updateMany({where:{userAccountId:native.actorId,archivedAt:null},data:{validTo:new Date(Date.now()-1000)}}));
       const revoked=nextHistory();await page.evaluate(()=>window.dispatchEvent(new Event("focus")));expect((await revoked).status()).toBe(403);await expect(page.getByTestId("document-private-unavailable")).toBeVisible();await expect(page.getByTestId("document-expiry")).toHaveCount(0);expect(await snapshot()).toEqual(before);
     }finally{await f.db.$disconnect();}
