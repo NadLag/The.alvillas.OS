@@ -65,14 +65,18 @@ async function drain(queue: FieldQueueStore, scope: FieldQueueScope, send: typeo
     if (!result) return "queued";
     if (result.error_code === "REJECTED_SESSION_CHANGED") { await queue.wipe(scope); return "rejected"; }
     const saved = await queue.acknowledge(scope, entry, result);
-    if (!saved) return "rejected";
     const applied = isFieldResultApplied(entry.operation.type, result);
-    appliedAny ||= applied;
-    if (saved && applied && (entry.operation.type === "field_task.complete" || entry.operation.type === "field_task.proxy_validate")) {
+    if (applied && (entry.operation.type === "field_task.complete" || entry.operation.type === "field_task.proxy_validate")) {
       const detail = { ...scope, taskId: entry.operation.payload.taskId, clientOpId: entry.operation.client_op_id };
-      await acknowledge?.(detail);
-      if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("alvillas-field-acknowledged", { detail }));
+      if (saved) await acknowledge?.(detail);
+      // A concurrent cache denial can erase the queue after the server applied the operation.
+      // The open task can still return to its authorized list while the private cache stays empty.
+      if (typeof window !== "undefined" && (saved || !(await queue.metadata.get("identity")))) {
+        window.dispatchEvent(new CustomEvent("alvillas-field-acknowledged", { detail }));
+      }
     }
+    if (!saved) return "rejected";
+    appliedAny ||= applied;
     outcome = applied
       ? outcome === "conflict" || outcome === "rejected" ? outcome : "synced"
       : result.status === "CONFLICT" ? "conflict" : "rejected";
