@@ -11,7 +11,7 @@ import { CompanyLedgerRepository } from "@/modules/finance/infrastructure/compan
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { Money } from "@/platform/money/money";
-import { writeAuditEvent } from "@/platform/audit/audit-writer";
+import * as auditWriter from "@/platform/audit/audit-writer";
 
 const url = process.env.TEST_DATABASE_URL;
 const client = (datasourceUrl: string) => new PrismaClient({ datasourceUrl, log: [{ emit: "event", level: "query" }] });
@@ -165,13 +165,48 @@ describe("separate ALVILLAS ledger on real PostgreSQL", () => {
     finally { spy.mockRestore(); }
     expect((await getCompanyLedger(ctx, period, { db })).closingBalance).toBe("25.00");
   });
+  it("denies publication when company authority is revoked during the source snapshot", async () => {
+    const f = await fixture(), { ctx, grant } = await reader(f);
+    await journal(f, "2026-03-08T12:00:00Z", "1200.01");
+    const totals = Object.getOwnPropertyDescriptor(CompanyLedgerRepository.prototype, "totals")?.value as CompanyLedgerRepository["totals"];
+    const read = vi.spyOn(CompanyLedgerRepository.prototype, "totals").mockImplementationOnce(async function (this: CompanyLedgerRepository, ...args) {
+      const values = await totals.apply(this, args);
+      await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: grant.id }, data: { archivedAt: new Date() } }));
+      return values;
+    });
+    try {
+      await expect(getCompanyLedger(ctx, period, { db })).rejects.toBeInstanceOf(CompanyLedgerAccessError);
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      read.mockRestore();
+    }
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.company_ledger.viewed" } }))).toBe(0);
+  });
+  it("rolls back the company ledger audit after late revocation", async () => {
+    const f = await fixture(), { ctx, grant } = await reader(f);
+    const journalId = await journal(f, "2026-03-08T12:00:00Z", "500.01");
+    const financialFacts = () => withTenant(db, f.org, tx => tx.financialTransaction.findUniqueOrThrow({ where: { id: journalId }, include: { postings: true } }));
+    const before = await financialFacts(), writeAudit = auditWriter.writeAuditEvent;
+    const write = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementationOnce(async (...args) => {
+      await writeAudit(...args);
+      await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: grant.id }, data: { archivedAt: new Date() } }));
+    });
+    try {
+      await expect(getCompanyLedger(ctx, period, { db })).rejects.toBeInstanceOf(CompanyLedgerAccessError);
+      expect(write).toHaveBeenCalledOnce();
+    } finally {
+      write.mockRestore();
+    }
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.company_ledger.viewed" } }))).toBe(0);
+    expect(await financialFacts()).toEqual(before);
+  });
   it("records reversals as movements without mutating original company journal facts", async () => {
     const f = await fixture(), { ctx } = await reader(f), financeId = await journal(f, "2026-03-08T12:00:00Z", "25");
     const before = await withTenant(db, f.org, tx => tx.financialTransaction.findUniqueOrThrow({ where: { id: financeId }, include: { postings: true } }));
     await withTenant(db, f.org, async tx => {
       const reversal = await new FinanceRepository(tx, f.org).createFinancialTransaction({ reference: `COMPANY-REV:${randomUUID()}`, description: "Dedicated company reversal", occurredAt: new Date("2026-03-08T13:00:00Z"), idempotencyKey: randomUUID(),
         createdBy: f.account.id, reversesTransactionId: financeId, postings: before.postings.map(posting => ({ ledgerAccountId: posting.ledgerAccountId, side: posting.side === "DEBIT" ? "CREDIT" : "DEBIT", amount: Money.of(posting.amount.toString(), posting.currency), bucket: posting.bucket, dimensions: posting.dimensions as Record<string, unknown> })) });
-      await writeAuditEvent(tx, { organizationId: f.org, actorId: f.account.id, action: "finance.company_ledger.fixture.reversed", resourceType: "financial_transaction", resourceId: financeId,
+      await auditWriter.writeAuditEvent(tx, { organizationId: f.org, actorId: f.account.id, action: "finance.company_ledger.fixture.reversed", resourceType: "financial_transaction", resourceId: financeId,
         after: { transactionId: financeId, reversalTransactionId: reversal.id }, reason: "Dedicated company journal fixture reversal", requestId: randomUUID(), occurredAt: new Date() });
     });
     expect((await getCompanyLedger(ctx, period, { db })).closingBalance).toBe("0.00");
