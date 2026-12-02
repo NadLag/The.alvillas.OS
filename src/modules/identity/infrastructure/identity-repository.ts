@@ -690,7 +690,14 @@ export class IdentityRepository {
     `);
   }
 
-  async findRoleByKey(key: string) {
+  findRoleByKey(key: string): Promise<{ id: string; key: string } | null> {
+    return this.tx.role.findFirst({
+      where: { organizationId: this.organizationId, key, archivedAt: null },
+      select: { id: true, key: true }
+    });
+  }
+
+  async findRolePermissionsByKey(key: string) {
     const role = await this.tx.role.findFirst({
       where: {
         organizationId: this.organizationId,

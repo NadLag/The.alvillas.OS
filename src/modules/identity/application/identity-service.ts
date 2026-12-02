@@ -1004,6 +1004,7 @@ function invitationConflict(error: unknown): never {
 
 const jobTitleTranslations = z.record(z.string(), z.string());
 const jobTitlePolicy = catalogFieldPolicy<{ title: string }>("task");
+const jobDataClasses = new Set(["operational"] as const);
 
 export async function listInvitationJobScopeChoices(ctx: IdentityActorContext, input: unknown, deps: IdentityServiceDeps = {}) {
   const value = invitationJobScopeChoiceInput.parse(input);
@@ -1018,7 +1019,7 @@ export async function listInvitationJobScopeChoices(ctx: IdentityActorContext, i
     assertAccountAuthorization(ctx, current, at, [permission], denied);
     const authorities = [ctx.authContext, current];
     if (!authorities.every(authority => authorizeCollection(authority, "assign", "role") && authorizeCollection(authority, "view", "task"))) throw denied;
-    const role = await identity.findRoleByKey(value.roleKey);
+    const role = await identity.findRolePermissionsByKey(value.roleKey);
     if (!role) throw denied;
 
     const rows = await team.invitationJobs({ AND: authorities.map(authority => fieldTaskReadWhere(authority, at)) }, value.query);
@@ -1040,7 +1041,7 @@ export async function listInvitationJobScopeChoices(ctx: IdentityActorContext, i
       const titles = jobTitleTranslations.safeParse(row.titleTranslations);
       if (!titles.success) continue;
       const data = { title: localizedText(titles.data, value.locale) };
-      const names = authorities.map(authority => present(authority, "view", { ...job, data }, jobTitlePolicy, at).title);
+      const names = authorities.map(authority => present({ ...authority, visibleDataClasses: jobDataClasses }, "view", { ...job, data }, jobTitlePolicy, at).title);
       if (typeof names[0] !== "string" || !names[0].trim() || names[0] === maskedValue || names[1] !== names[0]) continue;
       items.push({ id: row.id, name: names[0] });
       checks.push({ action: "view", resource: job }, { action: "assign", resource: scope });
@@ -1051,7 +1052,7 @@ export async function listInvitationJobScopeChoices(ctx: IdentityActorContext, i
       reason: "Viewed authorized Job scopes for an invitation", ...auditMeta(deps), occurredAt: at
     });
     await recheckAccountAuthorization(ctx, tx, await team.clock(), checks, denied);
-    const confirmedRole = await identity.findRoleByKey(value.roleKey);
+    const confirmedRole = await identity.findRolePermissionsByKey(value.roleKey);
     if (confirmedRole?.id !== role.id || JSON.stringify(confirmedRole.permissionKeys) !== JSON.stringify(role.permissionKeys)) throw denied;
     return teamScopeChoicePage.parse({ items, next: null });
   });
@@ -1069,7 +1070,7 @@ export async function createInvitation(
   return withTenant(db(deps), ctx.organizationId, async (tx) => {
     const repository = new IdentityRepository(tx, ctx.organizationId);
     await ensureStandardIdentitySetup(ctx.organizationId, { db: { $transaction: (callback) => callback(tx) } });
-    const role = await repository.findRoleByKey(value.roleKey);
+    const role = await repository.findRolePermissionsByKey(value.roleKey);
 
     if (!role) {
       throw new IdentityNotFoundError("Role was not found");
