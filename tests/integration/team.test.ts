@@ -222,6 +222,37 @@ describe("team management on real PostgreSQL", () => {
     await expect(createInvitation(f.ctx, input, deps())).rejects.toBeInstanceOf(IdentityNotFoundError);
     expect(await withTenant(db, f.org, tx => tx.invitation.count())).toBe(0);
   });
+  it("admits a Job invitation through the delegator's Property scope and rejects unavailable targets", async () => {
+    const f = await fixture(), foreign = await fixture();
+    const [localJob, foreignJob, archivedJob] = await Promise.all([task(f), task(foreign), task(f)]);
+    await withTenant(db, f.org, tx => tx.operationTask.update({ where: { id: archivedJob.id }, data: { archivedAt: new Date() } }));
+    const person = await createPersonProfile(f.ctx, { displayName: "Job-scoped recipient", phone: "+212600000005" }, deps());
+    const grant = new Set(["role:assign", "role:override"]);
+    const limited: IdentityActorContext = {
+      ...f.ctx,
+      authContext: { ...f.ctx.authContext, assignments: [
+        { permissions: new Set(["identity:view", "identity:create", "identity:edit"]), scope: { organizationId: f.org, scopeType: "organization" } },
+        { permissions: grant, scope: { organizationId: f.org, scopeType: "property", scopeId: f.property.id } }
+      ] }
+    };
+    const input = { personId: person.id, displayName: "Job-scoped recipient", roleKey: f.role.key,
+      scopeType: "job" as const, scopeId: localJob.id, expiresInHours: 24 };
+
+    for (const scopeId of [foreignJob.id, archivedJob.id, randomUUID()]) {
+      const denied = await createInvitation(f.ctx, { ...input, scopeId }, deps()).then(() => false, error => error instanceof IdentityNotFoundError);
+      expect(denied).toBe(true);
+    }
+    await expect(createInvitation(limited, { ...input, scopeType: "organization", scopeId: undefined }, deps())).rejects.toBeInstanceOf(IdentityAuthorizationError);
+    const invitation = await createInvitation(limited, input, deps());
+    const saved = await withTenant(db, f.org, async tx => ({
+      invitations: await tx.invitation.findMany({ select: { id: true, personId: true, scopeType: true, scopeId: true } }),
+      delivery: await tx.outboxEvent.count({ where: { type: "identity.invitation.delivery_requested", idempotencyKey: `identity.invitation.delivery:${invitation.invitationId}` } }),
+      audit: await tx.auditLog.count({ where: { action: "identity.invitation.create", actorId: f.account.id } })
+    }));
+    expect(saved.invitations).toMatchObject([{ id: invitation.invitationId, personId: person.id, scopeType: "job", scopeId: localJob.id }]);
+    expect(saved.delivery).toBe(1);
+    expect(saved.audit).toBe(1);
+  });
   it("isolates directory, documents and foreign-key references across tenants with RLS", async () => {
     const f = await fixture(),
       foreign = await fixture();

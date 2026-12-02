@@ -907,6 +907,8 @@ export async function updateCustomRole(
   });
 }
 
+const teamAssignmentScopeTypes = new Set(["organization", "region", "city", "property", "job"]);
+
 export async function assignRoleToAccount(
   ctx: IdentityActorContext,
   input: RoleAssignmentInput,
@@ -922,7 +924,7 @@ export async function assignRoleToAccount(
 
     try {
       const team=new TeamRepository(tx,ctx.organizationId),scope=await team.assignmentScope(input.scopeType,input.scopeId??null);
-      if(["organization","region","city","property","job"].includes(input.scopeType)&&!scope)throw new IdentityNotFoundError("Assignment scope was not found");
+      if(teamAssignmentScopeTypes.has(input.scopeType)&&!scope)throw new IdentityNotFoundError("Assignment scope was not found");
       const scopedResource={...assignmentResource,...scope};assertAuthorizationAllowed(ctx,"assign",scopedResource);
       const role = await repository.findRoleSummaryById(input.roleId);
 
@@ -1015,14 +1017,17 @@ export async function createInvitation(
       throw new IdentityNotFoundError("Role was not found");
     }
 
-    const assignmentResource = scopedRoleAssignmentResource(ctx.organizationId, { roleId: role.id, scopeType: value.scopeType, scopeId: value.scopeId });
+    const team = new TeamRepository(tx, ctx.organizationId);
+    const scope = await team.assignmentScope(value.scopeType, value.scopeId ?? null);
+    const assignmentResource = { ...scopedRoleAssignmentResource(ctx.organizationId, { roleId: role.id, scopeType: value.scopeType, scopeId: value.scopeId }), ...scope };
     assertAuthorizationAllowed(ctx, "assign", assignmentResource);
+    if (teamAssignmentScopeTypes.has(value.scopeType) && !scope) throw new IdentityNotFoundError("Assignment scope was not found");
     const roleSummary = await repository.findRoleSummaryById(role.id);
     if (!roleSummary) throw new IdentityNotFoundError();
     assertPermissionGrantAllowed(ctx, roleSummary.permissionKeys, role.id, assignmentResource);
 
     const code = newInviteCode();
-    if (value.personId) await new TeamRepository(tx, ctx.organizationId).lock(value.personId);
+    if (value.personId) await team.lock(value.personId);
     const person = value.personId
       ? await getInvitationProfile(ctx, value.personId, { ...deps, db: { $transaction: callback => callback(tx) } })
       : await repository.createStandalonePerson({ displayName: value.displayName, email: value.email, phone: value.phone, preferredLocale: value.preferredLocale ?? "en" });
