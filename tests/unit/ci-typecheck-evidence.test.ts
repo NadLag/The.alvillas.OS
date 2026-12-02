@@ -38,6 +38,15 @@ describe("independent mandatory compiler and production-build evidence", () => {
   it("keeps all five compiler partitions and all three application builds mandatory", () => {
     expect(run("requireCompleteTypecheckCoverage", [reference, staticReport, builds])).toMatchObject({ result: { status: "success", allOriginalInputs: true, checkedProjects: names } });
   });
+  it("binds retained complete coverage to the verified attempt of each original producer", () => {
+    const checks = { ...reference, runAttempt: "2" };
+    const attempts = { static: "1", "restore-build": "2", "playwright:chromium": "1", "playwright:field-mobile": "1" };
+    const evidence = [{ ...builds[0], runAttempt: "2" }, ...builds.slice(1)];
+    expect(run("requireCompleteTypecheckCoverage", [checks, staticReport, evidence, attempts])).toMatchObject({ result: { status: "success", executionAttempts: attempts } });
+    expect(run("requireCompleteTypecheckCoverage", [checks, staticReport, builds, attempts]).error).toContain("execution attempt");
+    expect(run("requireCompleteTypecheckCoverage", [checks, staticReport, evidence, { ...attempts, static: "3" }]).error).toBeDefined();
+    expect(run("requireCompleteTypecheckCoverage", [checks, { ...staticReport, sourceTree: "e".repeat(40) }, evidence, attempts]).error).toContain("sourceTree");
+  });
   it.each([
     { status: "failure" }, { checkedProjects: names.filter(name => name !== "postgres-2") }, { allOriginalInputs: false }, { sourceHead: "e".repeat(40) }, { runAttempt: "2" }, { testContentSha256: "f".repeat(64) }, { compilerResults: names.map(name => ({ name, exitCode: name === "postgres-2" ? 1 : 0, roots: 5 })) }
   ])("rejects failed, partial, stale or changed-input static coverage %#", change => {
