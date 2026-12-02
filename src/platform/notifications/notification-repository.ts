@@ -534,7 +534,7 @@ export class NotificationRepository {
     return this.tx.notification.updateMany({ where: { organizationId: this.organizationId, recipientId, id, readAt: null }, data: { readAt } });
   }
 
-  async targets(rows: Pick<Notification, "kind" | "targetId">[], readerId?: string): Promise<Map<string, Resource>> {
+  async targets(rows: Pick<Notification, "kind" | "targetId">[], readerId?: string, purpose: "delivery" | "inbox" = "delivery"): Promise<Map<string, Resource>> {
     const ids = rows.filter((row) => row.kind === "task_assigned" || (row.kind === "task_completed" || row.kind === "task_overdue")).map((row) => row.targetId);
     const tasks = ids.length ? await this.tx.operationTask.findMany({ where: { organizationId: this.organizationId, id: { in: ids }, archivedAt: null },
       select: { id: true, propertyId: true, state: true, assignedToUserAccountId: true, property: { select: { regionId: true, cityId: true } } } }) : [];
@@ -545,8 +545,9 @@ export class NotificationRepository {
     }]));
     for (const row of rows) if (row.kind === "language_updated" || row.kind === "security_session_revoked") targets.set(row.targetId, { type: "identity", organizationId: this.organizationId, id: row.targetId });
     if(readerId)for(const row of rows)if(row.kind==="lead_reminder"){const source=await leadReminderContext(this.tx,this.organizationId,row.targetId,readerId);if(source)targets.set(row.targetId,source.target);}
-    if(readerId)for(const row of rows)if(row.kind==="document_expiring"){
-      const target=await documentExpiryNoticeTarget(this.tx,this.organizationId,row.targetId,readerId);if(target)targets.set(row.targetId,target);
+    if (readerId) for (const row of rows) if (row.kind === "document_expiring") {
+      const target = await documentExpiryNoticeTarget(this.tx, this.organizationId, row.targetId, readerId, { purpose });
+      if (target) targets.set(row.targetId, target);
     }
     const documentIds = rows.filter(row => row.kind === "staff_document_expiring").map(row => row.targetId);
     const documents = documentIds.length ? await this.tx.teamDocument.findMany({ where: { organizationId: this.organizationId, id: { in: documentIds }, archivedAt: null, confirmedAt: { not: null }, person: { archivedAt: null } }, select: { id: true, personId: true } }) : [];

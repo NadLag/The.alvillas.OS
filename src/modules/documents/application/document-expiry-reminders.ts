@@ -70,7 +70,7 @@ export async function scheduleDocumentExpiryReminders(organizationId:string,deps
         await principal(tx,organizationId,settings.principalId,finalNow);
         const finalSource=await documentExpiryContext(ctx,tx,revision.versionId,deps);
         if(finalSource.sourceFingerprint!==source.sourceFingerprint||finalSource.latest?.id!==revision.id)throw new DocumentConflictError();
-        for(const recipientId of recipients)if(!await documentExpiryNoticeTarget(tx,organizationId,id,recipientId,deps.env))throw new DocumentAccessError();
+        for(const recipientId of recipients)if(!await documentExpiryNoticeTarget(tx,organizationId,id,recipientId,{env:deps.env}))throw new DocumentAccessError();
         return{configured:true,occurrences:1,notificationsRequested:recipients.length};
       });
       totals.occurrences+=prepared.occurrences;totals.notificationsRequested+=prepared.notificationsRequested;
