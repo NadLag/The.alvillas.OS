@@ -16,6 +16,7 @@ import {
   ensureStandardIdentitySetup,
   deactivateAccount,
   getInvitationProfile,
+  listInvitationJobScopeChoices,
   createInvitation,
   activateInvitation,
   createPersonProfile,
@@ -277,6 +278,35 @@ describe("team management on real PostgreSQL", () => {
       expect(await tx.invitation.findUniqueOrThrow({ where: { id: retiredInvite.invitationId }, select: { acceptedAt: true, scopeId: true } }))
         .toEqual({ acceptedAt: null, scopeId: archivedJob.id });
     });
+  });
+  it("returns localized invitation Job choices only within the delegate's held and stored grants", async () => {
+    const f = await fixture(), foreign = await fixture();
+    const state = await withTenant(db, f.org, async tx => {
+      await tx.roleAssignment.updateMany({ where: { userAccountId: f.account.id, scopeType: "organization" }, data: { validTo: new Date() } });
+      const addGrant = async (key: string, permissions: string[], scopeType: string, scopeId?: string) => {
+        const catalog = await tx.permission.findMany({ where: { organizationId: f.org, key: { in: permissions } }, select: { id: true } });
+        const role = await tx.role.create({ data: { organizationId: f.org, key, name: key,
+          rolePermissions: { create: catalog.map(permission => ({ organizationId: f.org, permissionId: permission.id })) } } });
+        return tx.roleAssignment.create({ data: { organizationId: f.org, roleId: role.id, personId: f.person.id, userAccountId: f.account.id,
+          scopeType, scopeId, validFrom: new Date(0) } });
+      };
+      await addGrant("invitation_operational_viewer", ["identity:create", "task:view"], "organization");
+      const scope = await addGrant("invitation_property_delegator", ["role:assign", "role:override"], "property", f.property.id);
+      const property = await tx.property.create({ data: { organizationId: f.org, name: "Outside delegation", addressLine1: "Test", city: "Rabat",
+        propertyType: "VILLA", bedrooms: 1, bathrooms: 1, maxGuests: 2, amenities: [], photoUrls: [] } });
+      return { scope, property };
+    });
+    const [allowed, outside, foreignJob, archived] = await Promise.all([task(f), task({ ...f, property: state.property }), task(foreign), task(f)]);
+    await withTenant(db, f.org, tx => tx.operationTask.update({ where: { id: archived.id }, data: { archivedAt: new Date() } }));
+    const actor = { ...f.ctx, authContext: await authContextForAccount(f.org, f.account.id, { db }) };
+    const request = { locale: "fr", roleKey: f.role.key, query: "piscine" };
+
+    await expect(listInvitationJobScopeChoices(actor, request, deps())).resolves.toEqual({ items: [{ id: allowed.id, name: "Piscine" }], next: null });
+    for (const query of [outside.id, foreignJob.id, archived.id]) {
+      await expect(listInvitationJobScopeChoices(actor, { ...request, query }, deps())).resolves.toEqual({ items: [], next: null });
+    }
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: state.scope.id }, data: { validTo: new Date() } }));
+    await expect(listInvitationJobScopeChoices(actor, request, deps())).rejects.toBeInstanceOf(IdentityAuthorizationError);
   });
   it("isolates directory, documents and foreign-key references across tenants with RLS", async () => {
     const f = await fixture(),

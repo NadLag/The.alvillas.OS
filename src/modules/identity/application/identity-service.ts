@@ -58,7 +58,7 @@ import {
   assertIdentityAllowed,
   type IdentityActorContext
 } from "@/modules/identity/application/identity-access";
-import { authorize, type Action, type Resource } from "@/platform/authz/authorize";
+import { authorize, authorizeCollection, type Action, type Resource } from "@/platform/authz/authorize";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
 import { hashCredentialSecret, hashPassword, verifyPassword } from "@/platform/auth/password";
 import { encryptSecret, decryptSecret } from "@/platform/auth/secret-encryption";
@@ -72,7 +72,10 @@ import {
 import { safeLocale, type AppLocale } from "@/i18n/routing";
 import { PinSecurityRepository } from "@/modules/identity/infrastructure/pin-security-repository";
 import { TeamRepository } from "@/modules/identity/infrastructure/team-repository";
-import { present, catalogFieldPolicy } from "@/platform/authz/present";
+import { present, catalogFieldPolicy, maskedValue } from "@/platform/authz/present";
+import { localizedText } from "@/i18n/content";
+import { fieldTaskReadWhere } from "@/platform/authz/task-read-scope";
+import { invitationJobScopeChoiceInput, teamScopeChoicePage } from "../domain/team-scope-choices";
 
 export class IdentityNotFoundError extends Error {
   constructor(message = "Identity resource was not found") {
@@ -999,6 +1002,61 @@ function invitationConflict(error: unknown): never {
   throw error;
 }
 
+const jobTitleTranslations = z.record(z.string(), z.string());
+const jobTitlePolicy = catalogFieldPolicy<{ title: string }>("task");
+
+export async function listInvitationJobScopeChoices(ctx: IdentityActorContext, input: unknown, deps: IdentityServiceDeps = {}) {
+  const value = invitationJobScopeChoiceInput.parse(input);
+  const invitation: Resource = { type: identityResource, organizationId: ctx.organizationId };
+  const permission = { action: identityActionForMutation("invite"), resource: invitation };
+  const denied = new IdentityAuthorizationError();
+  assertIdentityAllowed(ctx, permission.action);
+  return withTenant(db(deps), ctx.organizationId, async tx => {
+    const team = new TeamRepository(tx, ctx.organizationId), identity = new IdentityRepository(tx, ctx.organizationId);
+    const at = await team.clock();
+    const current = { ...(await authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId)), personId: ctx.personId };
+    assertAccountAuthorization(ctx, current, at, [permission], denied);
+    const authorities = [ctx.authContext, current];
+    if (!authorities.every(authority => authorizeCollection(authority, "assign", "role") && authorizeCollection(authority, "view", "task"))) throw denied;
+    const role = await identity.findRoleByKey(value.roleKey);
+    if (!role) throw denied;
+
+    const rows = await team.invitationJobs({ AND: authorities.map(authority => fieldTaskReadWhere(authority, at)) }, value.query);
+    const items: Array<{ id: string; name: string }> = [];
+    const checks = [permission];
+    for (const row of rows) {
+      const scope = { ...scopedRoleAssignmentResource(ctx.organizationId, { roleId: role.id, scopeType: "job", scopeId: row.id }),
+        propertyId: row.propertyId, city: row.property.cityId, region: row.property.regionId };
+      const job: Resource = { ...scope, type: "task", id: row.id, status: row.state, reservationId: row.reservationId ?? undefined,
+        city: scope.city ?? row.property.city, region: scope.region ?? row.property.region,
+        assignedPersonId: row.assignedToPersonId, assignedUserAccountId: row.assignedToUserAccountId, dataClass: "operational", occurredAt: at };
+      if (!authorities.every(authority => authorize(authority, "assign", scope, at) && authorize(authority, "view", job, at))) continue;
+      try {
+        for (const authority of authorities) assertPermissionGrantAllowed({ ...ctx, authContext: authority }, role.permissionKeys, role.id, scope, at);
+      } catch (error) {
+        if (error instanceof IdentityAuthorizationError) continue;
+        throw error;
+      }
+      const titles = jobTitleTranslations.safeParse(row.titleTranslations);
+      if (!titles.success) continue;
+      const data = { title: localizedText(titles.data, value.locale) };
+      const names = authorities.map(authority => present(authority, "view", { ...job, data }, jobTitlePolicy, at).title);
+      if (typeof names[0] !== "string" || !names[0].trim() || names[0] === maskedValue || names[1] !== names[0]) continue;
+      items.push({ id: row.id, name: names[0] });
+      checks.push({ action: "view", resource: job }, { action: "assign", resource: scope });
+    }
+    await writeAuditEvent(tx, {
+      organizationId: ctx.organizationId, actorId: ctx.actorId, action: "identity.invitation_scope.view",
+      resourceType: "identity", resourceId: ctx.personId, after: { scopeType: "job", roleId: role.id, ids: items.map(item => item.id) },
+      reason: "Viewed authorized Job scopes for an invitation", ...auditMeta(deps), occurredAt: at
+    });
+    await recheckAccountAuthorization(ctx, tx, await team.clock(), checks, denied);
+    const confirmedRole = await identity.findRoleByKey(value.roleKey);
+    if (confirmedRole?.id !== role.id || JSON.stringify(confirmedRole.permissionKeys) !== JSON.stringify(role.permissionKeys)) throw denied;
+    return teamScopeChoicePage.parse({ items, next: null });
+  });
+}
+
 export async function createInvitation(
   ctx: IdentityActorContext,
   input: InvitationInput,
@@ -1022,9 +1080,7 @@ export async function createInvitation(
     const assignmentResource = { ...scopedRoleAssignmentResource(ctx.organizationId, { roleId: role.id, scopeType: value.scopeType, scopeId: value.scopeId }), ...scope };
     assertAuthorizationAllowed(ctx, "assign", assignmentResource);
     if (teamAssignmentScopeTypes.has(value.scopeType) && !scope) throw new IdentityNotFoundError("Assignment scope was not found");
-    const roleSummary = await repository.findRoleSummaryById(role.id);
-    if (!roleSummary) throw new IdentityNotFoundError();
-    assertPermissionGrantAllowed(ctx, roleSummary.permissionKeys, role.id, assignmentResource);
+    assertPermissionGrantAllowed(ctx, role.permissionKeys, role.id, assignmentResource);
 
     const code = newInviteCode();
     if (value.personId) await team.lock(value.personId);
