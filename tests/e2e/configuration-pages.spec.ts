@@ -21,6 +21,14 @@ for (const locale of ["en", "fr", "ar"] as const) test(`scoped configuration his
         lifecycle: "ACTIVE", reason: "Explicit local configuration paging acceptance" })) }); return task.propertyId;
     });
     await page.goto(`/${locale}/app/configuration`); const filter = page.getByTestId("config-history-filter");
+    if (locale === "ar") {
+      const configuration = page.getByTestId("configuration-page");
+      await expect(configuration.getByRole("heading", { level: 1, name: "قواعد العمل", exact: true })).toBeVisible();
+      await expect(configuration.getByText("سجل القواعد", { exact: true })).toBeVisible();
+      await expect(configuration.getByTestId("config-preview-form").getByRole("button", { name: "معاينة", exact: true })).toBeVisible();
+      await expect(configuration.getByTestId("config-rule-value")).toHaveAccessibleName("قيمة القاعدة بصيغة JSON");
+      await expect(configuration.getByTestId("config-rule-submit")).toHaveAccessibleName("إنشاء الإصدار");
+    }
     await page.getByTestId("config-rule-key").selectOption("feature_flag"); await expect(page.getByTestId("config-rule-feature-key")).toBeVisible();
     const defaultInstant = Date.parse((await page.getByTestId("config-rule-effective-from").inputValue()) + "Z");
     expect(Math.abs(defaultInstant - Date.now())).toBeLessThan(120000);
@@ -39,6 +47,10 @@ for (const locale of ["en", "fr", "ar"] as const) test(`scoped configuration his
     await expect(page.getByTestId("config-history-next")).toHaveCount(0);
     await page.getByTestId("config-history-previous").click(); await expect(rows.first()).toHaveAttribute("data-rule-version", "80");
     await page.getByTestId("config-history-next").click(); await expect(rows.first()).toHaveAttribute("data-rule-version", "30");
+    if (locale === "ar") {
+      await expect(rows.first().getByText("سارية", { exact: true })).toBeVisible();
+      await expect(rows.first().getByText("الفروق", { exact: true })).toBeVisible();
+    }
     await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]); expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     expect(errors).toEqual([]);
@@ -47,7 +59,11 @@ for (const locale of ["en", "fr", "ar"] as const) test(`scoped configuration his
     await page.locator('input[name="scopeType"][value="organization"]').check(); await page.getByTestId("config-rule-lifecycle").selectOption("DRAFT");
     await page.getByTestId("config-rule-value").fill('{"enabled":true}'); await page.getByTestId("config-rule-effective-from").fill("2026-11-01T01:30");
     await page.getByTestId("config-rule-effective-to").fill("2026-11-02T01:30"); await page.getByTestId("config-rule-reason").fill("Explicit UTC interval from a Denver browser");
-    await page.getByTestId("config-rule-submit").click(); await expect(page.getByTestId("config-rule-form-message")).toHaveText({ en, fr, ar }[locale].Configuration.messages.created, { timeout: 30000 });
+    await page.getByTestId("config-rule-submit").click();
+    await expect(page.getByTestId("config-rule-form-message")).toHaveText(
+      locale === "ar" ? "تم إنشاء إصدار القاعدة." : { en, fr }[locale].Configuration.messages.created,
+      { timeout: 30000 }
+    );
     const created = await withTenant(f.db, f.organizationId, tx => tx.configRule.findFirstOrThrow({ where: { key: utcKey } }));
     expect(created.effectiveFrom.toISOString()).toBe("2026-11-01T01:30:00.000Z"); expect(created.effectiveTo?.toISOString()).toBe("2026-11-02T01:30:00.000Z");
     await page.goto(`/${locale}/app/templates?property=${propertyId}&kind=WORKFLOW`); await page.getByTestId("template-add-entry").click();
