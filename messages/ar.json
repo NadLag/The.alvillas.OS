@@ -312,47 +312,47 @@
     }
   },
   "Audit": {
-    "eyebrow": "Audit trail",
-    "title": "Audit history",
-    "subtitle": "Review sensitive activity with tenant-scoped filters, redacted payloads, and exportable evidence.",
-    "backToWorkspace": "Workspace",
-    "export": "Export CSV",
-    "listLabel": "Event history",
-    "empty": "No audit events match these filters.",
-    "count": "{count, plural, one {# shown} other {# shown}} of {total}",
-    "systemActor": "System",
-    "noReason": "No reason recorded",
-    "notRecorded": "Not recorded",
-    "organizationScope": "Organization",
+    "eyebrow": "مسار التدقيق",
+    "title": "سجل التدقيق",
+    "subtitle": "راجع النشاط الحساس في مؤسستك. يمكنك تصفية السجلات وتصديرها مع حجب البيانات التي لا تملك صلاحية الاطلاع عليها.",
+    "backToWorkspace": "مساحة العمل",
+    "export": "تصدير بصيغة CSV",
+    "listLabel": "سجل الأحداث",
+    "empty": "لا توجد أحداث تدقيق تطابق عوامل التصفية.",
+    "count": "عرض {count, plural, zero {# سجل} one {سجل واحد} two {سجلين} few {# سجلات} many {# سجلًا} other {# سجل}} من أصل {total, number}",
+    "systemActor": "النظام",
+    "noReason": "لم يُسجَّل سبب",
+    "notRecorded": "غير مسجَّل",
+    "organizationScope": "المؤسسة",
     "filters": {
-      "action": "Action",
+      "action": "الإجراء",
       "actionPlaceholder": "reservation.revenue",
-      "resourceType": "Resource",
+      "resourceType": "المورد",
       "resourceTypePlaceholder": "financial_transaction",
-      "actor": "Actor ID",
-      "resourceId": "Resource ID",
-      "from": "From",
-      "to": "To",
-      "apply": "Apply filters"
+      "actor": "معرّف منفّذ الإجراء",
+      "resourceId": "معرّف المورد",
+      "from": "من",
+      "to": "إلى",
+      "apply": "تطبيق عوامل التصفية"
     },
     "columns": {
-      "when": "When",
-      "actor": "Actor",
-      "action": "Action",
-      "resource": "Resource",
-      "reason": "Reason"
+      "when": "التاريخ والوقت",
+      "actor": "منفّذ الإجراء",
+      "action": "الإجراء",
+      "resource": "المورد",
+      "reason": "السبب"
     },
     "details": {
-      "request": "Request",
-      "where": "Where",
-      "device": "Device",
-      "scope": "Scope",
-      "before": "Before",
-      "after": "After"
+      "request": "الطلب",
+      "where": "عنوان الشبكة",
+      "device": "الجهاز",
+      "scope": "النطاق",
+      "before": "قبل التغيير",
+      "after": "بعد التغيير"
     },
     "denied": {
-      "title": "Audit access denied",
-      "subtitle": "This account does not have permission to view audit history."
+      "title": "لا يمكنك الوصول إلى سجل التدقيق",
+      "subtitle": "لا يملك هذا الحساب صلاحية الاطلاع على سجل التدقيق."
     }
   },
   "Configuration": {
