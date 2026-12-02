@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTenant } from "@/platform/db/tenant";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import { Money } from "@/platform/money/money";
 import { ownerPortalActorContextFromSession } from "@/modules/owner-portal/application/owner-portal-access";
-import { getOwnerStatement } from "@/modules/owner-portal/application/owner-portal-service";
+import { getOwnerStatement, OwnerPortalNotFoundError } from "@/modules/owner-portal/application/owner-portal-service";
+import { OwnerPortalRepository } from "@/modules/owner-portal/infrastructure/owner-portal-repository";
+import * as auditWriter from "@/platform/audit/audit-writer";
 import { provisionIntegrationRole } from "./support/database-role";
 import { buildOwnerStatement, statementPeriodDates } from "@/platform/ledger/owner-statement";
 import { OwnerStatementRepository } from "@/platform/ledger/owner-statement-repository";
@@ -149,5 +151,56 @@ describe("native shared statement generation", () => {
     expect(statement.currency).toBe("EUR"); expect(statement.openingBalance.toJSON().amount).toBe("0.00");
     expect(statement.periodCreditTotal.toJSON().amount).toBe("9007199254740993.07"); expect(statement.closingBalance.toJSON().amount).toBe("9007199254740993.07");
     expect(statement.lines).toHaveLength(1); expect(statement.lines[0].amount.toJSON().currency).toBe("EUR"); expect(await facts(f.org)).toEqual(original);
+  });
+
+  it("withholds a statement when the native owner link is revoked during the source read", async () => {
+    const f = await fixture();
+    await append(f, "MAD", "0.07", "2026-11-02T12:00:00Z");
+    const original = await facts(f.org);
+    const list = Object.getOwnPropertyDescriptor(OwnerPortalRepository.prototype, "listOwnerLedgerPostings")!.value as OwnerPortalRepository["listOwnerLedgerPostings"];
+    const read = vi.spyOn(OwnerPortalRepository.prototype, "listOwnerLedgerPostings").mockImplementationOnce(async function (this: OwnerPortalRepository, input) {
+      const postings = await list.call(this, input);
+      expect(postings).toHaveLength(1);
+      const changed = await withTenant(db, f.org, tx => tx.ownerPortalAccess.updateMany({
+        where: { userAccountId: f.account.id, ownerId: f.owner.id, archivedAt: null }, data: { archivedAt: new Date() }
+      }));
+      expect(changed.count).toBe(1);
+      return postings;
+    });
+    try {
+      await expect(getOwnerStatement(f.ctx, f.property.id, { from: "2026-11-02", to: "2026-11-02" }, { db, requestId: randomUUID() })).rejects.toBeInstanceOf(OwnerPortalNotFoundError);
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      read.mockRestore();
+    }
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "owner_statement.view" } }))).toBe(0);
+    expect(await facts(f.org)).toEqual(original);
+  });
+
+  it("rolls back statement audit when the entitled owner is replaced during publication", async () => {
+    const f = await fixture();
+    await append(f, "MAD", "0.19", "2026-11-02T12:00:00Z");
+    const replacement = await withTenant(db, f.org, tx => tx.owner.create({ data: { organizationId: f.org, displayName: "Replacement entitled owner" } }));
+    const original = await facts(f.org), writeAuditEvent = auditWriter.writeAuditEvent;
+    const wrote = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementationOnce(async (tx, event) => {
+      await writeAuditEvent(tx, event);
+      await withTenant(db, f.org, async current => {
+        const archivedAt = new Date();
+        await current.ownerPortalAccess.updateMany({ where: { userAccountId: f.account.id, ownerId: f.owner.id, archivedAt: null }, data: { archivedAt } });
+        await current.propertyOwner.updateMany({ where: { propertyId: f.property.id, ownerId: f.owner.id, archivedAt: null }, data: { archivedAt } });
+        await current.propertyOwner.create({ data: { organizationId: f.org, propertyId: f.property.id, ownerId: replacement.id, shareBps: 10000, isPrimary: true } });
+        await current.ownerPortalAccess.create({ data: { organizationId: f.org, userAccountId: f.account.id, ownerId: replacement.id } });
+      });
+    });
+    const period = { from: "2026-11-02", to: "2026-11-02" };
+    try {
+      await expect(getOwnerStatement(f.ctx, f.property.id, period, { db, requestId: randomUUID() })).rejects.toBeInstanceOf(OwnerPortalNotFoundError);
+      expect(wrote).toHaveBeenCalledOnce();
+    } finally {
+      wrote.mockRestore();
+    }
+    await expect(getOwnerStatement(f.ctx, f.property.id, period, { db, requestId: randomUUID() })).rejects.toBeInstanceOf(OwnerPortalNotFoundError);
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "owner_statement.view" } }))).toBe(0);
+    expect(await facts(f.org)).toEqual(original);
   });
 });

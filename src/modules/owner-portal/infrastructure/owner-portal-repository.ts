@@ -61,34 +61,37 @@ export class OwnerPortalRepository extends LedgerCalendarRepository {
 
   async findOwnerPropertyAccess(
     userAccountId: string,
-    propertyId: string
+    propertyId: string,
+    ownerId?: string
   ): Promise<OwnerPropertyRow | null> {
-    const rows = await this.ownerPropertyAccessRows(userAccountId);
-    return rows.find((row) => row.propertyId === propertyId) ?? null;
+    const [row] = await this.ownerPropertyAccessRows(userAccountId, { propertyId, ownerId });
+    return row ?? null;
   }
 
   listOwnerLedgerPostings(input:Parameters<OwnerStatementRepository["listOwnerLedgerPostings"]>[0]):Promise<RawOwnerLedgerPosting[]>{return new OwnerStatementRepository(this.tx,this.organizationId).listOwnerLedgerPostings(input)}
 
-  private async ownerPropertyAccessRows(userAccountId: string): Promise<OwnerPropertyRow[]> {
+  private async ownerPropertyAccessRows(userAccountId: string, selection?: { propertyId: string; ownerId?: string }): Promise<OwnerPropertyRow[]> {
+    const ownership = {
+      archivedAt: null,
+      property: { archivedAt: null },
+      ...(selection ? { propertyId: selection.propertyId } : {})
+    };
     const rows = await this.tx.ownerPortalAccess.findMany({
       where: {
         organizationId: this.organizationId,
         userAccountId,
         archivedAt: null,
+        ...(selection?.ownerId ? { ownerId: selection.ownerId } : {}),
         owner: {
-          archivedAt: null
+          archivedAt: null,
+          ...(selection ? { propertyOwners: { some: ownership } } : {})
         }
       },
       include: {
         owner: {
           include: {
             propertyOwners: {
-              where: {
-                archivedAt: null,
-                property: {
-                  archivedAt: null
-                }
-              },
+              where: ownership,
               include: {
                 property: true
               },
