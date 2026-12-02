@@ -11,6 +11,8 @@ import { BankReconciliationAccessError, BankReconciliationConflictError } from "
 import * as auditWriter from "@/platform/audit/audit-writer";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { BankReconciliationRepository } from "@/modules/finance/infrastructure/bank-reconciliation-repository";
+import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
+import { Money } from "@/platform/money/money";
 import { actualBankReconciliationFixture, actualBankReplacementSource } from "./support/bank-reconciliation-fixture";
 import * as bankSourceState from "@/modules/finance/domain/bank-statement-source-state";
 import { ReconciliationBudgetError } from "@/modules/finance/domain/reconciliation";
@@ -50,6 +52,53 @@ describe("actual original bank reconciliation", () => {
     for (const id of [first.id, second.id]) await releaseBankReconciliation(f.ctx, { action: "RELEASE", id, idempotencyKey: randomUUID(), reason: "Release only the original reconciliation association" }, f.deps);
     expect((await matchBankStatement(f.ctx, await command(f), f.deps)).plan).toMatchObject({ expected: "0.07", actual: "0.07", variance: "0.00" });
     expect(await originalMoney(f)).toEqual(before);
+    expect(await withTenant(db, f.org, tx => tx.bankReconciliationEntry.count())).toBe(5);
+  });
+  it("keeps scoped history visible beside an over-cap association on the same journal", async () => {
+    const f = await actualBankReconciliationFixture(db, admin, ["0.03", "0.04"]);
+    const split = await withTenant(db, f.org, async tx => {
+      const journal = await new FinanceRepository(tx, f.org).createFinancialTransaction({
+        reference: "BANK-SPLIT:" + randomUUID(), description: "Original journal with two bank legs",
+        occurredAt: new Date("2026-11-03T12:00:00Z"), idempotencyKey: randomUUID(), createdBy: f.account.id,
+        postings: [
+          { ledgerAccountId: f.banks.receipt.id, side: "DEBIT", amount: Money.of("0.03", "MAD"), bucket: "BANK_SPLIT", dimensions: {} },
+          { ledgerAccountId: f.banks.receipt.id, side: "DEBIT", amount: Money.of("0.04", "MAD"), bucket: "BANK_SPLIT", dimensions: {} },
+          { ledgerAccountId: f.banks.refund.id, side: "CREDIT", amount: Money.of("0.07", "MAD"), bucket: "BANK_SPLIT", dimensions: {} }
+        ]
+      });
+      return { journal, legs: await tx.posting.findMany({ where: { transactionId: journal.id, ledgerAccountId: f.banks.receipt.id }, orderBy: { amount: "asc" } }) };
+    });
+    const originalFacts = await originalMoney(f), review = intent(f);
+    const individual = [];
+    for (const [index, leg] of split.legs.entries()) {
+      const amount = leg.amount.toFixed(2), input = { ...review, expected: [{ id: leg.id, amount }], actual: [{ id: f.lines[index].id, amount }] };
+      const match = await matchBankStatement(f.ctx, await command(f, input), f.deps);
+      individual.push(match.id);
+      const released = await releaseBankReconciliation(f.ctx, { action: "RELEASE", id: match.id, idempotencyKey: randomUUID(), reason: "Retain the original split bank association before grouping" }, f.deps);
+      individual.push(released.id);
+    }
+    expect(individual).toHaveLength(4);
+    const grouped = await matchBankStatement(f.ctx, await command(f, { ...review, expected: split.legs.map(leg => ({ id: leg.id, amount: leg.amount.toFixed(2) })) }), f.deps);
+    const account = await withTenant(db, f.org, async tx => {
+      const person = await tx.person.create({ data: { organizationId: f.org, displayName: "Restricted bank reviewer" } });
+      const account = await tx.userAccount.create({ data: { organizationId: f.org, personId: person.id } });
+      const role = await tx.role.create({ data: { organizationId: f.org, key: "restricted_bank_history_reader", name: "Restricted bank history reader" } });
+      const permissions = await tx.permission.findMany({ where: { key: { in: ["bank_statement:view", "financial_transaction:view"] } } });
+      expect(permissions).toHaveLength(2);
+      await tx.rolePermission.createMany({ data: permissions.map(permission => ({ organizationId: f.org, roleId: role.id, permissionId: permission.id })) });
+      const assignment = { organizationId: f.org, userAccountId: account.id, personId: person.id, roleId: role.id, scopeType: "financial_record", validFrom: new Date("2020-01-01") };
+      await tx.roleAssignment.create({ data: { ...assignment, scopeId: f.banks.receipt.id } });
+      await tx.roleAssignment.create({ data: { ...assignment, scopeId: split.journal.id, conditions: { maxAmount: "0.05" } } });
+      return account;
+    });
+    const ctx = { organizationId: f.org, actorId: account.id, authContext: await authContextForAccount(f.org, account.id, { db }) };
+    await expect(readBankReconciliationWorkspace(ctx, { operation: "DETAIL", id: individual[0] }, f.deps)).resolves.toMatchObject({ id: individual[0], state: "RELEASED" });
+    await expect(readBankReconciliationWorkspace(ctx, { operation: "DETAIL", id: individual[1] }, f.deps)).resolves.toMatchObject({ id: individual[1], action: "RELEASE" });
+    await expect(readBankReconciliationWorkspace(ctx, { operation: "DETAIL", id: grouped.id }, f.deps)).rejects.toBeInstanceOf(BankReconciliationAccessError);
+    const history = bankReconciliationHistorySchema.parse(await readBankReconciliationWorkspace(ctx, { operation: "HISTORY", accountId: f.banks.receipt.id }, f.deps));
+    expect(new Set(history.items.map(row => row.id))).toEqual(new Set(individual));
+    expect(history.items.map(row => row.state)).toEqual(Array.from({ length: 4 }, () => "RELEASED"));
+    expect(await originalMoney(f)).toEqual(originalFacts);
     expect(await withTenant(db, f.org, tx => tx.bankReconciliationEntry.count())).toBe(5);
   });
   it("recovers the exact actor-bound result after matching authority ends and rejects changed intent", async () => {

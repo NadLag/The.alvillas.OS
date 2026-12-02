@@ -32,6 +32,7 @@ import { recheckFinanceAuthorization, type FinanceActorContext } from "./finance
 
 type Deps = { db?: TenantTransactionRunner; requestId?: string };
 type Check = Parameters<typeof recheckFinanceAuthorization>[3][number];
+type BankPosting = Awaited<ReturnType<BankReconciliationRepository["postings"]>>[number];
 const capture = (ctx: FinanceActorContext) => ({ ...ctx, authContext: restoreAuthorizationCap(captureAuthorizationCap(ctx.authContext)) });
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const checks = (organizationId: string, accountId: string, write: boolean): Check[] => {
@@ -41,6 +42,16 @@ const checks = (organizationId: string, accountId: string, write: boolean): Chec
 };
 async function authority(ctx: FinanceActorContext, tx: TenantTransaction, accountId: string, write: boolean, extra: Check[] = []) {
   await recheckFinanceAuthorization(ctx, tx, await new FinanceRepository(tx, ctx.organizationId).clock(), [...checks(ctx.organizationId, accountId, write), ...extra], new BankReconciliationAccessError());
+}
+function postingViewChecks(organizationId: string, postings: BankPosting[]): Check[] {
+  const exposure = new Map<string, { id: string; amount: Money; occurredAt: Date }>();
+  for (const posting of postings) {
+    const key = posting.transactionId + ":" + posting.currency;
+    const amount = (exposure.get(key)?.amount ?? Money.zero(posting.currency)).add(Money.of(posting.amount.toFixed(2), posting.currency));
+    exposure.set(key, { id: posting.transactionId, amount, occurredAt: posting.transaction.occurredAt });
+  }
+  return [...exposure.values()].map(({ id, amount, occurredAt }) => ({ action: "view", resource: { type: "financial_transaction", organizationId, id,
+    financialRecordId: id, dataClass: "financial", amount: amount.toJSON().amount, occurredAt } }));
 }
 function visible(ctx: FinanceActorContext, accountId: string, value: Record<string, unknown>) {
   return present({ ...ctx.authContext, visibleDataClasses: new Set(["financial"] as const) }, "view",
@@ -108,10 +119,7 @@ async function retained(ctx: FinanceActorContext, row: NonNullable<Awaited<Retur
   const source = row.action === "RELEASE" && row.previousEntryId ? await repository.entry(row.previousEntryId) : row;
   if (!source) throw new BankReconciliationAccessError();
   const postings = await repository.postings(row.ledgerAccountId, source.allocations.flatMap(allocation => allocation.postingId ? [allocation.postingId] : []));
-  const exposure = new Map<string, Money>();
-  for (const posting of postings) exposure.set(posting.transactionId, (exposure.get(posting.transactionId) ?? Money.zero(row.currency)).add(Money.of(posting.amount.toFixed(2), row.currency)));
-  const extra: Check[] = [...exposure].map(([id, amount]) => ({ action: "view", resource: { type: "financial_transaction", organizationId: ctx.organizationId, id,
-    financialRecordId: id, dataClass: "financial", amount: amount.toJSON().amount, occurredAt: postings.find(posting => posting.transactionId === id)!.transaction.occurredAt } }));
+  const extra = postingViewChecks(ctx.organizationId, postings);
   await authority(ctx, tx, row.ledgerAccountId, false, extra);
   const families = bankStatementSourceStates(await repository.families([...source.allocations.flatMap(allocation => allocation.lineId ? [allocation.lineId] : []), ...source.evidence.map(witness => witness.lineId)]));
   const changed = source.allocations.some(allocation => allocation.lineId ? families.get(allocation.lineId) !== "ACTIVE" :
@@ -218,21 +226,13 @@ export async function readBankReconciliationWorkspace(context: FinanceActorConte
     }
     await authority(ctx, tx, input.accountId, false);
     const now = await finance.clock(), current = await authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId);
-    const allows = (action: "view" | "reconcile", row: Awaited<ReturnType<BankReconciliationRepository["postings"]>>[number]) => {
+    const allowsCheck = ({ action, resource }: Check) => [ctx.authContext, current].every(auth => authorize(auth, action, resource, now));
+    const allows = (action: "view" | "reconcile", row: BankPosting) => {
       const resource = { type: "financial_transaction", organizationId: ctx.organizationId, id: row.transactionId, financialRecordId: row.transactionId,
         dataClass: "financial" as const, amount: row.amount.toFixed(2), occurredAt: row.transaction.occurredAt };
-      return [ctx.authContext, current].every(auth => authorize(auth, action, resource, now));
+      return allowsCheck({ action, resource });
     };
     const extra: Check[] = [];
-    const requirePostings = (rows: Awaited<ReturnType<BankReconciliationRepository["postings"]>>) => {
-      const exposure = new Map<string, { id: string; amount: Money; occurredAt: Date }>();
-      for (const row of rows) {
-        const key = row.transactionId + ":" + row.currency;
-        exposure.set(key, { id: row.transactionId, amount: (exposure.get(key)?.amount ?? Money.zero(row.currency)).add(Money.of(row.amount.toFixed(2), row.currency)), occurredAt: row.transaction.occurredAt });
-      }
-      for (const { id, amount, occurredAt } of exposure.values()) extra.push({ action: "view", resource: { type: "financial_transaction", organizationId: ctx.organizationId, id, financialRecordId: id,
-        dataClass: "financial", amount: amount.toJSON().amount, occurredAt } });
-    };
     const disclose = async (value: Record<string, unknown>) => {
       await authority(ctx, tx, input.accountId, false, extra);
       await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.bank_reconciliation.workspace_read", resourceType: "bank_statement", resourceId: input.accountId,
@@ -241,16 +241,25 @@ export async function readBankReconciliationWorkspace(context: FinanceActorConte
       return visible(ctx, input.accountId, value);
     };
     if (input.operation === "HISTORY") {
-      const batch = await repository.history(input.accountId, input.before), rows = batch.slice(0, 50);
-      const ids = [...new Set(rows.flatMap(row => (row.action === "RELEASE" ? row.previous?.allocations ?? [] : row.allocations).flatMap(allocation => allocation.postingId ? [allocation.postingId] : [])))];
+      const batch = await repository.history(input.accountId, input.before);
+      const associations = batch.slice(0, 50).map(row => {
+        const source = row.action === "RELEASE" ? row.previous : row;
+        if (!source) throw new BankReconciliationAccessError();
+        return { row, postingIds: source.allocations.flatMap(allocation => allocation.postingId ? [allocation.postingId] : []) };
+      });
+      const ids = [...new Set(associations.flatMap(association => association.postingIds))];
       const postings = await repository.postings(input.accountId, ids), byPosting = new Map(postings.map(posting => [posting.id, posting]));
-      const permitted = rows.filter(row => (row.action === "RELEASE" ? row.previous?.allocations ?? [] : row.allocations)
-        .every(allocation => !allocation.postingId || byPosting.has(allocation.postingId) && allows("view", byPosting.get(allocation.postingId)!)));
-      const heldIds = new Set(permitted.flatMap(row => (row.action === "RELEASE" ? row.previous?.allocations ?? [] : row.allocations).flatMap(allocation => allocation.postingId ? [allocation.postingId] : [])));
-      requirePostings(postings.filter(posting => heldIds.has(posting.id)));
+      const permitted = associations.flatMap(({ row, postingIds }) => {
+        const originalPostings = postingIds.map(id => byPosting.get(id)).filter(posting => posting !== undefined);
+        if (originalPostings.length !== postingIds.length) return [];
+        const required = postingViewChecks(ctx.organizationId, originalPostings);
+        if (!required.every(allowsCheck)) return [];
+        extra.push(...required);
+        return [row];
+      });
       const states = await repository.states(permitted.map(row => row.id));
       return disclose(bankReconciliationHistorySchema.parse({ items: permitted.map(row => ({ id: row.id, action: row.action, previousId: row.previousEntryId,
-        createdAt: row.createdAt.toISOString(), currency: row.currency, reason: row.reason, plan: row.snapshot, state: states.get(row.id) })), next: batch.length > 50 ? rows.at(-1)!.id : null }));
+        createdAt: row.createdAt.toISOString(), currency: row.currency, reason: row.reason, plan: row.snapshot, state: states.get(row.id) })), next: batch.length > 50 ? batch[49].id : null }));
     }
     const resolved = await new ConfigRuleRepository(tx, ctx.organizationId).resolve({ key: bankStatementPolicyKey, scopes: [{ scopeType: "organization", scopeId: null }], asOf: now });
     const policy = resolved ? bankStatementPolicySchema.parse(resolved.value) : null, account = await new BankStatementRepository(tx, ctx.organizationId).account(input.accountId);
@@ -273,7 +282,7 @@ export async function readBankReconciliationWorkspace(context: FinanceActorConte
       }), next: batch.length > 50 ? rows.at(-1)!.id : null }));
     }
     const batch = await repository.postingPage(input.accountId, input.currency, input.after), rows = batch.slice(0, 50).filter(row => allows("view", row));
-    requirePostings(rows);
+    extra.push(...postingViewChecks(ctx.organizationId, rows));
     const source = input.lineId ? (await repository.lines(input.accountId, [input.lineId]))[0] : null;
     if (input.lineId && (!source || source.currency !== input.currency)) throw new BankReconciliationAccessError();
     const budgets = await repository.allocated(rows.map(row => row.id), source ? [source.id] : []), calendar = await new AccountingPeriodRepository(tx, ctx.organizationId).policy(now);
