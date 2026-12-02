@@ -15,7 +15,7 @@ export const ownerStatementBuckets = [
 
 export type OwnerStatementBucket = (typeof ownerStatementBuckets)[number];
 
-type OwnerCustodyAllocation = { locationName: string; amount: string };
+type OwnerCustodyAllocation = { locationName: string | null; amount: string };
 
 export type RawOwnerLedgerPosting = {
   id: string;
@@ -189,6 +189,7 @@ export function buildOwnerStatement<TPropertyId extends string | null>(input: {
   let periodDebitTotal = Money.zero(currency);
   const bucketTotals = emptyBucketTotals(currency);
   const bucketMovements = Object.fromEntries(ownerStatementBuckets.map(bucket => [bucket, { credits: Money.zero(currency), debits: Money.zero(currency) }])) as OwnerStatement<TPropertyId>["bucketMovements"];
+  const unallocatedLocation = "UNALLOCATED";
   const heldByLocation = new Map<string, Money>();
   const lines: OwnerStatementLine[] = [];
 
@@ -198,7 +199,7 @@ export function buildOwnerStatement<TPropertyId extends string | null>(input: {
     const amount = postingMoney(posting);
     const signedAmount = signedPostingMoney(posting);
     const bucket = normalizeBucket(posting.bucket);
-    const locationName = posting.locationName ?? "UNALLOCATED";
+    const locationName = posting.locationName ?? unallocatedLocation;
 
     if (posting.occurredAt < input.periodStart) {
       openingBalance = openingBalance.add(signedAmount);
@@ -207,7 +208,7 @@ export function buildOwnerStatement<TPropertyId extends string | null>(input: {
     if (posting.occurredAt < input.periodEnd) {
       if (posting.locationAllocations?.length) {
         for (const allocation of posting.locationAllocations) {
-          addToMap(heldByLocation, allocation.locationName, signedPostingMoney({ amount: allocation.amount, side: posting.side, currency: posting.currency }));
+          addToMap(heldByLocation, allocation.locationName ?? unallocatedLocation, signedPostingMoney({ amount: allocation.amount, side: posting.side, currency: posting.currency }));
         }
       } else {
         addToMap(heldByLocation, locationName, signedAmount);

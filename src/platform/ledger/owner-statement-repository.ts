@@ -75,23 +75,29 @@ export class OwnerStatementRepository {
       LEFT JOIN employee_compensation_cost employee_cost ON employee_cost.organization_id=employee_link.organization_id AND employee_cost.id=employee_link.cost_id
       LEFT JOIN property ON property.organization_id=p.organization_id AND property.id::text=p.dimensions->>'property_id'
       ${input.includeLocations === false ? Prisma.empty : Prisma.sql`LEFT JOIN LATERAL (
-        SELECT CASE WHEN count(DISTINCT counterpart.location_id) = 1 THEN min(counterpart.name) FILTER (WHERE counterpart.matches) END AS name,
-          CASE WHEN count(DISTINCT counterpart.location_id) = 1 THEN min(counterpart.code) FILTER (WHERE counterpart.matches) END AS code,
-          CASE WHEN count(DISTINCT counterpart.location_id) > 1
-            AND bool_and(counterpart.matches) AND sum(counterpart.amount) = p.amount
-            THEN jsonb_agg(jsonb_build_object('locationName', counterpart.name, 'amount', counterpart.amount::text)
-              ORDER BY counterpart.location_id) FILTER (WHERE counterpart.matches)
-          END AS allocations
+        SELECT CASE WHEN evidence.location_count = 1 AND evidence.opposing_custody_only THEN evidence.name END AS name,
+          CASE WHEN evidence.location_count = 1 AND evidence.opposing_custody_only THEN evidence.code END AS code,
+          CASE WHEN evidence.location_count > 0 AND evidence.only_posting_on_its_side AND evidence.total = p.amount
+            AND (evidence.location_count > 1 OR NOT evidence.opposing_custody_only)
+            THEN evidence.allocations END AS allocations
         FROM (
-          SELECT CASE WHEN location_account.account_type = 'ASSET_LOCATION' THEN location_account.id END AS location_id,
-            location_account.name, location_account.code, location_posting.amount,
-            location_account.account_type = 'ASSET_LOCATION' AND location_posting.side <> p.side AND location_posting.currency = p.currency AS matches
-          FROM posting location_posting
-          JOIN ledger_account location_account ON location_account.id = location_posting.ledger_account_id
-            AND location_account.organization_id = location_posting.organization_id
-          WHERE location_posting.organization_id = p.organization_id
-            AND location_posting.transaction_id = p.transaction_id AND location_posting.id <> p.id
-        ) counterpart
+          SELECT count(DISTINCT counterpart.location_id) FILTER (WHERE counterpart.opposite) AS location_count,
+            min(counterpart.name) FILTER (WHERE counterpart.opposite AND counterpart.location_id IS NOT NULL) AS name,
+            min(counterpart.code) FILTER (WHERE counterpart.opposite AND counterpart.location_id IS NOT NULL) AS code,
+            bool_and(NOT counterpart.opposite OR counterpart.location_id IS NOT NULL) AS opposing_custody_only,
+            bool_and(counterpart.opposite) AS only_posting_on_its_side,
+            sum(counterpart.amount) AS total,
+            jsonb_agg(jsonb_build_object('locationName', CASE WHEN counterpart.location_id IS NOT NULL THEN counterpart.name END,
+              'amount', counterpart.amount::text) ORDER BY counterpart.id) AS allocations
+          FROM (
+            SELECT CASE WHEN a.account_type = 'ASSET_LOCATION' THEN a.id END AS location_id,
+              a.name, a.code, leg.id, leg.amount, leg.side <> p.side AS opposite
+            FROM posting leg
+            JOIN ledger_account a ON a.id = leg.ledger_account_id AND a.organization_id = leg.organization_id
+            WHERE leg.organization_id = p.organization_id AND leg.transaction_id = p.transaction_id
+              AND leg.currency = p.currency AND leg.id <> p.id
+          ) counterpart
+        ) evidence
       ) location ON true`}
       WHERE p.organization_id = ${this.organizationId}::uuid
         AND owner_account.code = 'OWNER_PAYABLE'
