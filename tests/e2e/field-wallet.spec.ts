@@ -5,6 +5,7 @@ import { z } from "zod";
 import { withTenant } from "@/platform/db/tenant";
 import { fieldWalletSnapshotSchema } from "@/modules/identity/domain/field-wallet";
 import { openFieldFixture } from "./support/field-fixture";
+import { selectInvitationJob } from "./support/auth";
 import { storedFieldData } from "./support/field-storage";
 import { maskedValue } from "@/platform/authz/present";
 import en from "../../messages/en.json" with { type: "json" };
@@ -21,7 +22,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Worker wallet requires i
   try {
     await admin.goto("/en/app/identity"); await admin.getByTestId("invite-display-name").fill(`Local wallet employee ${locale}`);
     await admin.getByTestId("invite-phone").fill(phone); await admin.getByTestId("invite-role").selectOption("field_staff");
-    await admin.getByTestId("invite-scope-type").selectOption("job"); await admin.getByTestId("invite-scope-id").fill(f.taskId);
+    await selectInvitationJob(admin, f.taskId);
     await admin.getByTestId("invite-preferred-locale").selectOption(locale); await admin.getByTestId("invite-submit").click();
     const code = (await admin.getByTestId("invitation-code").innerText()).split(":").at(-1)?.trim(); expect(code).toBeTruthy();
     await page.goto(`/${locale}/activate/${code}`); await page.getByTestId("activation-phone").fill(phone); await page.getByTestId("activation-pin").fill(pin);

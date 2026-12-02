@@ -228,7 +228,7 @@ describe("team management on real PostgreSQL", () => {
     const f = await fixture(), foreign = await fixture();
     const [localJob, foreignJob, archivedJob] = await Promise.all([task(f), task(foreign), task(f)]);
     await withTenant(db, f.org, tx => tx.operationTask.update({ where: { id: archivedJob.id }, data: { archivedAt: new Date() } }));
-    const person = await createPersonProfile(f.ctx, { displayName: "Job-scoped recipient", phone: "+212600000005" }, deps());
+    const person = await createPersonProfile(f.ctx, { displayName: "Job-scoped recipient", phone: "+212600000005", preferredLocale: "en" }, deps());
     const grant = new Set(["role:assign", "role:override"]);
     const limited: IdentityActorContext = {
       ...f.ctx,
@@ -258,8 +258,8 @@ describe("team management on real PostgreSQL", () => {
   it("activates a Job invitation once and preserves pending history when its scope was archived", async () => {
     const f = await fixture(bootstrapOrganizationId);
     const [activeJob, archivedJob] = await Promise.all([task(f), task(f)]);
-    const admitted = await createPersonProfile(f.ctx, { displayName: "Current Job invitee", phone: "+212600000006" }, deps());
-    const retired = await createPersonProfile(f.ctx, { displayName: "Archived Job invitee", phone: "+212600000007" }, deps());
+    const admitted = await createPersonProfile(f.ctx, { displayName: "Current Job invitee", phone: "+212600000006", preferredLocale: "en" }, deps());
+    const retired = await createPersonProfile(f.ctx, { displayName: "Archived Job invitee", phone: "+212600000007", preferredLocale: "en" }, deps());
     const create = (personId: string, scopeId: string) => createInvitation(f.ctx, {
       personId, displayName: "Job invitation recipient", roleKey: f.role.key, scopeType: "job", scopeId, expiresInHours: 24
     }, deps());

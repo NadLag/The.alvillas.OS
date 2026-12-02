@@ -6,6 +6,7 @@ import { z } from "zod";
 import { withTenant } from "@/platform/db/tenant";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { openFieldFixture } from "./support/field-fixture";
+import { selectInvitationJob } from "./support/auth";
 import { setPropertyCity } from "./support/property-form";
 import { ensureReservationRevenuePostingSetup } from "./support/reservation-revenue";
 
@@ -85,7 +86,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native business actions 
     const settlement = await captureAction(admin, admin.getByTestId("airbnb-settlement-submit")); await expect(admin.getByTestId("airbnb-settlement-form-error")).toBeVisible();
 
     await admin.goto("/en/app/identity"); await admin.getByTestId("invite-display-name").fill(`Dedicated authorization employee ${suffix}`); await admin.getByTestId("invite-phone").fill(phone);
-    await admin.getByTestId("invite-role").selectOption("field_staff"); await admin.getByTestId("invite-scope-type").selectOption("job"); await admin.getByTestId("invite-scope-id").fill(f.taskId);
+    await admin.getByTestId("invite-role").selectOption("field_staff"); await selectInvitationJob(admin, f.taskId);
     await admin.getByTestId("invite-preferred-locale").selectOption(locale); await admin.getByTestId("invite-submit").click();
     const code = (await admin.getByTestId("invitation-code").innerText()).split(":").at(-1)?.trim(); expect(Boolean(code)).toBe(true);
     await employee.goto(`/${locale}/activate/${code}`); await employee.getByTestId("activation-phone").fill(phone); await employee.getByTestId("activation-pin").fill(pin); await employee.getByTestId("activation-submit").click();
