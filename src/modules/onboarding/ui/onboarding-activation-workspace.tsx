@@ -13,7 +13,26 @@ import {onboardingRequest,OnboardingBrowserError,readCommandNonce,writeCommandNo
 type Metadata=z.infer<typeof onboardingActivationWorkspaceSchema>;
 type Status=z.infer<typeof onboardingActivationStatusSchema>;
 type Review=z.infer<typeof onboardingActivationOrderedReviewSchema>&{reason:string};
+type OwnerEmailDelivery=NonNullable<NonNullable<Status["readiness"]>["delivery"]>;
 const checks=["configuration","documents","email","workflows","tasks","notification","activation"]as const;
+
+function OwnerEmailTracking({delivery,locale}:{delivery:OwnerEmailDelivery;locale:AppLocale}){
+ const t=useTranslations("OnboardingWizard"),notification=useTranslations("Notifications.delivery");
+ const dateTime=new Intl.DateTimeFormat(locale,{dateStyle:"medium",timeStyle:"short"});
+ const timestamps=[
+  {label:"requestedAt",date:delivery.requestedAt},
+  {label:"acceptedAt",date:delivery.acceptedAt},
+  {label:"deliveredAt",date:delivery.deliveredAt},
+ ] as const;
+ return <section className="resource-form" data-testid="onboarding-activation-delivery">
+  <h4>{t("activation.delivery.title")}</h4>
+  <dl className="onboarding-values">
+   <div><dt>{notification("status")}</dt><dd>{notification("statuses."+delivery.state)}</dd></div>
+   <div><dt>{t("activation.delivery.language")}</dt><dd>{t("languages."+delivery.locale)}</dd></div>
+   {timestamps.map(({label,date})=>date?<div key={label}><dt>{t("activation.delivery."+label)}</dt><dd><time dateTime={date}>{dateTime.format(new Date(date))}</time></dd></div>:null)}
+  </dl>
+ </section>;
+}
 
 export function OnboardingActivationWorkspace({locale,scope,sessionId}:{locale:AppLocale;scope:string;sessionId:string}){
  const t=useTranslations("OnboardingWizard"),[metadata,setMetadata]=useState<Metadata|null>(null),[status,setStatus]=useState<Status|null>(null),[review,setReview]=useState<Review|null>(null),[reason,setReason]=useState(""),[state,setState]=useState<OnboardingBrowserState>("loading"),[busy,setBusy]=useState(false),[pending,setPending]=useState<string|null>(null),[unrecorded,setUnrecorded]=useState(false);
@@ -41,7 +60,14 @@ export function OnboardingActivationWorkspace({locale,scope,sessionId}:{locale:A
   {pending&&<section className="resource-form"><p role="status">{t("activation.uncertain")}</p><button type="button" className="primary-button" disabled={busy||state==="offline"} onClick={refresh} data-testid="onboarding-activation-recover">{t("activation.recover")}</button></section>}
   {metadata?.canApprove&&!pending&&!review&&<form className="resource-form" onSubmit={requestReview} data-testid="onboarding-activation-form"><label className="field"><span>{t("reason")}</span><textarea name="reason" value={reason} onChange={event=>setReason(event.target.value)} required maxLength={1000} autoComplete="off" dir="auto" disabled={locked}/></label><button className="primary-button" type="submit" disabled={locked} data-testid="onboarding-activation-review">{t("activation.review")}</button></form>}
   {review&&!pending&&<section className="resource-form" data-testid="onboarding-activation-review-record"><h3>{t("activation.confirmTitle")}</h3><p>{t("activation.confirmGuidance")}</p><p className="onboarding-private-text" dir="auto">{review.reason}</p><ol className="onboarding-list">{review.effectOrder.map(effect=><li key={effect}>{t("activation.effects."+effect)}</li>)}</ol><div className="form-actions"><button type="button" className="primary-button" disabled={locked} onClick={confirm} data-testid="onboarding-activation-confirm">{t("activation.confirm")}</button><button type="button" className="secondary-button" disabled={locked} onClick={()=>setReview(null)}>{t("cancel")}</button></div></section>}
-  {activation&&<section className="resource-form" data-testid="onboarding-activation-tracking"><h3>{t("activation.states."+activation.state)}</h3><time dateTime={activation.requestedAt}>{new Intl.DateTimeFormat(locale,{dateStyle:"medium",timeStyle:"short"}).format(new Date(activation.requestedAt))}</time>{status?.recorded&&!status.current&&<p role="status">{t("activation.historical")}</p>}<ul className="onboarding-list">{onboardingActivationEffects.map(effect=><li key={effect}><span>{t("activation.effects."+effect)}</span><span>{t(activation.completed.includes(effect)?"complete":"remaining")}</span></li>)}</ul>{readiness&&<section data-testid="onboarding-activation-readiness"><h3>{t(readiness.ready?"activation.ready":"activation.notReady")}</h3>{readiness.configuration==="SOURCE_CHANGED"&&<p>{t("activation.configurationChanged")}</p>}<ul className="onboarding-list">{checks.map(check=><li key={check}><span>{t("activation.checks."+check)}</span><span>{t(readiness.checks[check]?"complete":"remaining")}</span></li>)}</ul></section>}</section>}
+  {activation&&<section className="resource-form" data-testid="onboarding-activation-tracking"><h3>{t("activation.states."+activation.state)}</h3><time dateTime={activation.requestedAt}>{new Intl.DateTimeFormat(locale,{dateStyle:"medium",timeStyle:"short"}).format(new Date(activation.requestedAt))}</time>{status?.recorded&&!status.current&&<p role="status">{t("activation.historical")}</p>}<ul className="onboarding-list">{onboardingActivationEffects.map(effect=><li key={effect}><span>{t("activation.effects."+effect)}</span><span>{t(activation.completed.includes(effect)?"complete":"remaining")}</span></li>)}</ul>
+   {readiness&&<section data-testid="onboarding-activation-readiness">
+    <h3>{t(readiness.ready?"activation.ready":"activation.notReady")}</h3>
+    {readiness.configuration==="SOURCE_CHANGED"&&<p>{t("activation.configurationChanged")}</p>}
+    <ul className="onboarding-list">{checks.map(check=><li key={check}><span>{t("activation.checks."+check)}</span><span>{t(readiness.checks[check]?"complete":"remaining")}</span></li>)}</ul>
+    {readiness.delivery?<OwnerEmailTracking delivery={readiness.delivery} locale={locale}/>:null}
+   </section>}
+  </section>}
   {metadata&&!metadata.canApprove&&!activation&&!pending&&<p>{t("activation.unavailableReview")}</p>}<div className="form-actions">{!pending&&!review&&<button type="button" className={metadata?.canApprove?"secondary-button":"primary-button"} disabled={busy||state==="offline"} onClick={refresh} data-testid="onboarding-activation-refresh">{t("activation.refresh")}</button>}<a className="secondary-button" href={"/"+locale+"/app/onboarding"}>{t("back")}</a></div>
  </section>;
 }

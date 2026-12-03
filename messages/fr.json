@@ -6946,6 +6946,13 @@
       "notReady": "Des vérifications restent à effectuer",
       "configurationChanged": "La configuration a changé depuis son approbation. Vérifiez la configuration actuelle avant la mise en service.",
       "unavailableReview": "Terminez la vérification de la configuration et contrôlez vos droits d’approbation pour lancer l’activation.",
+      "delivery": {
+        "title": "Suivi de l’e-mail au propriétaire",
+        "language": "Langue de l’e-mail",
+        "requestedAt": "Demande enregistrée le",
+        "acceptedAt": "Accepté par le prestataire le",
+        "deliveredAt": "Livraison confirmée le"
+      },
       "states": {
         "PENDING": "Activation en attente",
         "RUNNING": "Activation en cours",
