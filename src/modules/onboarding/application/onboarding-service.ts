@@ -8,7 +8,7 @@ import {activateNativeOnboardingProperty} from "@/platform/onboarding/property-a
 import {operationIdentity} from "@/platform/idempotency/operation-identity";
 import type {PropertyOnboardingActivationRequest} from "@prisma/client";
 import {OnboardingActivationRepository} from "../infrastructure/onboarding-activation-repository";
-import {onboardingActivationDraftSchema,onboardingActivationCommandSchema,onboardingActivationReceiptSchema,type OnboardingActivationCommand} from "../domain/onboarding-activation";
+import {onboardingActivationDraftSchema,onboardingActivationCommandSchema,onboardingActivationReviewInputSchema,onboardingActivationReceiptSchema,type OnboardingActivationCommand} from "../domain/onboarding-activation";
 import {onboardingActivationEffects} from "../domain/onboarding-activation-policy";
 import {onboardingActivationSourceSchema,onboardingActivationRequested,encryptOnboardingActivationPayload,decryptOnboardingActivationPayload} from "../domain/onboarding-activation-payload";
 import {onboardingWorkflowReferenceKeys} from "../domain/onboarding-configuration-references";
@@ -1170,17 +1170,20 @@ export async function nativeOnboardingOwnerPackageReviewSource(actor:AccountActo
 }
 async function activationDraftContext(actor:AccountActorContext,tx:TenantTransaction,draft:z.infer<typeof onboardingActivationDraftSchema>,deps:OnboardingDependencies){
  const base=await configurationDraftContext(actor,tx,{sessionId:draft.sessionId,previousRevisionId:draft.previousRevisionId,step:"REVIEW",target:{mode:"VALIDATE",propertyId:draft.target.propertyId}}),review=base.current;
- if(review.step!=="REVIEW"||!base.configured.policy.activation?.modes.includes(draft.target.mode))throw new OnboardingConfigurationError();
+ const activationPolicy=base.configured.policy.activation;
+ if(review.step!=="REVIEW"||!activationPolicy?.modes.includes(draft.target.mode))throw new OnboardingConfigurationError();
  await authority(actor,tx,[{action:"approve",resource:resource(actor.organizationId,review)},{action:"edit",resource:propertyResource(actor.organizationId,base.property,review.ownerId)}]);
  await configurationRecordedAuthority(actor,tx,review);const original=retainedConfiguration(review,deps.env);
  if(!base.validation.ready||!original.validation.ready||jsonbFingerprint(JSON.parse(JSON.stringify(base.source)))!==review.sourceFingerprint||!isDeepStrictEqual(base.configured.snapshot,review.policySnapshot))throw new OnboardingConflictError();
  const source=onboardingActivationSourceSchema.parse({source:"CORE_ONBOARDING_VALIDATED_ACTIVATION",reviewRevisionId:review.id,reviewSourceFingerprint:review.sourceFingerprint,reviewPayloadSha256:review.payloadSha256}),sourceFingerprint=jsonbFingerprint(source),reviewFingerprint=commandFingerprint({protocol,flow:"ACTIVATION",draft,source,policy:base.configured.snapshot,authorizationCap:captureAuthorizationCap(actor.authContext)});
- return{...base,review,source,sourceFingerprint,reviewFingerprint};
+ return{...base,review,source,sourceFingerprint,reviewFingerprint,activationPolicy};
 }
 export async function reviewOnboardingActivation(actor:AccountActorContext,raw:unknown,deps:OnboardingDependencies){
- const ctx=actorContext(actor),draft=onboardingActivationDraftSchema.parse(raw);await spendRead(ctx,deps,draft.sessionId);return withTenant(deps.db,ctx.organizationId,async tx=>{
+ const ctx=actorContext(actor),{includeEffectOrder,...draft}=onboardingActivationReviewInputSchema.parse(raw);await spendRead(ctx,deps,draft.sessionId);return withTenant(deps.db,ctx.organizationId,async tx=>{
   const base=await activationDraftContext(ctx,tx,draft,deps);await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"onboarding.activation_reviewed",resourceType:"onboarding",resourceId:draft.sessionId,propertyScopeId:draft.target.propertyId,after:{reviewRevisionId:base.review.id,reviewFingerprint:base.reviewFingerprint,sourceFingerprint:base.sourceFingerprint},requestId:deps.requestId??randomUUID(),occurredAt:await base.repository.clock()});
-  const final=await activationDraftContext(ctx,tx,draft,deps);if(final.reviewFingerprint!==base.reviewFingerprint)throw new OnboardingConflictError();return{draft,reviewFingerprint:final.reviewFingerprint};
+  const final=await activationDraftContext(ctx,tx,draft,deps);if(final.reviewFingerprint!==base.reviewFingerprint)throw new OnboardingConflictError();
+  const review={draft,reviewFingerprint:final.reviewFingerprint};
+  return includeEffectOrder?{...review,effectOrder:final.activationPolicy.effects}:review;
  });
 }
 function activationBinding(row:PropertyOnboardingActivationRequest){return{organizationId:row.organizationId,sessionId:row.sessionId,activationId:row.id,reviewRevisionId:row.reviewRevisionId,ownerId:row.ownerId,propertyId:row.propertyId,createdBy:row.createdBy,commandKey:row.commandKey,policyId:row.policyId,policyVersion:row.policyVersion,sourceFingerprint:row.sourceFingerprint,authorizationFingerprint:jsonbFingerprint(row.authorizationCap),requestedAt:row.createdAt.toISOString()};}

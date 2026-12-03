@@ -6,17 +6,68 @@ import {withTenant} from "@/platform/db/tenant";
 import {bootstrapOrganizationId} from "@/platform/identity/bootstrap";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {parseConfigRuleValue} from "@/platform/config/rule-registry";
-import {onboardingActivationCommandSchema} from "@/modules/onboarding/domain/onboarding-activation";
+import {onboardingActivationCommandSchema,onboardingActivationOrderedReviewSchema,onboardingActivationReviewSchema} from "@/modules/onboarding/domain/onboarding-activation";
+import type {OnboardingActivationPolicy} from "@/modules/onboarding/domain/onboarding-activation-policy";
+import {nativeOnboardingActivationFixture} from "../integration/support/onboarding-activation-fixture";
 import {e2eEmail,ensureE2EAccount,waitForE2EAdminLoginWindow,completeE2EAdminMfa} from "./support/auth";
 import {prepareNativeActivationBrowserFixture,completeNativeActivationBrowserFixture} from "./support/onboarding-activation-fixture";
 import {nativeLeadBrowserFinancial,privateNativeLeadBrowserStorage} from "./support/crm-document-fixtures";
 import {acknowledgementBarrier} from "./support/acknowledgement-barrier";
-import {forwardBrowserPostOnce} from "./support/forward-browser-post";
+import {forwardBrowserPostOnce,postBrowserJsonOnce} from "./support/forward-browser-post";
 import en from "../../messages/en.json" with {type:"json"};
 import fr from "../../messages/fr.json" with {type:"json"};
 import ar from "../../messages/ar.json" with {type:"json"};
 
 const messages={en,fr,ar};
+test("Actual activation approval shows the approved nondefault effect order",async({page},info)=>{
+ test.setTimeout(180000);
+ const db=new PrismaClient(),email=e2eEmail("activation-effect-order-"+randomUUID(),info.project.name);
+ const password=process.env.ADMIN_PASSWORD??"correct horse battery staple",t=en.OnboardingWizard;
+ const effectOrder:OnboardingActivationPolicy["effects"]=["WORKFLOWS","TASKS","DOCUMENTS","EMAIL","NOTIFICATION"];
+ try{
+  await ensureE2EAccount(email,password,{permissionKeys:["onboarding:view"],page});
+  const account=await withTenant(db,bootstrapOrganizationId,tx=>tx.userAccount.findUniqueOrThrow({where:{organizationId_email:{organizationId:bootstrapOrganizationId,email}},select:{id:true}}));
+  const fixture=await nativeOnboardingActivationFixture(db,db,process.env,true,{
+   organizationId:bootstrapOrganizationId,accountId:account.id,canonicalAgreementStatus:"ACTIVE",
+   canonicalPropertyInput:{name:"Approved ordered activation "+randomUUID(),addressLine1:"Synthetic activation review address",city:"Marrakech",propertyType:"VILLA",bedrooms:3,bathrooms:2,maxGuests:6,photoUrls:["https://property-images.example.test/activation-plan.jpg"],onboardingProfile:{headline:"Synthetic ordered activation",houseRules:[]}},
+  },undefined,undefined,effectOrder);
+  const {sessionId}=fixture.review,{propertyId}=fixture.activationDraft.target;
+  await page.goto("/en/login");
+  await waitForE2EAdminLoginWindow(page,email);
+  await page.getByTestId("login-email").fill(email);
+  await page.getByTestId("login-password").fill(password);
+  await page.getByTestId("login-submit").click();
+  await completeE2EAdminMfa(page,email);
+  await expect(page).toHaveURL(/\/en\/app/u);
+  await page.goto(`/en/app/onboarding?session=${sessionId}&step=ACTIVATE`);
+  const form=page.getByTestId("onboarding-activation-form");
+  await expect(form).toBeVisible();
+  const headers={origin:new URL(page.url()).origin,"x-alvillas-onboarding-scope":bootstrapOrganizationId+"."+account.id};
+  const legacy=await postBrowserJsonOnce(page,"/api/onboarding/activation/review",{headers,data:fixture.activationDraft});
+  expect(legacy.status()).toBe(200);
+  const reviewed=onboardingActivationReviewSchema.parse(await legacy.json());
+  expect(reviewed.draft).toEqual(fixture.activationDraft);
+  const ordered=await postBrowserJsonOnce(page,"/api/onboarding/activation/review",{headers,data:{...fixture.activationDraft,includeEffectOrder:true}});
+  expect(ordered.status()).toBe(200);
+  expect(onboardingActivationOrderedReviewSchema.parse(await ordered.json())).toEqual({...reviewed,effectOrder});
+  await form.getByRole("textbox").fill("Approve the configured effect order");
+  await page.getByTestId("onboarding-activation-review").click();
+  const approval=page.getByTestId("onboarding-activation-review-record");
+  await expect(approval.getByRole("listitem")).toHaveText(effectOrder.map(effect=>t.activation.effects[effect]));
+  await page.getByTestId("onboarding-activation-confirm").click();
+  const tracking=page.getByTestId("onboarding-activation-tracking");
+  await expect(tracking).toContainText(t.activation.states.PENDING);
+  await expect(tracking.locator("ol")).toHaveCount(0);
+  await expect(tracking.getByRole("listitem")).toHaveCount(effectOrder.length);
+  await withTenant(db,bootstrapOrganizationId,async tx=>{
+   const runs=await tx.propertyOnboardingActivationRequest.findMany({where:{sessionId}});
+   expect(runs).toMatchObject([{reviewRevisionId:fixture.review.id,policySnapshot:{value:{activation:{effects:effectOrder}}}}]);
+   expect(await tx.propertyOnboardingRevision.count({where:{sessionId,step:"ACTIVATE"}})).toBe(0);
+   expect(await tx.property.findUniqueOrThrow({where:{id:propertyId},select:{status:true}})).toEqual({status:"DRAFT"});
+  });
+ }finally{await db.$disconnect();}
+});
+
 for(const locale of["en","fr","ar"]as const)test("Actual native activation recovers once and shows genuine delivery readiness in "+locale,async({page,context},info)=>{
  test.setTimeout(900000);const target=process.env.DATABASE_URL?new URL(process.env.DATABASE_URL):null;if(!target||!["127.0.0.1","localhost"].includes(target.hostname)||!(target.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&target.pathname==="/alvillas_os"))throw Error("Owned migrated243 activation browser database required");
  const db=new PrismaClient(),email=e2eEmail("native-activation-"+locale+"-"+randomUUID(),info.project.name),password=process.env.ADMIN_PASSWORD??"correct horse battery staple",t=messages[locale].OnboardingWizard,errors:string[]=[];page.on("pageerror",error=>errors.push(error.name));const statusResponse=()=>page.waitForResponse(response=>new URL(response.url()).pathname==="/api/onboarding/activation/status"&&response.request().method()==="POST",{timeout:30000});
