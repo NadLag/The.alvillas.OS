@@ -4,7 +4,7 @@ import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simp
 import { refresh, revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import type { ZodError } from "zod";
+import { ZodError } from "zod";
 import {
   identityActorContextFromSession,
   IdentityAuthorizationError
@@ -23,6 +23,7 @@ import {
   deactivateAccount,
   finishPasskeyRegistration,
   issueRecoveryCode,
+  listInvitationJobScopeChoices,
   parseActivationInput,
   parseCustomRoleInput,
   parseInvitationInput,
@@ -48,6 +49,7 @@ import { auth } from "@/platform/auth/session";
 import { searchIdentityAccounts } from "./identity-service";
 import { formatDate } from "@/i18n/format";
 import { routing, type AppLocale } from "@/i18n/routing";
+import { teamScopeChoiceResult } from "../domain/team-scope-choices";
 
 export type IdentityFormState = {
   status: "idle" | "success" | "error";
@@ -146,6 +148,20 @@ async function requestMeta() {
     ipAddress: requestHeaders.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
     origin: requestHeaders.get("origin") ?? undefined
   };
+}
+
+export async function invitationJobScopeChoicesAction(input: unknown) {
+  try {
+    const session = await auth();
+    if (!session || session.user?.securitySetupRequired || session.user?.sessionRevoked) return teamScopeChoiceResult.parse({ status: "denied" });
+    const ctx = await identityActorContextFromSession(session);
+    if (!ctx) return teamScopeChoiceResult.parse({ status: "denied" });
+    return teamScopeChoiceResult.parse({ status: "ready", data: await listInvitationJobScopeChoices(ctx, input, await requestMeta()) });
+  } catch (error) {
+    if (error instanceof ZodError) return teamScopeChoiceResult.parse({ status: "invalid" });
+    if (error instanceof IdentityAuthorizationError) return teamScopeChoiceResult.parse({ status: "denied" });
+    return teamScopeChoiceResult.parse({ status: "unavailable" });
+  }
 }
 
 export async function createCustomRoleAction(

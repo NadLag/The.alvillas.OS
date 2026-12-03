@@ -5,6 +5,7 @@ import { z } from "zod";
 import { withTenant } from "@/platform/db/tenant";
 import { syncPushInputSchema } from "@/modules/reservations/domain/sync-protocol";
 import { openFieldFixture } from "./support/field-fixture";
+import { selectInvitationJob } from "./support/auth";
 import { storedFieldData, storedFieldPhotoDigests } from "./support/field-storage";
 
 test.use({ serviceWorkers: "allow", actionTimeout: 30000, navigationTimeout: 60000 });
@@ -27,8 +28,8 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Phone + PIN worker repor
     await role.getByTestId("custom-role-submit").click(); expect((await roleCreation).ok()).toBe(true);
     await expect(role.getByRole("status")).toHaveText("Custom role created.", { timeout: 30000 });
     await page.getByTestId("invite-display-name").fill(`Local issue employee ${locale}`); await page.getByTestId("invite-phone").fill(phone);
-    await page.getByTestId("invite-role").selectOption(roleKey); await page.getByTestId("invite-scope-type").selectOption("job");
-    await page.getByTestId("invite-scope-id").fill(f.taskId); await page.getByTestId("invite-preferred-locale").selectOption(locale);
+    await page.getByTestId("invite-role").selectOption(roleKey); await selectInvitationJob(page, f.taskId);
+    await page.getByTestId("invite-preferred-locale").selectOption(locale);
     await page.getByTestId("invite-submit").click();
     const code = (await page.getByTestId("invitation-code").innerText()).split(":").at(-1)?.trim(); expect(code).toBeTruthy();
     await page.goto("/en/app"); await page.getByTestId("logout-button").click(); await expect(page).toHaveURL(/\/en\/login$/u);

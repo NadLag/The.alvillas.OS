@@ -13,6 +13,15 @@ const expect=playwrightExpect.configure({timeout:30000});
 const loginAttempts = new Map<string, { epoch: number; count: number }>();
 const workerAccountNamespace = randomUUID().slice(0, 8);
 
+export async function selectInvitationJob(page: Page, jobId: string): Promise<void> {
+  await page.getByTestId("invite-scope-type").selectOption("job");
+  await page.getByTestId("team-scope-query").fill(jobId);
+  await page.getByTestId("team-scope-search").click();
+  const job = page.getByTestId("team-scope-record");
+  await job.selectOption(jobId);
+  await expect(job).toHaveValue(jobId);
+}
+
 export async function waitForE2EAdminLoginWindow(page: Page, email: string): Promise<void> {
   const normalizedEmail = email.trim().toLowerCase();
   const epoch = Math.floor(Date.now() / 60000);
