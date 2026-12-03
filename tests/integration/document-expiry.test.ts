@@ -18,7 +18,9 @@ import { provisionIntegrationRole } from "./support/database-role";
 import { scheduleDocumentExpiryReminders, tickDocumentExpiryReminders } from "@/modules/documents/application/document-expiry-reminders";
 import { documentExpiryNoticeTarget } from "@/modules/documents/application/document-expiry-notification";
 import { documentExpiryPolicySchema } from "@/modules/documents/domain/document-expiry-policy";
-import { notificationDestination } from "@/platform/notifications/notification";
+import { DocumentExpiryRepository } from "@/modules/documents/infrastructure/document-expiry-repository";
+import { notificationDestination, ownNotificationContext } from "@/platform/notifications/notification";
+import { getNotificationPage, NotificationAccessError, openNotification } from "@/platform/notifications/notification-service";
 
 let admin:PrismaClient,db:PrismaClient,server:Server,base:string;
 const objects=new Map<string,Buffer>(),env={NODE_ENV:"test" as const,ENCRYPTION_KEYS:"expiry-native:"+randomBytes(32).toString("base64")};
@@ -66,15 +68,15 @@ describe("actual configured document expiry reminders",()=>{
     const route=(selected:string[])=>withTenant(db,f.organizationId,tx=>new ConfigRuleRepository(tx,f.organizationId).createVersion({key:"notification.routing.document_expiring",scopeType:"organization",effectiveFrom:new Date("2020-01-01"),createdBy:f.account.id,reason:"Explicit independently selected expiry role audience",value:{roles:selected,people:[],assigned:false,channels:["in_app"]}}));
     await route([role("editor")]);expect((await scheduleDocumentExpiryReminders(f.organizationId,deps())).notificationsRequested).toBe(0);
     await route([role("viewer"),role("financial")]);expect((await scheduleDocumentExpiryReminders(f.organizationId,deps())).notificationsRequested).toBe(1);
-    const reminder=await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.findFirstOrThrow());expect(JSON.stringify(reminder.authorizationSnapshots)).not.toContain("document:edit");expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,env))).not.toBeNull();
+    const reminder=await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.findFirstOrThrow());expect(JSON.stringify(reminder.authorizationSnapshots)).not.toContain("document:edit");expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,{env}))).not.toBeNull();
   });
   it("retains the current effective version across future amendments and withdraws it only when replaced",async()=>{
     const f=await reminderFixture(true),amend=async(previousId:string,effectiveFrom:string)=>{
       const bytes=Buffer.from("%PDF-1.7\nActual explicit immutable expiry amendment "+randomUUID()+"\n%%EOF\n"),input={documentId:f.documentId,source:{kind:"FINANCIAL_TRANSACTION",id:f.journal!.id},typeKey:"expiry_document",kind:"FILE",locale:"fr",title:"Actual retained expiry amendment",fileName:"expiry-amendment.pdf",contentType:"application/pdf",fileSize:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex"),supersedesId:previousId,effectiveFrom,templateKey:null},review=await reviewDocumentUpload(f.ctx,input,deps()),admission=await admitDocumentUpload(f.ctx,{...input,idempotencyKey:randomUUID(),reviewFingerprint:review.reviewFingerprint,reason:"Retain the explicit actual version effective date"},deps()),uploaded=await uploadDocumentBytes(f.ctx,{admissionId:admission.id},bytes,{...deps(),objects:store()});if(!uploaded.version)throw Error("Actual immutable expiry amendment required");return uploaded.version;
     };
     const future=await amend(f.version.id,"2099-01-01T00:00:00.000Z"),futureFixture={...f,version:future};await admitDocumentExpiry(f.ctx,await command(futureFixture,f.on),deps());expect((await scheduleDocumentExpiryReminders(f.organizationId,deps())).occurrences).toBe(1);
-    const reminder=await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.findFirstOrThrow());expect(reminder.revisionId).toBe(f.revisionId);expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,env))).not.toBeNull();
-    await amend(future.id,"2020-01-01T00:00:00.000Z");expect((await scheduleDocumentExpiryReminders(f.organizationId,deps())).occurrences).toBe(0);expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,env))).toBeNull();expect(await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.count())).toBe(1);
+    const reminder=await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.findFirstOrThrow());expect(reminder.revisionId).toBe(f.revisionId);expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,{env}))).not.toBeNull();
+    await amend(future.id,"2020-01-01T00:00:00.000Z");expect((await scheduleDocumentExpiryReminders(f.organizationId,deps())).occurrences).toBe(0);expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,{env}))).toBeNull();expect(await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.count())).toBe(1);
   });
   it("rolls back publication when the policy changes inside its final audit boundary",async()=>{
     const f=await reminderFixture(),write=auditWriter.writeAuditEvent;let changed=false,audited=false,activeTransaction:TenantTransaction|null=null;
@@ -91,29 +93,65 @@ describe("actual configured document expiry reminders",()=>{
     const saved=await withTenant(db,f.organizationId,async tx=>({reminders:await tx.documentExpiryReminder.findMany(),events:await tx.outboxEvent.findMany({where:{type:"notification.requested"}}),inbox:await tx.notification.findMany(),audit:await tx.auditLog.findMany({where:{action:"documents.expiry_reminded"}})}));
     expect(saved.reminders).toHaveLength(1);expect(saved.events).toHaveLength(1);expect(saved.inbox).toHaveLength(1);expect(saved.audit).toHaveLength(1);expect(saved.audit[0].actorId).toBeNull();
     expect(saved.events[0].payload).toEqual({kind:"document_expiring",recipientId:f.account.id,targetId:saved.reminders[0].id});expect(saved.events[0].status).toBe("DISPATCHED");
-    const target=await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,saved.reminders[0].id,f.account.id,env));expect(target).not.toBeNull();
+    const target=await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,saved.reminders[0].id,f.account.id,{env}));expect(target).not.toBeNull();
     for(const locale of["en","fr","ar"]as const)expect(notificationDestination(f.ctx.authContext,{kind:"document_expiring",recipientId:f.account.id,targetId:saved.reminders[0].id},target,locale)).toBe(`/${locale}/app/documents?document=${f.documentId}&version=1`);
     expect(await originals(f)).toEqual(before);
   });
   it("serializes concurrent scheduler ticks onto one occurrence and one recipient effect",async()=>{
     const f=await reminderFixture(),results=await Promise.all([scheduleDocumentExpiryReminders(f.organizationId,deps()),scheduleDocumentExpiryReminders(f.organizationId,deps())]);expect(results.reduce((sum,item)=>sum+item.occurrences,0)).toBe(1);expect(await withTenant(db,f.organizationId,tx=>tx.notification.count())).toBe(1);
   });
+  it("keeps the delivered inbox reminder usable when the next occurrence starts", async () => {
+    const f = await reminderFixture(true);
+    const before = await originals(f);
+    expect((await scheduleDocumentExpiryReminders(f.organizationId, deps())).notificationsRequested).toBe(1);
+    const row = await withTenant(db, f.organizationId, tx => tx.notification.findFirstOrThrow());
+    const nextOccurrence = new Date(`${f.on}T12:00:00.000Z`);
+    nextOccurrence.setUTCDate(nextOccurrence.getUTCDate() + 3);
+    const clock = vi.spyOn(DocumentExpiryRepository.prototype, "clock").mockResolvedValue(nextOccurrence);
+    const reader = {
+      organizationId: f.organizationId, accountId: f.account.id,
+      authContext: ownNotificationContext(f.ctx.authContext, f.account.id)
+    };
+
+    try {
+      const supersededDelivery = await withTenant(db, f.organizationId, tx =>
+        documentExpiryNoticeTarget(tx, f.organizationId, row.targetId, f.account.id, { env })
+      );
+      expect(supersededDelivery).toBeNull();
+      expect((await getNotificationPage(reader, {}, deps())).items).toContainEqual(expect.objectContaining({
+        id: row.id, available: true
+      }));
+      await expect(openNotification(reader, row.id, "fr", deps())).resolves.toBe(
+        `/fr/app/documents?document=${f.documentId}&version=1`
+      );
+
+      await withdraw(f, "financial");
+      expect((await getNotificationPage(reader, {}, deps())).items).toContainEqual(expect.objectContaining({
+        id: row.id, available: false
+      }));
+      await expect(openNotification(reader, row.id, "fr", deps())).rejects.toBeInstanceOf(NotificationAccessError);
+      expect(await withTenant(db, f.organizationId, tx => tx.notification.count())).toBe(1);
+      expect(await originals(f)).toEqual(before);
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it("withdraws a cleared revision's destination without deleting its original receipt or outbox",async()=>{
     const f=await reminderFixture();await scheduleDocumentExpiryReminders(f.organizationId,deps());const reminder=await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.findFirstOrThrow());
-    await admitDocumentExpiry(f.ctx,await command(f,null),deps());expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,env))).toBeNull();
+    await admitDocumentExpiry(f.ctx,await command(f,null),deps());expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,{env}))).toBeNull();
     expect((await scheduleDocumentExpiryReminders(f.organizationId,deps())).occurrences).toBe(0);expect(await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.count())).toBe(1);expect(await withTenant(db,f.organizationId,tx=>tx.notification.count())).toBe(1);
   });
   it("withdraws financial access independently of retained document and source permissions",async()=>{
-    const f=await reminderFixture(true);await scheduleDocumentExpiryReminders(f.organizationId,deps());const reminder=await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.findFirstOrThrow());await withdraw(f,"financial");expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,env))).toBeNull();
+    const f=await reminderFixture(true);await scheduleDocumentExpiryReminders(f.organizationId,deps());const reminder=await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.findFirstOrThrow());await withdraw(f,"financial");expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,{env}))).toBeNull();
   });
   it("does not reveal a reminder to another tenant or a different recipient",async()=>{
     const f=await reminderFixture(),other=await fixture();await scheduleDocumentExpiryReminders(f.organizationId,deps());const reminder=await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.findFirstOrThrow());
-    expect(await withTenant(db,other.organizationId,tx=>documentExpiryNoticeTarget(tx,other.organizationId,reminder.id,other.account.id,env))).toBeNull();expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,other.account.id,env))).toBeNull();
+    expect(await withTenant(db,other.organizationId,tx=>documentExpiryNoticeTarget(tx,other.organizationId,reminder.id,other.account.id,{env}))).toBeNull();expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,other.account.id,{env}))).toBeNull();
   });
   it("withdraws queued destinations after explicit routing changes",async()=>{
     const f=await reminderFixture();await scheduleDocumentExpiryReminders(f.organizationId,deps());const reminder=await withTenant(db,f.organizationId,tx=>tx.documentExpiryReminder.findFirstOrThrow());
     await withTenant(db,f.organizationId,tx=>new ConfigRuleRepository(tx,f.organizationId).createVersion({key:"notification.routing.document_expiring",scopeType:"organization",effectiveFrom:new Date("2020-01-01"),createdBy:f.account.id,reason:"Explicit native audience withdrawal acceptance",value:{roles:[],people:[randomUUID()],assigned:false,channels:["in_app"]}}));
-    expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,env))).toBeNull();expect((await scheduleDocumentExpiryReminders(f.organizationId,deps())).notificationsRequested).toBe(0);
+    expect(await withTenant(db,f.organizationId,tx=>documentExpiryNoticeTarget(tx,f.organizationId,reminder.id,f.account.id,{env}))).toBeNull();expect((await scheduleDocumentExpiryReminders(f.organizationId,deps())).notificationsRequested).toBe(0);
   });
   it("keeps unconfigured tenants idle and blocks a revoked configuration principal",async()=>{
     const empty=randomUUID();await admin.organization.create({data:{id:empty,name:"Explicitly unconfigured expiry tenant",baseCurrency:"MAD"}});expect(await tickDocumentExpiryReminders(empty,deps())).toEqual({configured:false,occurrences:0,notificationsRequested:0,blocked:null});
