@@ -11,7 +11,10 @@ import {
 } from "@/modules/config/application/config-service";
 import { ConfigHistoryFilter, ConfigRuleAdmin } from "@/modules/config/ui/config-rule-admin";
 import { ConfigPropertySelect } from "@/modules/config/ui/config-property-select";
+import { TaxHookLookup } from "./tax-hook-lookup";
 import { auth } from "@/platform/auth/session";
+import { authorizeOrganizationSource } from "@/platform/authz/organization-authority";
+import { financialRuleAccess } from "@/platform/config/financial-rule-authority";
 import { routing, type AppLocale } from "@/i18n/routing";
 
 export const dynamic = "force-dynamic";
@@ -54,6 +57,9 @@ export default async function ConfigurationPage({
   }
 
   const t = await getTranslations("Configuration");
+  const now = new Date();
+  const canLookUpTax = authorizeOrganizationSource(ctx.authContext, "view", { type: "config_rule", organizationId: ctx.organizationId, dataClass: "financial" }, now)
+    && financialRuleAccess(ctx.authContext, "view", now, "finance.tax");
   let model;
   let denied = false;
 
@@ -130,6 +136,7 @@ export default async function ConfigurationPage({
               {t("form.preview")}
             </button>
           </form>
+          {canLookUpTax ? <TaxHookLookup key={`${ctx.organizationId}.${ctx.actorId}`} locale={appLocale} properties={model.properties} /> : null}
           <ConfigHistoryFilter properties={model.properties} keys={model.catalogKeys}
             initial={{ key: searchValue(query.ruleKey) ?? "", scopeType: searchValue(query.ruleScopeType) ?? "", scopeId: searchValue(query.ruleScopeId) ?? "" }}
             labels={{ key: t("form.key"), scope: t("form.scopeType"), property: t("form.scopeProperty"), organization: t("form.scopeOrganization"),

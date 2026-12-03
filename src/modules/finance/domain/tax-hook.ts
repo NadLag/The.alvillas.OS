@@ -3,15 +3,10 @@ import { taxRuleSchema } from "@/platform/config/rule-registry";
 import { taxHookPolicySchema, type taxHookContextPolicySchema, type taxCategoryPolicySchema } from "@/platform/config/tax-hook-policy";
 import { configSlugSchema } from "@/platform/config/identifiers";
 import { commandFingerprint } from "@/platform/http/command-fingerprint";
+import { taxHookInputSchema, type TaxHookContext } from "./tax-hook-read";
 
-const id = z.uuid().transform(value => value.toLowerCase()), at = z.iso.datetime({ offset: true });
-const context = { occurredAt: at };
-export const taxHookInputSchema = z.discriminatedUnion("kind", [
-  z.object({ ...context, kind: z.literal("PROPERTY"), propertyId: id }).strict(),
-  z.object({ ...context, kind: z.literal("SERVICE"), propertyId: id.nullable(), serviceKey: configSlugSchema }).strict(),
-  z.object({ ...context, kind: z.literal("TRANSACTION"), propertyId: id.nullable(), transactionType: configSlugSchema }).strict()
-]);
-export type TaxHookContext = z.infer<typeof taxHookInputSchema>;
+export { taxHookInputSchema, type TaxHookContext } from "./tax-hook-read";
+const id = z.uuid().transform(value => value.toLowerCase());
 export type TaxPolicySource = { organizationId: string; id: string; key: string; version: number; scopeType: string; scopeId: string | null;
   lifecycle: string; effectiveFrom: Date; effectiveTo: Date | null; value: unknown };
 export class TaxHookConfigurationError extends Error { constructor() { super("tax_hook_configuration_unavailable"); } }
