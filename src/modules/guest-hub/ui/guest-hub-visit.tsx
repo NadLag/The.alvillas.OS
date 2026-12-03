@@ -36,8 +36,10 @@ export function GuestHubVisit({locale,initialLinkId}:{locale:AppLocale;initialLi
  }, [load, requiredForms]);
  useEffect(()=>{
   const fragment=window.location.hash.slice(1);if(fragment){history.replaceState(history.state,"",window.location.pathname);const parsed=guestHubTokenTextSchema.safeParse(fragment);token.current=parsed.success?parsed.data:null;}
-  void load();const focus=()=>{if(document.visibilityState==="visible")void load();},offline=()=>{invalidate();setView(null);setState("offline");},visibility=()=>{if(document.visibilityState==="hidden"){invalidate();setView(null);setState("loading");}else void load();};window.addEventListener("focus",focus);window.addEventListener("online",focus);window.addEventListener("offline",offline);document.addEventListener("visibilitychange",visibility);
-  return()=>{invalidate();window.removeEventListener("focus",focus);window.removeEventListener("online",focus);window.removeEventListener("offline",offline);document.removeEventListener("visibilitychange",visibility);};
+  let mounted = true;
+  queueMicrotask(() => { if (mounted) void load(); });
+  const focus=()=>{if(document.visibilityState==="visible")void load();},offline=()=>{invalidate();setView(null);setState("offline");},visibility=()=>{if(document.visibilityState==="hidden"){invalidate();setView(null);setState("loading");}else void load();};window.addEventListener("focus",focus);window.addEventListener("online",focus);window.addEventListener("offline",offline);document.addEventListener("visibilitychange",visibility);
+  return()=>{mounted=false;invalidate();window.removeEventListener("focus",focus);window.removeEventListener("online",focus);window.removeEventListener("offline",offline);document.removeEventListener("visibilitychange",visibility);};
  },[load,invalidate]);
  return <section className="resource-form guest-access-record" data-testid="guest-access-record" aria-busy={state==="loading"}>
   <div aria-live="polite" data-testid="guest-access-status">{state==="loading"?<><p role="status">{t("loading")}</p><SkeletonBlock rows={2}/></>:view?<p role="status">{t("loaded")}</p>:<p role="alert">{t("states."+state)}</p>}</div>
