@@ -6728,6 +6728,12 @@
     "pickupDate": "Pickup date",
     "chefMenu": {
       "title": "Chef's menu",
+      "price": "Price",
+      "rate": {
+        "FIXED": "{amount} per menu unit",
+        "PER_GUEST": "{amount} per guest per menu unit",
+        "PER_DAY": "{amount} per day per menu unit"
+      },
       "servingsPerUnit": "Servings per unit",
       "ingredients": "Ingredients",
       "allergens": "Listed allergens"

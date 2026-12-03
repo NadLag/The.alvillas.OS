@@ -6728,6 +6728,12 @@
     "pickupDate": "Date de prise en charge",
     "chefMenu": {
       "title": "Menu du chef",
+      "price": "Prix",
+      "rate": {
+        "FIXED": "{amount} par unité de menu",
+        "PER_GUEST": "{amount} par personne et par unité de menu",
+        "PER_DAY": "{amount} par jour et par unité de menu"
+      },
       "servingsPerUnit": "Portions par unité",
       "ingredients": "Ingrédients",
       "allergens": "Allergènes indiqués"

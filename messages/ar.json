@@ -6728,6 +6728,12 @@
     "pickupDate": "تاريخ الاستلام",
     "chefMenu": {
       "title": "قائمة الشيف",
+      "price": "السعر",
+      "rate": {
+        "FIXED": "{amount} لكل وحدة من القائمة",
+        "PER_GUEST": "{amount} لكل ضيف ولكل وحدة من القائمة",
+        "PER_DAY": "{amount} لكل يوم ولكل وحدة من القائمة"
+      },
       "servingsPerUnit": "عدد الحصص لكل وحدة",
       "ingredients": "المكونات",
       "allergens": "مسببات الحساسية المذكورة"

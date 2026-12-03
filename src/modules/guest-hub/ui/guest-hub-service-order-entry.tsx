@@ -20,17 +20,24 @@ type Review = z.infer<typeof guestServiceOrderPublicReviewSchema>;
 type Draft = z.infer<typeof guestServiceOrderDraftSchema>;
 type Receipt = z.infer<typeof guestServiceOrderReceiptSchema>;
 type StatusPage = z.infer<typeof guestServiceOrderStatusPageSchema>;
+type ChefMenuPrice = Pick<Offers["items"][number], "unitAmount" | "currency" | "pricingModel">;
 
-function GuestChefMenuDetails({ menu, locale }: { menu: GuestChefMenu; locale: AppLocale }) {
-  const t = useTranslations("GuestServiceOrders.chefMenu");
+function GuestChefMenuDetails({ menu, locale, price }: { menu: GuestChefMenu; locale: AppLocale; price?: ChefMenuPrice }) {
+  const t = useTranslations("GuestServiceOrders");
   const lists = new Intl.ListFormat(locale);
   return <div data-testid="guest-chef-menu">
-    <h4>{t("title")}</h4>
+    <h4>{t("chefMenu.title")}</h4>
     <dl>
-      <dt>{t("servingsPerUnit")}</dt><dd>{formatNumber(locale, String(menu.servingsPerUnit))}</dd>
-      <dt>{t("ingredients")}</dt><dd dir="auto">{lists.format(menu.ingredients.map(text => localizedText(text, locale)))}</dd>
+      {price && <>
+        <dt>{t("chefMenu.price")}</dt>
+        <dd dir="auto" data-testid="guest-chef-menu-price">{price.unitAmount === null || price.pricingModel === "CUSTOM"
+          ? t("quoteRequired")
+          : t(`chefMenu.rate.${price.pricingModel}`, { amount: formatCurrencyAmount(locale, price.unitAmount, price.currency) })}</dd>
+      </>}
+      <dt>{t("chefMenu.servingsPerUnit")}</dt><dd>{formatNumber(locale, String(menu.servingsPerUnit))}</dd>
+      <dt>{t("chefMenu.ingredients")}</dt><dd dir="auto">{lists.format(menu.ingredients.map(text => localizedText(text, locale)))}</dd>
       {menu.allergens.length > 0 && <>
-        <dt>{t("allergens")}</dt><dd dir="auto">{lists.format(menu.allergens.map(text => localizedText(text, locale)))}</dd>
+        <dt>{t("chefMenu.allergens")}</dt><dd dir="auto">{lists.format(menu.allergens.map(text => localizedText(text, locale)))}</dd>
       </>}
     </dl>
   </div>;
@@ -196,7 +203,7 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
         </select>
       </div>
       {selectedOffer?.description && <p dir="auto">{localizedText(selectedOffer.description, locale)}</p>}
-      {selectedOffer?.chefMenu && <GuestChefMenuDetails menu={selectedOffer.chefMenu} locale={locale} />}
+      {selectedOffer?.chefMenu && <GuestChefMenuDetails menu={selectedOffer.chefMenu} locale={locale} price={selectedOffer} />}
       {selectedOffer?.grocery && <fieldset disabled={busy}>
         <GroceryItemsEditor value={groceryItems} onChange={setGroceryItems} />
       </fieldset>}

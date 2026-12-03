@@ -103,20 +103,28 @@ test.describe("retained guest service requests", () => {
   });
 });
 
-test("an Arabic guest can review an approved Chef menu with its listed allergens", async ({ page }) => {
-  test.setTimeout(150000);
-  const { orders, serviceKey } = await openGuestOrders(page, "chef");
-  await browseGuestServices(page, orders);
-  await expect(orders.getByRole("combobox", { name: ar.GuestServiceOrders.service, exact: true })).toHaveValue(serviceKey);
-  const menu = orders.getByTestId("guest-chef-menu");
-  await expect(menu.getByText(ar.GuestServiceOrders.chefMenu.servingsPerUnit, { exact: true })).toBeVisible();
-  await expect(menu.getByText(ownedChefMenu.ingredients[0].name.ar, { exact: true })).toBeVisible();
-  await expect(menu.getByText(ownedChefMenu.allergens[0].name.ar, { exact: true })).toBeVisible();
-  await expect(orders.getByText(ownedChefMenu.preparation.ar, { exact: true })).toHaveCount(0);
-  await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
-  const review = orders.getByTestId("guest-service-order-review");
-  await expect(review.getByText(formatCurrencyAmount("ar", "120.00", "MAD"), { exact: true })).toBeVisible();
-  await expect(review.getByTestId("guest-chef-menu").getByText(ownedChefMenu.allergens[0].name.ar, { exact: true })).toBeVisible();
+test.describe("released Chef menus", () => {
+  test.describe.configure({ timeout: 150000 });
+  let fixture: ReturnType<typeof prepareGuestOrders>;
+  test.beforeAll(() => { fixture = prepareGuestOrders("chef"); });
+
+  test("an Arabic guest can review an approved Chef menu with its listed allergens", async ({ page }) => {
+    const { orders, serviceKey } = await visitGuestOrders(page, fixture);
+    await browseGuestServices(page, orders);
+    await expect(orders.getByRole("combobox", { name: ar.GuestServiceOrders.service, exact: true })).toHaveValue(serviceKey);
+    const menu = orders.getByTestId("guest-chef-menu");
+    await expect(menu.getByTestId("guest-chef-menu-price")).toHaveText(
+      ar.GuestServiceOrders.chefMenu.rate.FIXED.replace("{amount}", formatCurrencyAmount("ar", "120.00", "MAD"))
+    );
+    await expect(menu.getByText(ar.GuestServiceOrders.chefMenu.servingsPerUnit, { exact: true })).toBeVisible();
+    await expect(menu.getByText(ownedChefMenu.ingredients[0].name.ar, { exact: true })).toBeVisible();
+    await expect(menu.getByText(ownedChefMenu.allergens[0].name.ar, { exact: true })).toBeVisible();
+    await expect(orders.getByText(ownedChefMenu.preparation.ar, { exact: true })).toHaveCount(0);
+    await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
+    const review = orders.getByTestId("guest-service-order-review");
+    await expect(review.getByText(formatCurrencyAmount("ar", "120.00", "MAD"), { exact: true })).toBeVisible();
+    await expect(review.getByTestId("guest-chef-menu").getByText(ownedChefMenu.allergens[0].name.ar, { exact: true })).toBeVisible();
+  });
 });
 
 test("an Arabic guest can submit exact grocery quantities with purchase instructions", async ({ page }) => {
