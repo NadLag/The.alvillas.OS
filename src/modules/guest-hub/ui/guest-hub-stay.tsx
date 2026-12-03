@@ -1,16 +1,24 @@
 "use client";
 import {useState} from "react";
+import dynamic from "next/dynamic";
 import Image from "next/image";
 import {useTranslations} from "next-intl";
 import type {z} from "zod";
+import {SkeletonBlock} from "@/design-system/shells";
 import type {AppLocale} from "@/i18n/routing";
 import type {guestHubPublicViewSchema} from "../domain/guest-hub-contract";
-import {GuestHubServiceOrderEntry} from "./guest-hub-service-order-entry";
-import {GuestHubProfileEntry} from "./guest-hub-profile-entry";
-import {GuestHubStayDetailsEntry} from "./guest-hub-stay-details-entry";
-import {GuestHubHouseRulesEntry} from "./guest-hub-house-rules-entry";
-import {GuestHubAgreementEntry} from "./guest-hub-agreement-entry";
-import {GuestHubIdentityDocumentsEntry} from "./guest-hub-identity-documents-entry";
+
+function GuestSectionLoading() {
+ const t=useTranslations("GuestAccess");
+ return <div aria-busy="true"><span className="sr-only" role="status">{t("loading")}</span><SkeletonBlock rows={2}/></div>;
+}
+
+const GuestHubProfileEntry=dynamic(()=>import("./guest-hub-profile-entry").then(module=>module.GuestHubProfileEntry),{loading:GuestSectionLoading});
+const GuestHubStayDetailsEntry=dynamic(()=>import("./guest-hub-stay-details-entry").then(module=>module.GuestHubStayDetailsEntry),{loading:GuestSectionLoading});
+const GuestHubIdentityDocumentsEntry=dynamic(()=>import("./guest-hub-identity-documents-entry").then(module=>module.GuestHubIdentityDocumentsEntry),{loading:GuestSectionLoading});
+const GuestHubHouseRulesEntry=dynamic(()=>import("./guest-hub-house-rules-entry").then(module=>module.GuestHubHouseRulesEntry),{loading:GuestSectionLoading});
+const GuestHubAgreementEntry=dynamic(()=>import("./guest-hub-agreement-entry").then(module=>module.GuestHubAgreementEntry),{loading:GuestSectionLoading});
+const GuestHubServiceOrderEntry=dynamic(()=>import("./guest-hub-service-order-entry").then(module=>module.GuestHubServiceOrderEntry),{loading:GuestSectionLoading});
 
 type View=z.infer<typeof guestHubPublicViewSchema>;
 function StayPhoto({src,property}:{src:string|null;property:string}){
