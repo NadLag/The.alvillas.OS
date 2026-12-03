@@ -38,8 +38,14 @@ export class VarianceWorkflowRepository {
       SELECT encode(digest(convert_to(${JSON.stringify(intent)}::jsonb::text,'UTF8'),'sha256'),'hex') AS hash`);
     return row.hash;
   }
-  eligibleAssignee(id: string) {
-    return this.tx.userAccount.findFirst({ where: { organizationId: this.organizationId, id, status: "ACTIVE", person: { archivedAt: null } }, select: { id: true } });
+  async eligibleAssignee(id: string, mode: "READ" | "LOCK" = "READ") {
+    const [row] = await this.tx.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT account.id FROM user_account account
+      JOIN person recipient ON recipient.organization_id=account.organization_id AND recipient.id=account.person_id
+      WHERE account.organization_id=${this.organizationId}::uuid AND account.id=${id}::uuid
+        AND account.status='ACTIVE' AND recipient.archived_at IS NULL
+      ${mode === "LOCK" ? Prisma.sql`FOR SHARE OF account, recipient` : Prisma.empty}`);
+    return row ?? null;
   }
   assignees(before?: string) {
     return this.tx.userAccount.findMany({ where: { organizationId: this.organizationId, status: "ACTIVE", person: { archivedAt: null },
