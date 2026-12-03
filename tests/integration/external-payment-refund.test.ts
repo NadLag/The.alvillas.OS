@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTenant, type TenantTransaction } from "@/platform/db/tenant";
+import { authContextForAccount } from "@/platform/authz/account-context";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { Money } from "@/platform/money/money";
 import * as audits from "@/platform/audit/audit-writer";
@@ -16,6 +17,7 @@ import { admitExternalPaymentRefund, reviewExternalPaymentRefundAdmission } from
 import { executeExternalPaymentRefundCommand } from "@/modules/finance/application/external-payment-refund-api-service";
 import { externalRefundViewSchema } from "@/modules/finance/domain/external-payment-refund-workspace";
 import { readGuestDepositWorkspace } from "@/modules/finance/application/guest-deposit-workspace-service";
+import { guestDepositDetailSchema } from "@/modules/finance/domain/guest-deposit-workspace";
 import { reviewGuestDepositReversal } from "@/modules/finance/application/guest-deposit-service";
 import { guestPaymentMethodScopes } from "@/modules/finance/application/guest-deposit-payment-method";
 import { inspectGuestDepositReceiptInTransaction, reviewGuestDepositRefund, postGuestDepositRefund } from "@/modules/finance/application/guest-deposit-service";
@@ -24,6 +26,8 @@ import { reviewCapturedPayPalAdmission } from "@/modules/finance/application/ext
 import { admitCapturedPayPalPayment } from "@/modules/finance/application/native-paypal-admission";
 import { requestExternalPaymentRefund, executeExternalPaymentRefundReference, externalPaymentRefundRequested, failExternalPaymentRefundReference } from "@/modules/finance/application/external-payment-refund-service";
 import { reconcileExternalPaymentRefund, recoverExternalPaymentRefund, getExternalPaymentRefund } from "@/modules/finance/application/external-payment-refund-workspace-service";
+import { createManualReservation } from "@/modules/reservations/application/reservation-service";
+import { changeReservation } from "@/modules/reservations/application/reservation-management-service";
 import { actualGuestDepositFixture } from "./support/guest-deposit-fixture";
 import { provisionIntegrationRole } from "./support/database-role";
 
@@ -40,22 +44,49 @@ beforeAll(async () => {
 }, 120000);
 afterEach(() => vi.restoreAllMocks()); afterAll(async () => { await db?.$disconnect(); await admin?.$disconnect(); await control?.$disconnect(); });
 const labels = { en: "Original PayPal", fr: "PayPal initial", ar: "باي بال الأصلي" };
-async function fixture() {
+async function fixture(accommodation = false) {
   const f = await actualGuestDepositFixture(db, admin, "MAD", 2, "0.07"), merchant = await withTenant(db, f.org, tx => new FinanceRepository(tx, f.org).ensureLedgerAccount({ code: "PAYPAL_MERCHANT_BALANCE", name: "Actual merchant funds", accountType: "ASSET_LOCATION", normalSide: "DEBIT" }));
+  let booking: Awaited<ReturnType<typeof createManualReservation>>["reservation"] | undefined;
+  if (accommodation) {
+    const now = await withTenant(db, f.org, async tx => {
+      const permissions = await tx.permission.findMany({ where: { organizationId: f.org, key: { in: ["reservation:view", "reservation:edit"] } } });
+      expect(permissions).toHaveLength(2);
+      await tx.rolePermission.createMany({ data: permissions.map(permission => ({ organizationId: f.org, roleId: f.role.id, permissionId: permission.id })), skipDuplicates: true });
+      return new FinanceRepository(tx, f.org).clock();
+    });
+    f.ctx = { ...f.ctx, authContext: { ...await authContextForAccount(f.org, f.account.id, { db }), personId: f.person.id } };
+    const start = new Date(now.getTime() - 3 * 86400000);
+    booking = (await createManualReservation(f.ctx, { propertyId: f.property.id, source: "DIRECT", guestName: "Actual checked out provider guest",
+      guestEmail: "refund-checkout@example.test", checkIn: start.toISOString().slice(0, 10), checkOut: now.toISOString().slice(0, 10),
+      adultCount: 1, childCount: 0, quote: { amount: "8000.00", currency: "MAD" }, idempotencyKey: randomUUID() }, { db, requestId: randomUUID() })).reservation;
+  }
+  const reservationId = booking?.id ?? f.reservationId;
   const orderId = "ORDER_" + randomUUID(), input = await withTenant(db, f.org, async tx => {
     const rules = new ConfigRuleRepository(tx, f.org);
     await rules.createVersion({ key: "finance.guest_deposits", scopeType: "organization", effectiveFrom: new Date("2020-01-01"), createdBy: f.account.id,
-      value: { ...f.policy, receipt_account_codes: [...f.policy.receipt_account_codes, merchant.code], refund_account_codes: [...f.policy.refund_account_codes, merchant.code], payment_methods: [...f.policy.payment_methods, { key: "confirmed-paypal", labels }] }, reason: "Explicit original capture and refund configuration" });
+      value: { ...f.policy, receipt_account_codes: [...f.policy.receipt_account_codes, merchant.code], refund_account_codes: [...f.policy.refund_account_codes, merchant.code],
+        payment_methods: [...f.policy.payment_methods, { key: "confirmed-paypal", labels }], ...(accommodation ? { application: {
+          source: "ORIGINAL_GUEST_PREPAYMENT", recognition: "ORIGINAL_BOOKING_ACCRUAL_EVENT", application_event: "ACTUAL_CHECKOUT",
+          application_date: "CURRENT_OPEN_PERIOD", allocation: "CUMULATIVE_ORIGINAL_NATIVE_TARGET"
+        } } : {}) }, reason: "Explicit original capture and refund configuration" });
     await rules.createVersion({ key: "finance.payment_methods", scopeType: "organization", effectiveFrom: new Date("2020-01-01"), createdBy: f.account.id,
       value: { methods: [{ key: "confirmed-paypal", labels, adapter: "paypal", enabled: true, currencies: ["MAD"], provider_account_code: merchant.code }] }, reason: "Explicit original provider merchant mapping" });
-    const receipt = { ...f.receiptInput, accountId: merchant.id, method: "confirmed-paypal", externalReference: orderId }, prepared = await inspectGuestDepositReceiptInTransaction(f.ctx, receipt, tx),
-      now = await new FinanceRepository(tx, f.org).clock(), catalog = await new PaymentMethodRepository(tx, f.org).catalog({ at: now, currency: "MAD", scopes: await guestPaymentMethodScopes(tx, f.org, f.reservationId, now) });
+    const receipt = { ...f.receiptInput, reservationId, accountId: merchant.id, method: "confirmed-paypal", externalReference: orderId }, prepared = await inspectGuestDepositReceiptInTransaction(f.ctx, receipt, tx),
+      now = await new FinanceRepository(tx, f.org).clock(), catalog = await new PaymentMethodRepository(tx, f.org).catalog({ at: now, currency: "MAD", scopes: await guestPaymentMethodScopes(tx, f.org, reservationId, now) });
     return { provider: "paypal" as const, orderId, receipt: { ...receipt, idempotencyKey: randomUUID(), reason: "Retain an original provider guest payment before refund", reviewFingerprint: prepared.fingerprint, paymentMethodFingerprint: catalog.identity } };
   });
   const requested = await requestExternalPaymentCapture(f.ctx, input, { db }), captureEvent = await withTenant(db, f.org, tx => tx.outboxEvent.findFirstOrThrow({ where: { organizationId: f.org, type: externalPaymentCaptureRequested, payload: { path: ["intentId"], equals: requested.id } } })),
     capturedAt = new Date().toISOString(), capture = { paymentId: "CAPTURE_" + randomUUID(), capturedAt, settlement: { schemaVersion: 1 as const, basis: "ORIGINAL_PROVIDER_RECEIVABLE_BREAKDOWN" as const, gross: { amount: "0.07", currency: "MAD" }, fee: { amount: "0.00", currency: "MAD" }, net: { amount: "0.07", currency: "MAD" } } };
   const observed = await executeExternalPaymentCaptureReference({ organizationId: f.org, outboxEventId: captureEvent.id }, { db, provider: { lookup: () => Promise.resolve({ state: "CAPTURED" as const, ...capture }), capture: () => Promise.resolve(capture) } });
   const admission = await reviewCapturedPayPalAdmission(f.ctx, { id: requested.id }, { db }); await admitCapturedPayPalPayment(f.ctx, { intentId: requested.id, reviewFingerprint: admission.reviewFingerprint, paymentMethodFingerprint: admission.paymentMethodFingerprint, reason: "Admit verified original merchant funds before refund" }, { db });
+  if (booking) {
+    let version = await withTenant(db, f.org, async tx => (await tx.reservation.findFirstOrThrow({ where: { organizationId: f.org, id: reservationId }, select: { version: true } })).version);
+    for (const status of ["GUEST_PREPARATION", "CHECKED_IN", "STAYING", "CHECKED_OUT"] as const) {
+      const changed = await changeReservation(f.ctx, { reservationId, expectedVersion: version, idempotencyKey: randomUUID(),
+        reason: "Retain actual checkout evidence for the original provider prepayment", operation: "TRANSITION", status }, { db, requestId: randomUUID() });
+      version = changed.version;
+    }
+  }
   return { ...f, merchant, input, capture, captureId: observed.captureId! };
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>;
@@ -70,6 +101,26 @@ function gateway(f: Fixture, input: Awaited<ReturnType<typeof draft>>, state: "P
   return { evidence, refund: vi.fn(() => Promise.resolve({ ...evidence, settlement: null })), lookupRefund: vi.fn(() => Promise.resolve({ ...evidence, settlement: null })) };
 }
 describe("original provider refund reservations on PostgreSQL", () => {
+  it("keeps unreserved guest funds available in the native detail while preserving the full outstanding liability", async () => {
+    const f = await fixture(true), depositId = f.input.receipt.idempotencyKey, before = await facts(f.org);
+    const detail = async () => guestDepositDetailSchema.parse(await readGuestDepositWorkspace(f.ctx, { operation: "DETAIL", depositId }, { db }));
+    const balance = { amount: "0.07", currency: "MAD" };
+    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: true, canApply: true, applicationLimit: balance });
+
+    const input = await draft(f, "0.03"), uncertain = await requestExternalPaymentRefund(f.ctx, input, { db }), provider = gateway(f, input);
+    provider.refund.mockRejectedValueOnce(new Error("fixture refund acknowledgement missing"));
+    await expect(executeExternalPaymentRefundReference(await reference(f, uncertain.id), { db, provider })).rejects.toThrow("fixture refund acknowledgement missing");
+    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: true, canApply: true, applicationLimit: { amount: "0.04", currency: "MAD" } });
+
+    const queued = await requestExternalPaymentRefund(f.ctx, await draft(f, "0.04"), { db });
+    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: false, canApply: false, applicationLimit: null });
+    await expect(executeExternalPaymentRefundCommand(f.ctx, { operation: "CANCEL", input: { intentId: queued.id,
+      reason: "Release only the original unattempted refund reservation" } }, { db })).resolves.toMatchObject({ state: "RELEASED" });
+    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: true, canApply: true, applicationLimit: { amount: "0.04", currency: "MAD" } });
+    expect(await withTenant(db, f.org, tx => new GuestDepositRepository(tx, f.org).reservedExternalRefunds(depositId))).toBe("0.03");
+    expect(provider.refund).toHaveBeenCalledTimes(1);
+    expect(await facts(f.org)).toEqual(before);
+  });
   it.each([null, "evidenceId", "settlementId", "transactionId", "admittedBy"])("rolls native refund admission back when retained admission evidence is missing or redirected: %s", async field => {
     const f = await fixture(), input = await draft(f), request = await requestExternalPaymentRefund(f.ctx, input, { db }), provider = gateway(f, input), amount = { amount: input.refund.amount, currency: "MAD" },
       settlement = { schemaVersion: 1 as const, basis: "ORIGINAL_PROVIDER_PAYABLE_BREAKDOWN" as const, gross: amount, fee: { amount: "0.00", currency: "MAD" }, net: amount, totalRefunded: amount };
