@@ -11,6 +11,7 @@ import { externalPaymentSourceSchema } from "@/platform/ledger/external-payment-
 import { Money } from "@/platform/money/money";
 import { externalPaymentFinancialSources, type ExternalPaymentFinancialSources } from "@/platform/authz/external-payment-resource";
 import { expenseResource } from "@/platform/authz/expense-resource";
+import { ownerPayoutResource } from "@/platform/authz/financial-resource";
 import {nativeInventoryLocationResources} from "@/platform/inventory/location-resource";
 import {nativeInventoryMovementResources} from "@/platform/inventory/movement-resource";
 import {nativeLaundryBatchResources} from "@/platform/inventory/laundry-resource";
@@ -206,5 +207,12 @@ export class AuditRepository {
         property: { select: { city: true, cityId: true, region: true, regionId: true, timezone: true } } } });
     const purchases=await new FinancialTransactionResourceRepository(this.tx,this.organizationId).purchaseDisclosures(ids);
     return new Map(rows.map(row => {const resource=expenseResource(this.organizationId,{...row.property,id:row.propertyId},{...row,amount:row.amount.toString()}),purchase=purchases.get(row.id);return[row.id,{...resource,...purchase?{personalExpenseSources:purchase}:{}}];}));
+  }
+  async payoutResources(ids:string[]):Promise<Map<string,Resource>>{
+    if(!ids.length)return new Map();
+    const rows=await this.tx.ownerPayout.findMany({where:{organizationId:this.organizationId,id:{in:ids}},
+      select:{id:true,ownerId:true,propertyId:true,reservationId:true,amount:true,state:true,createdBy:true,createdAt:true,paidAt:true,
+        property:{select:{cityId:true,regionId:true}}}});
+    return new Map(rows.map(row=>[row.id,ownerPayoutResource(this.organizationId,row,row.property)]));
   }
 }

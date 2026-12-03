@@ -3,6 +3,7 @@ import { authorize,type Action,type AuthContext,type Resource } from "@/platform
 import { authorizeOrganizationSource } from "@/platform/authz/organization-authority";
 import { calendarDateStart } from "@/platform/time/calendar";
 import { employeeCompensationCostResource } from "@/modules/finance/domain/employee-compensation-cost-resource";
+import { ownerPayoutResource } from "@/platform/authz/financial-resource";
 
 export const approvalRequestSchema = z.object({
   propertyId: z.string().uuid(), title: z.string().trim().min(3).max(160),
@@ -23,7 +24,8 @@ export type InvoiceApprovalStageSource = { invoiceLineId: string | null; propert
   amount: { toString(): string }; currency: string; sourceSnapshot: unknown; property?: { cityId: string | null; regionId: string | null } | null;
   employeeCostId?:string|null;employeeCost?:{id:string;submissionId:string;propertyId:string|null;reservationId:string|null;category:string;note:string;timezone:string;currency:string}|null };
 type ApprovalSource = { id: string; organizationId: string; propertyId: string | null; state: string;
-  property: { regionId: string | null; cityId: string | null; timezone?: string } | null; expenseId?: string | null;
+  property: { regionId: string | null; cityId: string | null; timezone?: string } | null; expenseId?: string | null; payoutId?: string | null;
+  payout?: Parameters<typeof ownerPayoutResource>[1] | null;
   invoiceSubmissionId?: string | null; invoiceSubmission?: { id: string; invoice: { id: string; state: string; currentSubmissionId: string | null } } | null;
   employeeSubmissionId?:string|null;employeeSubmission?:{id:string;submittedBy:string;costOn:Date;withdrawal:{id:string}|null}|null;
   expense?: { id: string; state: string; amount: { toString(): string }; reservationId: string | null; occurredOn: Date; createdBy: string } | null };
@@ -35,6 +37,10 @@ export function approvalResource(row: ApprovalSource, ownerId?: string | null, s
       source.data.occurredOn!==submission.costOn.toISOString().slice(0,10)||stage.propertyId!==cost.propertyId||stage.reservationId!==cost.reservationId||stage.currency!==cost.currency)throw new ApprovalAccessError();
     return employeeCompensationCostResource(row.organizationId,submission,cost,{ownerId:stage.ownerId,amount:stage.amount,approvalId:row.id,
       status:submission.withdrawal?"CANCELLED":row.state==="PENDING"?"PENDING_APPROVAL":row.state},stage.property);
+  }
+  if (row.payoutId) {
+    if (!row.payout || !row.property) throw new ApprovalAccessError();
+    return { ...ownerPayoutResource(row.organizationId, row.payout, row.property), approvalId: row.id };
   }
   if (row.invoiceSubmissionId) {
     const source = stage && invoiceApprovalSourceSnapshotSchema.safeParse(stage.sourceSnapshot);

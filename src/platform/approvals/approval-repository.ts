@@ -4,15 +4,17 @@ import type { z } from "zod";
 import type { approvalRequestSchema } from "./approval";
 import { SupplierPayableRepository } from "@/modules/finance/infrastructure/supplier-payable-repository";
 
-export const approvalInclude = { property: true, recipients: true, expense: true, invoiceSubmission: { include: { invoice: true } }, employeeSubmission:{include:{withdrawal:true}},
+export const approvalInclude = { property: true, recipients: true, expense: true, payout: true, invoiceSubmission: { include: { invoice: true } }, employeeSubmission:{include:{withdrawal:true}},
   financialStages: { orderBy: { position: "asc" as const }, include: { recipients: true, employeeCost:true, property: { select: { name: true, cityId: true, regionId: true } } } } } satisfies Prisma.ApprovalRequestInclude;
 const include=approvalInclude;
 
 export type FinancialApprovalStageDraft = { kind: string; ownerId: string | null; amount: string; currency: string; routing: Prisma.InputJsonObject; recipients: string[];
   lineId?: string; employeeCostId?:string; propertyId?: string | null; reservationId?: string | null; sourceSnapshot?: Prisma.InputJsonObject };
 type FinancialApprovalInput = { requestedBy: string; title: string; details: string; stages: FinancialApprovalStageDraft[] } &
-  ({ expenseId: string; propertyId: string; invoiceSubmissionId?: never;employeeSubmissionId?:never } | { invoiceSubmissionId: string; propertyId: null; expenseId?: never;employeeSubmissionId?:never } |
-  {employeeSubmissionId:string;propertyId:null;expenseId?:never;invoiceSubmissionId?:never});
+  ({ expenseId: string; propertyId: string; invoiceSubmissionId?: never; employeeSubmissionId?: never; payoutId?: never } |
+   { invoiceSubmissionId: string; propertyId: null; expenseId?: never; employeeSubmissionId?: never; payoutId?: never } |
+   { employeeSubmissionId: string; propertyId: null; expenseId?: never; invoiceSubmissionId?: never; payoutId?: never } |
+   { payoutId: string; propertyId: string; expenseId?: never; invoiceSubmissionId?: never; employeeSubmissionId?: never });
 
 export class ApprovalRepository {
   constructor(private readonly tx: TenantTransaction, private readonly organizationId: string) {}
@@ -36,10 +38,14 @@ export class ApprovalRepository {
   }
   lockInvoice(id: string) { return new SupplierPayableRepository(this.tx, this.organizationId).lockInvoice(id); }
   async createFinancial(input: FinancialApprovalInput) {
-    if (!input.stages.length || [input.expenseId,input.invoiceSubmissionId,input.employeeSubmissionId].filter(Boolean).length!==1) throw Error("Financial approval requires one source and its configured stages");
-    const row = await this.tx.approvalRequest.create({ data: { organizationId: this.organizationId, expenseId: input.expenseId, invoiceSubmissionId: input.invoiceSubmissionId,
-      employeeSubmissionId:input.employeeSubmissionId,propertyId: input.propertyId, requestedBy: input.requestedBy, title: input.title, details: input.details,
-      idempotencyKey: input.expenseId ? `expense:${input.expenseId}:approval` : input.invoiceSubmissionId ? `supplier-invoice-submission:${input.invoiceSubmissionId}:approval` : `employee-submission:${input.employeeSubmissionId}:approval`, routingSnapshot: input.stages[0].routing } });
+    if (!input.stages.length || [input.expenseId, input.invoiceSubmissionId, input.employeeSubmissionId, input.payoutId].filter(Boolean).length !== 1) {
+      throw Error("Financial approval requires one source and its configured stages");
+    }
+    const row = await this.tx.approvalRequest.create({ data: { organizationId: this.organizationId, expenseId: input.expenseId, payoutId: input.payoutId, invoiceSubmissionId: input.invoiceSubmissionId,
+      employeeSubmissionId: input.employeeSubmissionId, propertyId: input.propertyId, requestedBy: input.requestedBy, title: input.title, details: input.details,
+      idempotencyKey: input.expenseId ? `expense:${input.expenseId}:approval` : input.payoutId ? `payout:${input.payoutId}:approval` :
+        input.invoiceSubmissionId ? `supplier-invoice-submission:${input.invoiceSubmissionId}:approval` : `employee-submission:${input.employeeSubmissionId}:approval`,
+      routingSnapshot: input.stages[0].routing } });
     await this.tx.approvalRecipient.createMany({ data: [...new Set(input.stages.flatMap(stage => stage.recipients))].map(userAccountId =>
       ({ organizationId: this.organizationId, approvalId: row.id, userAccountId })) });
     for (const [index, stage] of input.stages.entries()) {
@@ -59,7 +65,7 @@ export class ApprovalRepository {
     await this.tx.approvalRecipient.createMany({ data: recipients.map((userAccountId) => ({ organizationId: this.organizationId, approvalId: row.id, userAccountId })) });
     return row;
   }
-  decide(id: string, state: "APPROVED" | "REJECTED", decidedBy: string, decisionReason: string, decidedAt: Date) {
+  decide(id: string, state: "APPROVED" | "REJECTED" | "CANCELLED", decidedBy: string, decisionReason: string, decidedAt: Date) {
     return this.tx.approvalRequest.update({ where: { id, organizationId: this.organizationId }, data: { state, decidedBy, decisionReason, decidedAt } });
   }
   event(type: "ApprovalRequested" | "ApprovalDecided", approvalId: string, propertyId: string | null) {

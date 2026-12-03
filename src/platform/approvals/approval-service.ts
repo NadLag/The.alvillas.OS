@@ -3,6 +3,9 @@ import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { authContextForAccountInTransaction } from "@/platform/authz/account-context";
 import { ExpenseRepository } from "@/modules/finance/infrastructure/expense-repository";
+import { OwnerPayoutRepository } from "@/modules/finance/infrastructure/owner-payout-repository";
+import { ownerPayoutCapacity } from "@/modules/finance/application/owner-payout-policy";
+import { Money } from "@/platform/money/money";
 import { SupplierInvoiceRepository } from "@/modules/finance/infrastructure/supplier-invoice-repository";
 import { EmployeeCompensationRunRepository } from "@/modules/finance/infrastructure/employee-compensation-run-repository";
 import { EmployeeCompensationClaimRepository } from "@/modules/finance/infrastructure/employee-compensation-claim-repository";
@@ -37,9 +40,10 @@ async function decideFinancial(actor: NotificationActor, input: z.infer<typeof a
   const stage = row.financialStages.find(stage => stage.id === input.stageId), action = input.decision === "APPROVED" ? "approve" : "reject";
   const invoice = row.invoiceSubmission?.invoice;
   const employee=row.employeeSubmission;
-  if ((!row.expense && !invoice&&!employee) || !stage) throw new ApprovalAccessError();
-  const source = row.expense ?? invoice??{id:employee!.id,state:employee!.withdrawal?"CANCELLED":row.state==="PENDING"?"PENDING_APPROVAL":row.state};
-  const invoiceSource = Boolean(invoice),lineSource=invoiceSource||Boolean(employee), resourceType = employee?"employee_compensation_submission":invoiceSource ? "supplier_invoice" : "expense";
+  if ((!row.expense && !row.payout && !invoice && !employee) || !stage) throw new ApprovalAccessError();
+  const source = row.expense ?? row.payout ?? invoice ?? {id:employee!.id,state:employee!.withdrawal?"CANCELLED":row.state==="PENDING"?"PENDING_APPROVAL":row.state};
+  const invoiceSource = Boolean(invoice), lineSource = invoiceSource || Boolean(employee);
+  const resourceType = employee ? "employee_compensation_submission" : invoiceSource ? "supplier_invoice" : row.payout ? "owner_payout" : "expense";
   const now = await assertFinancialDecision(actor, row, stage, action, tx, repository);
   if (stage.state !== "PENDING") {
     if (stage.state === input.decision && stage.decidedBy === actor.accountId && stage.decisionReason === input.reason) return;
@@ -49,10 +53,12 @@ async function decideFinancial(actor: NotificationActor, input: z.infer<typeof a
     row.financialStages.find(stage => stage.state === "PENDING")?.id !== stage.id) throw new ApprovalConflictError();
   if ((await repository.decideStage(stage.id, input.decision, actor.accountId, input.reason, now)).count !== 1) throw new ApprovalConflictError();
   await assertFinancialDecision(actor, row, stage, action, tx, repository);
-  await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.accountId, action: employee?"finance.employee_compensation.approval_stage_decided":invoiceSource ? "finance.supplier_invoice.approval_stage_decided" : "expense.approval_stage_decided", resourceType,
+  const stageAction = employee ? "finance.employee_compensation.approval_stage_decided" : invoiceSource ? "finance.supplier_invoice.approval_stage_decided" :
+    row.payout ? "finance.owner_payout.approval_stage_decided" : "expense.approval_stage_decided";
+  await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.accountId, action: stageAction, resourceType,
     resourceId: source.id, propertyScopeId: lineSource ? stage.propertyId : row.propertyId, before: { stageId: stage.id, position: stage.position, state: stage.state },
-    after: { stageId: stage.id, position: stage.position, state: input.decision, amount: (lineSource ? stage.amount : row.expense!.amount).toFixed(2),
-      currency: lineSource ? stage.currency : row.expense!.currency, ...(lineSource ? { lineId: employee?stage.employeeCostId:stage.invoiceLineId } : {}) },
+    after: { stageId: stage.id, position: stage.position, state: input.decision, amount: (lineSource ? stage.amount : (row.expense ?? row.payout)!.amount).toFixed(2),
+      currency: lineSource ? stage.currency : (row.expense ?? row.payout)!.currency, ...(lineSource ? { lineId: employee ? stage.employeeCostId : stage.invoiceLineId } : {}) },
     reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: now });
   const next = input.decision === "APPROVED" ? row.financialStages.find(candidate => candidate.state === "PENDING" && candidate.position > stage.position) : undefined;
   await repository.resolveNotifications(row.id, input.decision, now);
@@ -64,14 +70,31 @@ async function decideFinancial(actor: NotificationActor, input: z.infer<typeof a
   for (const later of row.financialStages.filter(candidate => candidate.position > stage.position && candidate.state === "PENDING"))
     await repository.decideStage(later.id, "CANCELLED", actor.accountId, input.reason, now);
   await repository.decide(row.id, input.decision, actor.accountId, input.reason, now);
-  const changed = employee?{count:1}:invoice ? await new SupplierInvoiceRepository(tx, actor.organizationId).transitionReview(invoice.id, invoice.version, input.decision, actor.accountId) :
-    await new ExpenseRepository(tx, actor.organizationId).transition(row.expense!.id, row.expense!.version, "PENDING_APPROVAL", input.decision, actor.accountId);
-  if (changed.count !== 1) throw new ApprovalConflictError();
+  const state = row.payout && input.decision==="REJECTED" ? "CANCELLED" : input.decision;
+  if(row.payout){
+    const payouts=new OwnerPayoutRepository(tx,actor.organizationId),payout=await payouts.find(row.payout.id);
+    if(!payout)throw new ApprovalConflictError();
+    if(input.decision==="APPROVED"){
+      const frozen=z.object({payout:z.object({holdbackAmount:z.object({amount:z.string(),currency:z.literal(payout.currency)})})}).parse(payout.policySnapshot);
+      const capacity=await ownerPayoutCapacity({organizationId:actor.organizationId,actorId:actor.accountId,authContext:actor.authContext},payout,tx,now);
+      if(Money.of(payout.amount.toString(),payout.currency).amount.gt(capacity.balance.subtract(capacity.committed).subtract(Money.of(frozen.payout.holdbackAmount.amount,payout.currency)).amount))throw new ApprovalConflictError();
+    }
+    if((await payouts.transition(payout.id,payout.version,"PENDING_APPROVAL",input.decision==="APPROVED"?"APPROVED":"CANCELLED",actor.accountId,
+      input.decision==="APPROVED"?{approvedAt:now}:{})).count!==1)throw new ApprovalConflictError();
+  } else if (!employee) {
+    const changed = invoice ? await new SupplierInvoiceRepository(tx, actor.organizationId).transitionReview(invoice.id, invoice.version, input.decision, actor.accountId) :
+      await new ExpenseRepository(tx, actor.organizationId).transition(row.expense!.id, row.expense!.version, "PENDING_APPROVAL", input.decision, actor.accountId);
+    if (changed.count !== 1) throw new ApprovalConflictError();
+  }
   await repository.event("ApprovalDecided", row.id, row.propertyId);
-  await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.accountId, action: employee?`finance.employee_compensation.${input.decision.toLowerCase()}`:invoiceSource ?
-    (input.decision === "APPROVED" ? "finance.supplier_invoice.approved" : "finance.supplier_invoice.rejected") : (input.decision === "APPROVED" ? "expense.approved" : "expense.rejected"),
-    resourceType, resourceId: source.id, propertyScopeId: row.propertyId, before: { state: source.state, ...(invoice ? { version: invoice.version } : {}) },
-    after: { state: input.decision, approvalId: row.id, ...(invoice ? { version: invoice.version + 1, revisionId: invoice.currentRevisionId, submissionId: row.invoiceSubmissionId } : {}) },
+  const decisionAction = employee ? `finance.employee_compensation.${input.decision.toLowerCase()}` : invoiceSource ?
+    (input.decision === "APPROVED" ? "finance.supplier_invoice.approved" : "finance.supplier_invoice.rejected") : row.payout ?
+    (input.decision === "APPROVED" ? "finance.owner_payout.approved" : "finance.owner_payout.cancelled") : (input.decision === "APPROVED" ? "expense.approved" : "expense.rejected");
+  const version = row.payout?.version ?? invoice?.version;
+  await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.accountId, action: decisionAction,
+    resourceType, resourceId: source.id, propertyScopeId: row.propertyId, before: { state: source.state, ...(version !== undefined ? { version } : {}) },
+    after: { state, approvalId: row.id, ...(version !== undefined ? { version: version + 1 } : {}),
+      ...(row.payout ? { payoutId: row.payout.id } : {}), ...(invoice ? { revisionId: invoice.currentRevisionId, submissionId: row.invoiceSubmissionId } : {}) },
     reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: now });
   await new NotificationRepository(tx, actor.organizationId).publish({ kind: "approval_decided", recipientId: row.requestedBy, targetId: row.id }, `approval:${row.id}:decided`);
   await assertFinancialDecision(actor, row, stage, action, tx, repository);
@@ -119,7 +142,8 @@ export async function getApproval(actor: NotificationActor, id: string, deps: De
   return withTenant(deps.db ?? prisma, actor.organizationId, async (tx) => {
     const repository = new ApprovalRepository(tx, actor.organizationId), row = await repository.find(id);
     if (!row) throw new ApprovalAccessError();
-    const financial = Boolean(row.expenseId || row.invoiceSubmissionId||row.employeeSubmissionId),lineSource=Boolean(row.invoiceSubmissionId||row.employeeSubmissionId);
+    const financial = Boolean(row.expenseId || row.invoiceSubmissionId || row.employeeSubmissionId || row.payoutId);
+    const lineSource = Boolean(row.invoiceSubmissionId || row.employeeSubmissionId);
     const authorities = financial ? [actor.authContext, (await currentFinancialActor(actor, tx)).authContext] : [actor.authContext];
     const now = await repository.clock();
     const allowed = (action: "view" | "approve" | "reject", stage?: Approval["financialStages"][number]) =>
@@ -146,7 +170,7 @@ export async function getApproval(actor: NotificationActor, id: string, deps: De
       title: line ? line.note.slice(0,160) : row.title, details: line?.note ?? row.details,
       state:row.employeeSubmission?.withdrawal?"CANCELLED":line && (!fullInvoice || requested) ? shown!.state : row.state, decisionReason: line && (!fullInvoice || requested) ? (shown!.state === "CANCELLED" ? null : shown!.decisionReason) : row.decisionReason,
       financial: row.expense ? { amount: row.expense.amount.toFixed(2), currency: row.expense.currency, category: row.expense.category, occurredOn: row.expense.occurredOn.toISOString().slice(0,10) } :
-        line ? { amount: shown!.amount.toFixed(2), currency: shown!.currency, category: line.category, occurredOn: line.occurredOn } : null,
+        row.payout ? { amount: row.payout.amount.toFixed(2), currency: row.payout.currency, category: "owner_payout", occurredOn: row.payout.createdAt.toISOString().slice(0,10) } : line ? { amount: shown!.amount.toFixed(2), currency: shown!.currency, category: line.category, occurredOn: line.occurredOn } : null,
       stageId: lineSource ? shown?.id : active?.id,
       history: history.slice(0, 50).map(stage => ({ id: stage.id, note: invoiceApprovalSourceSnapshotSchema.parse(stage.sourceSnapshot).note,
         state: stage.state, amount: stage.amount.toFixed(2), currency: stage.currency })),
@@ -163,10 +187,15 @@ export async function decideApproval(actor: NotificationActor, raw: unknown, dep
     const repository = new ApprovalRepository(tx, actor.organizationId);
     const initial = await repository.find(input.id);
     if (initial?.expenseId) await repository.lockExpense(initial.expenseId);
+    if(initial?.payout){
+      const payouts=new OwnerPayoutRepository(tx,actor.organizationId);
+      await payouts.lockOwner(initial.payout.ownerId,initial.payout.propertyId,initial.payout.currency);
+      await payouts.lock(initial.payout.id);
+    }
     if (initial?.invoiceSubmission) await repository.lockInvoice(initial.invoiceSubmission.invoice.id);
     if(initial?.employeeSubmission){await new EmployeeCompensationRunRepository(tx,actor.organizationId).lock(initial.employeeSubmission.runId);await new EmployeeCompensationClaimRepository(tx,actor.organizationId).lock(initial.employeeSubmission.id);}
     const row = await repository.find(input.id, true);
-    if (row?.expenseId || row?.invoiceSubmissionId||row?.employeeSubmissionId) return decideFinancial(actor, input, row, tx, repository, deps);
+    if (row?.expenseId || row?.invoiceSubmissionId || row?.employeeSubmissionId || row?.payoutId) return decideFinancial(actor, input, row, tx, repository, deps);
     const action = input.decision === "APPROVED" ? "approve" : "reject";
     if (!row || !await new NotificationRepository(tx, actor.organizationId).activeRecipient(actor.accountId) || !row.recipients.some((recipient) => recipient.userAccountId === actor.accountId) || !authorize(actor.authContext, "view", approvalResource(row)) || !authorize(actor.authContext, action, approvalResource(row))) throw new ApprovalAccessError();
     if (row.state !== "PENDING") {
