@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { PrismaClient } from "@prisma/client";
+import { writeAuditEvent } from "../src/platform/audit/audit-writer";
 import { hashPassword } from "../src/platform/auth/password";
 import { withTenant, type TenantTransactionRunner } from "../src/platform/db/tenant";
 import { readEnv, type AppEnv } from "../src/platform/env/env";
@@ -9,16 +11,6 @@ import { IdentityRepository } from "../src/modules/identity/infrastructure/ident
 import { reservationTaskTemplatesConfigKey } from "../src/platform/config/rule-registry";
 
 export { bootstrapOrganizationId };
-
-type BootstrapClient = TenantTransactionRunner & {
-  organization: {
-    upsert(args: {
-      where: { id: string };
-      update: { name: string; baseCurrency: string };
-      create: { id: string; name: string; baseCurrency: string };
-    }): Promise<{ id: string }>;
-  };
-};
 
 type BootstrapEnv = Pick<AppEnv, "ADMIN_EMAIL" | "ADMIN_PASSWORD">;
 
@@ -31,7 +23,7 @@ function normalizeEmail(email: string): string {
 }
 
 export async function bootstrapFirstAdmin(
-  client: BootstrapClient,
+  client: TenantTransactionRunner,
   env: BootstrapEnv,
   options: BootstrapOptions = {}
 ): Promise<void> {
@@ -44,97 +36,45 @@ export async function bootstrapFirstAdmin(
   }
 
   const email = normalizeEmail(env.ADMIN_EMAIL);
-  const existing = await withTenant(client, bootstrapOrganizationId, (tx) =>
-    new IdentityRepository(tx, bootstrapOrganizationId).findAccountIdByEmail(email));
-  // Deployment bootstrap creates the first account; recovery and account lifecycle
-  // own all subsequent changes. Repeated deployments must preserve enrolled factors.
-  if (existing) return;
-  const organization = await client.organization.upsert({
-    where: { id: bootstrapOrganizationId },
-    update: { name: "ALVILLAS SARL", baseCurrency: "MAD" },
-    create: { id: bootstrapOrganizationId, name: "ALVILLAS SARL", baseCurrency: "MAD" }
-  });
-  const passwordHash = await hashPassword(env.ADMIN_PASSWORD);
+  const password = env.ADMIN_PASSWORD;
 
-  await withTenant(client, organization.id, async (tx) => {
-    const bootstrapRepository = new IdentityRepository(tx, organization.id);
-    await bootstrapRepository.lockIdentityOperation(`first-admin:${email}`);
-    if (await bootstrapRepository.findAccountIdByEmail(email)) return;
-    const person = await tx.person.upsert({
-      where: { organizationId_email: { organizationId: organization.id, email } },
-      update: {
-        displayName: "ALVILLAS Admin",
-        preferredLocale: "en"
-      },
-      create: {
-        organizationId: organization.id,
-        displayName: "ALVILLAS Admin",
-        email,
-        preferredLocale: "en"
-      }
-    });
+  await withTenant(client, bootstrapOrganizationId, async (tx) => {
+    const identityRepository = new IdentityRepository(tx, bootstrapOrganizationId);
+    await identityRepository.lockIdentityOperation("first-admin");
+    // Prior grants still count after revocation. Account recovery and role
+    // management own all later changes, including an administrator email change.
+    if (await identityRepository.hasOrganizationAdminGrantHistory()) return;
+    if (await identityRepository.findAccountIdByEmail(email)) return;
 
-    const account = await tx.userAccount.upsert({
-      where: { organizationId_email: { organizationId: organization.id, email } },
-      update: {
-        personId: person.id,
-        passwordHash,
-        status: "ACTIVE"
-      },
-      create: {
-        organizationId: organization.id,
-        personId: person.id,
-        email,
-        passwordHash,
-        status: "ACTIVE"
-      }
-    });
-
-    const existingPasswordCredential = await tx.authCredential.findFirst({
-      where: {
-        organizationId: organization.id,
-        userAccountId: account.id,
-        type: "PASSWORD",
-        revokedAt: null
-      }
-    });
-
-    if (existingPasswordCredential) {
-      await tx.authCredential.update({
-        where: { id: existingPasswordCredential.id },
-        data: {
-          secretHash: passwordHash,
-          label: "Password"
-        }
-      });
-    } else {
-      await tx.authCredential.create({
-        data: {
-          organizationId: organization.id,
-          userAccountId: account.id,
-          type: "PASSWORD",
-          label: "Password",
-          secretHash: passwordHash
-        }
-      });
-    }
+    const organization = await identityRepository.ensureBootstrapOrganization("ALVILLAS SARL", "MAD");
+    const passwordHash = await hashPassword(password);
+    const account = await identityRepository.createBootstrapAccount(email, passwordHash);
 
     await ensureStandardIdentitySetup(organization.id, {
       db: { $transaction: (callback) => callback(tx) }
     });
 
-    const identityRepository = new IdentityRepository(tx, organization.id);
     const adminRole = await identityRepository.findRoleByKey("admin");
+    if (!adminRole) throw new Error("Standard administrator role is required to bootstrap");
 
-    if (adminRole) {
-      await identityRepository.assignRole({
-        personId: person.id,
-        userAccountId: account.id,
-        roleId: adminRole.id,
-        scopeType: "organization",
-        actorId: account.id
-      });
-    }
+    const assignment = await identityRepository.assignRole({
+      personId: account.personId,
+      userAccountId: account.id,
+      roleId: adminRole.id,
+      scopeType: "organization",
+      actorId: account.id
+    });
+    await writeAuditEvent(tx, {
+      organizationId: organization.id,
+      actorId: null,
+      action: "authorization.role_assignment.create",
+      resourceType: "role_assignment",
+      resourceId: assignment.id,
+      after: { userAccountId: account.id, roleId: adminRole.id, scopeType: "organization" },
+      reason: "First administrator bootstrap",
+      requestId: randomUUID(),
+      occurredAt: new Date()
+    });
 
     const syncPolicy = await tx.configRule.findFirst({ where: { organizationId: organization.id, key: "reservation.sync_policy" } });
     if (!syncPolicy) await tx.configRule.create({ data: { organizationId: organization.id, key: "reservation.sync_policy", scopeType: "organization", value: { interval_minutes: 15, missing_uid_runs: 2, stale_after_minutes: 60 }, effectiveFrom: new Date(), version: 1, reason: "Editable reservation sync defaults", createdBy: account.id } });
@@ -241,7 +181,7 @@ export async function bootstrapFirstAdmin(
         }
       });
     }
-  }, { timeout: options.timeoutMs ?? 120000 });
+  }, { timeout: options.timeoutMs ?? 120000, isolationLevel: "ReadCommitted" });
 }
 
 async function main(): Promise<void> {
