@@ -53,7 +53,13 @@ test("Actual activation approval shows the approved nondefault effect order",asy
   await page.getByTestId("onboarding-activation-review").click();
   const approval=page.getByTestId("onboarding-activation-review-record");
   await expect(approval.getByRole("listitem")).toHaveText(effectOrder.map(effect=>t.activation.effects[effect]));
+  const activationResponse=(operation:"admit"|"status")=>page.waitForResponse(response=>
+   new URL(response.url()).pathname==="/api/onboarding/activation/"+operation&&response.request().method()==="POST",
+  {timeout:30000});
+  const accepted=activationResponse("admit"),status=activationResponse("status");
   await page.getByTestId("onboarding-activation-confirm").click();
+  expect((await accepted).status()).toBe(200);
+  expect((await status).status()).toBe(200);
   const tracking=page.getByTestId("onboarding-activation-tracking");
   await expect(tracking).toContainText(t.activation.states.PENDING);
   await expect(tracking.locator("ol")).toHaveCount(0);
