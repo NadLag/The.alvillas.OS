@@ -2922,6 +2922,7 @@ textarea:disabled {
 .guest-stay-itinerary li { min-inline-size: 0; padding-block: var(--space-3); border-block-start: 1px solid var(--border-subtle); }
 .guest-stay-itinerary li[aria-current="step"] { border-block-start-color: var(--accent); }
 .guest-stay-itinerary time { display: block; font-size: var(--font-size-lg); overflow-wrap: anywhere; }
+.guest-property-instructions { white-space: pre-line; overflow-wrap: anywhere; }
 .guest-property-information { display: grid; gap: var(--space-3); margin-block: var(--space-3) 0; }
 .guest-property-information div { padding-block-start: var(--space-3); border-block-start: 1px solid var(--border-subtle); }
 .guest-property-information dd { margin-inline-start: 0; overflow-wrap: anywhere; }

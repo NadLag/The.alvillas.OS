@@ -52,7 +52,7 @@ export function GuestHubStay({view,locale,onRefresh}:{view:View;locale:AppLocale
   {home.serviceOrdersAvailable&&<GuestHubServiceOrderEntry key={view.id} linkId={view.id} locale={locale} checkIn={view.checkIn} checkOut={view.checkOut} timezone={view.timezone}/>}
   {home.propertyInformation && <section aria-labelledby="guest-property-information-title" data-testid="guest-property-information">
     <h3 id="guest-property-information-title">{t("propertyInformation.title")}</h3>
-    {home.propertyInformation.instructions && <p dir="auto">{home.propertyInformation.instructions[locale]}</p>}
+    {home.propertyInformation.instructions && <p className="guest-property-instructions" dir="auto">{home.propertyInformation.instructions[locale]}</p>}
     <dl className="guest-property-information">
       {home.propertyInformation.wifi && <div>
         <dt>{t("propertyInformation.wifi")}</dt>
