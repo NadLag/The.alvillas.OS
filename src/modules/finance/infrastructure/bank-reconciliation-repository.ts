@@ -2,6 +2,10 @@ import { Prisma } from "@prisma/client";
 import type { TenantTransaction } from "@/platform/db/tenant";
 import type { BankSourceFact } from "../domain/bank-statement-source-state";
 
+const postingAuthorityFields = {
+  id: true, ledgerAccountId: true, amount: true, side: true, currency: true, transactionId: true, transaction: { select: { occurredAt: true } }
+} as const satisfies Prisma.PostingSelect;
+
 export class BankReconciliationRepository {
   constructor(private readonly tx: TenantTransaction, private readonly organizationId: string) {}
   request(actorId: string, idempotencyKey: string) {
@@ -15,6 +19,30 @@ export class BankReconciliationRepository {
   }
   entry(id: string) {
     return this.tx.bankReconciliationEntry.findFirst({ where: { organizationId: this.organizationId, id }, include: { allocations: true, evidence: true, release: true } });
+  }
+  async auditWorkspaceAccounts(ids: string[]) {
+    if (!ids.length) return [];
+    return this.tx.ledgerAccount.findMany({ where: { organizationId: this.organizationId, id: { in: ids } }, select: { id: true } });
+  }
+  async auditEntries(ids: string[]) {
+    if (!ids.length) return [];
+    const source = {
+      ledgerAccountId: true, currency: true, action: true,
+      allocations: { where: { postingId: { not: null } }, select: { postingId: true, originalAmount: true } }
+    } as const;
+    return this.tx.bankReconciliationEntry.findMany({ where: { organizationId: this.organizationId, id: { in: ids } },
+      select: { id: true, ...source, previous: { select: source } } });
+  }
+  async auditPostingSources(ids: string[]) {
+    const postings: Prisma.PostingGetPayload<{ select: typeof postingAuthorityFields }>[] = [];
+    // A CSV audit page can refer to hundreds of distinct posting IDs per event.
+    const batchSize = 10000;
+    for (let offset = 0; offset < ids.length; offset += batchSize) {
+      const batch = await this.tx.posting.findMany({ where: { organizationId: this.organizationId, id: { in: ids.slice(offset, offset + batchSize) },
+        transaction: { sealed: true } }, select: postingAuthorityFields });
+      postings.push(...batch);
+    }
+    return postings;
   }
   postings(accountId: string, ids: string[]) {
     // Only the selected bank leg is projected; opposing owner and payroll postings are private.

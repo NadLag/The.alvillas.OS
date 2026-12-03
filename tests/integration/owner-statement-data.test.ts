@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTenant } from "@/platform/db/tenant";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
+import { writeAuditEvent } from "@/platform/audit/audit-writer";
 import { Money } from "@/platform/money/money";
 import { ownerPortalActorContextFromSession } from "@/modules/owner-portal/application/owner-portal-access";
-import { getOwnerStatement } from "@/modules/owner-portal/application/owner-portal-service";
+import { getOwnerStatement, OwnerPortalNotFoundError } from "@/modules/owner-portal/application/owner-portal-service";
+import { OwnerPortalRepository } from "@/modules/owner-portal/infrastructure/owner-portal-repository";
+import * as auditWriter from "@/platform/audit/audit-writer";
 import { provisionIntegrationRole } from "./support/database-role";
 import { buildOwnerStatement, statementPeriodDates } from "@/platform/ledger/owner-statement";
 import { OwnerStatementRepository } from "@/platform/ledger/owner-statement-repository";
@@ -79,6 +82,133 @@ async function exporter(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("native shared statement generation", () => {
+  it("attributes exact owner custody credits and debits across both original asset accounts", async () => {
+    const f = await fixture();
+    const reserve = await withTenant(db, f.org, tx => new FinanceRepository(tx, f.org).ensureLedgerAccount({
+      code: "STATEMENT_RESERVE", name: "Original reserve custody", accountType: "ASSET_LOCATION", normalSide: "DEBIT"
+    }));
+    await withTenant(db, f.org, async tx => {
+      const finance = new FinanceRepository(tx, f.org), dimensions = { owner_id: f.owner.id, property_id: f.property.id };
+      for (const movement of [
+        { side: "CREDIT", amount: "0.07", bank: "0.03", reserve: "0.04", bucket: "OWNER_REVENUE" },
+        { side: "DEBIT", amount: "0.03", bank: "0.01", reserve: "0.02", bucket: "OWNER_EXPENSE" }
+      ] as const) {
+        const opposite = movement.side === "CREDIT" ? "DEBIT" : "CREDIT", bucket = movement.bucket;
+        await finance.createFinancialTransaction({ reference: "SPLIT-STATEMENT:" + randomUUID(), description: "Original split custody statement source",
+          occurredAt: new Date("2026-11-02T12:00:00Z"), createdBy: f.account.id, idempotencyKey: randomUUID(),
+          postings: [
+            { ledgerAccountId: f.bank.id, side: opposite, amount: Money.of(movement.bank, "MAD"), bucket, dimensions },
+            { ledgerAccountId: reserve.id, side: opposite, amount: Money.of(movement.reserve, "MAD"), bucket, dimensions },
+            { ledgerAccountId: f.claim.id, side: movement.side, amount: Money.of(movement.amount, "MAD"), bucket, dimensions }
+          ] });
+      }
+    });
+    await append(f, "EUR", "9007199254740993.07", "2026-11-02T12:01:00Z");
+    const original = await facts(f.org), statement = await getOwnerStatement(f.ctx, f.property.id, { from: "2026-11-02", to: "2026-11-02", currency: "MAD" }, { db, requestId: randomUUID() });
+    expect(statement.currency).toBe("MAD");
+    expect(statement.closingBalance.toJSON().amount).toBe("0.04");
+    expect(statement.heldBreakdown.map(row => [row.locationName, row.amount.toJSON().amount])).toEqual([
+      [f.bank.name, "0.02"], [reserve.name, "0.02"]
+    ]);
+    expect(await facts(f.org)).toEqual(original);
+  });
+
+  it("leaves shared multi-owner custody unallocated without disclosing another owner's sources", async () => {
+    const f = await fixture();
+    await withTenant(db, f.org, async tx => {
+      const finance = new FinanceRepository(tx, f.org), other = await tx.owner.create({ data: { organizationId: f.org, displayName: "Another retained owner" } });
+      const reserve = await finance.ensureLedgerAccount({ code: "OTHER_RESERVE", name: "Other original custody", accountType: "ASSET_LOCATION", normalSide: "DEBIT" });
+      const bucket = "OWNER_REVENUE";
+      await finance.createFinancialTransaction({ reference: "SHARED-STATEMENT:" + randomUUID(), description: "Original ambiguous shared custody source",
+        occurredAt: new Date("2026-11-02T12:00:00Z"), createdBy: f.account.id, idempotencyKey: randomUUID(),
+        postings: [
+          { ledgerAccountId: f.bank.id, side: "DEBIT", amount: Money.of("0.06", "MAD"), bucket, dimensions: {} },
+          { ledgerAccountId: reserve.id, side: "DEBIT", amount: Money.of("0.05", "MAD"), bucket, dimensions: {} },
+          { ledgerAccountId: f.claim.id, side: "CREDIT", amount: Money.of("0.04", "MAD"), bucket, dimensions: { owner_id: f.owner.id, property_id: f.property.id } },
+          { ledgerAccountId: f.claim.id, side: "CREDIT", amount: Money.of("0.07", "MAD"), bucket, dimensions: { owner_id: other.id, property_id: f.property.id } }
+        ] });
+    });
+    const original = await facts(f.org), statement = await getOwnerStatement(f.ctx, f.property.id, { from: "2026-11-02", to: "2026-11-02", currency: "MAD" }, { db, requestId: randomUUID() });
+    expect(statement.closingBalance.toJSON().amount).toBe("0.04");
+    expect(statement.lines).toHaveLength(1);
+    expect(statement.heldBreakdown.map(row => [row.locationName, row.amount.toJSON().amount])).toEqual([["UNALLOCATED", "0.04"]]);
+    expect(await facts(f.org)).toEqual(original);
+  });
+
+  it("attributes only the cash portion of a mixed-custody credit and reversal", async () => {
+    const f = await fixture();
+    await withTenant(db, f.org, async tx => {
+      const finance = new FinanceRepository(tx, f.org);
+      const unsettled = await finance.ensureLedgerAccount({
+        code: "UNSETTLED_STATEMENT", name: "Original unsettled claim", accountType: "CLAIM_OWNERSHIP", normalSide: "DEBIT"
+      });
+      const dimensions = { owner_id: f.owner.id, property_id: f.property.id };
+      const bucket = "OWNER_REVENUE";
+      const credit = await finance.createFinancialTransaction({
+        reference: "MIXED-STATEMENT:" + randomUUID(), description: "Original only partly collected owner claim",
+        occurredAt: new Date("2026-11-02T12:00:00Z"), createdBy: f.account.id, idempotencyKey: randomUUID(),
+        postings: [
+          { ledgerAccountId: f.bank.id, side: "DEBIT", amount: Money.of("0.07", "MAD"), bucket, dimensions },
+          { ledgerAccountId: unsettled.id, side: "DEBIT", amount: Money.of("0.04", "MAD"), bucket, dimensions },
+          { ledgerAccountId: f.claim.id, side: "CREDIT", amount: Money.of("0.11", "MAD"), bucket, dimensions }
+        ]
+      });
+      const reversal = await finance.createFinancialTransaction({
+        reference: "MIXED-STATEMENT-REVERSAL:" + randomUUID(), description: "Original reversal of mixed owner custody",
+        occurredAt: new Date("2026-11-03T12:00:00Z"), createdBy: f.account.id, idempotencyKey: randomUUID(), reversesTransactionId: credit.id,
+        postings: [
+          { ledgerAccountId: f.bank.id, side: "CREDIT", amount: Money.of("0.07", "MAD"), bucket, dimensions },
+          { ledgerAccountId: unsettled.id, side: "CREDIT", amount: Money.of("0.04", "MAD"), bucket, dimensions },
+          { ledgerAccountId: f.claim.id, side: "DEBIT", amount: Money.of("0.11", "MAD"), bucket, dimensions }
+        ]
+      });
+      await writeAuditEvent(tx, {
+        organizationId: f.org, actorId: f.account.id, action: "finance.transaction.reversed", resourceType: "financial_transaction",
+        resourceId: credit.id, after: { transactionId: credit.id, reversalTransactionId: reversal.id },
+        reason: "Correct the original mixed-custody credit", requestId: randomUUID(), occurredAt: new Date("2026-11-03T12:00:00Z")
+      });
+    });
+    const original = await facts(f.org);
+    const beforeReversal = await getOwnerStatement(f.ctx, f.property.id, { from: "2026-11-02", to: "2026-11-02", currency: "MAD" }, { db, requestId: randomUUID() });
+    expect(beforeReversal.heldBreakdown.map(row => [row.locationName, row.amount.toJSON().amount])).toEqual([
+      [f.bank.name, "0.07"], ["UNALLOCATED", "0.04"]
+    ]);
+    expect(beforeReversal.closingBalance.toJSON().amount).toBe("0.11");
+    const afterReversal = await getOwnerStatement(f.ctx, f.property.id, { from: "2026-11-03", to: "2026-11-03", currency: "MAD" }, { db, requestId: randomUUID() });
+    expect(afterReversal.openingBalance.toJSON().amount).toBe("0.11");
+    expect(afterReversal.closingBalance.toJSON().amount).toBe("0.00");
+    expect(afterReversal.heldBreakdown).toEqual([]);
+    expect(await facts(f.org)).toEqual(original);
+  });
+
+  it("does not claim a cash location for either owner's share of ambiguous mixed custody", async () => {
+    const f = await fixture();
+    await withTenant(db, f.org, async tx => {
+      const finance = new FinanceRepository(tx, f.org);
+      const other = await tx.owner.create({ data: { organizationId: f.org, displayName: "Another entitled owner" } });
+      const unsettled = await finance.ensureLedgerAccount({
+        code: "SHARED_UNSETTLED", name: "Original shared unsettled claim", accountType: "CLAIM_OWNERSHIP", normalSide: "DEBIT"
+      });
+      const bucket = "OWNER_REVENUE";
+      await finance.createFinancialTransaction({
+        reference: "SHARED-MIXED-STATEMENT:" + randomUUID(), description: "Original mixed custody without a per-owner allocation",
+        occurredAt: new Date("2026-11-02T12:00:00Z"), createdBy: f.account.id, idempotencyKey: randomUUID(),
+        postings: [
+          { ledgerAccountId: f.bank.id, side: "DEBIT", amount: Money.of("0.06", "MAD"), bucket, dimensions: {} },
+          { ledgerAccountId: unsettled.id, side: "DEBIT", amount: Money.of("0.05", "MAD"), bucket, dimensions: {} },
+          { ledgerAccountId: f.claim.id, side: "CREDIT", amount: Money.of("0.04", "MAD"), bucket, dimensions: { owner_id: f.owner.id, property_id: f.property.id } },
+          { ledgerAccountId: f.claim.id, side: "CREDIT", amount: Money.of("0.07", "MAD"), bucket, dimensions: { owner_id: other.id, property_id: f.property.id } }
+        ]
+      });
+    });
+    const original = await facts(f.org);
+    const statement = await getOwnerStatement(f.ctx, f.property.id, { from: "2026-11-02", to: "2026-11-02", currency: "MAD" }, { db, requestId: randomUUID() });
+    expect(statement.lines).toHaveLength(1);
+    expect(statement.closingBalance.toJSON().amount).toBe("0.04");
+    expect(statement.heldBreakdown.map(row => [row.locationName, row.amount.toJSON().amount])).toEqual([["UNALLOCATED", "0.04"]]);
+    expect(await facts(f.org)).toEqual(original);
+  });
+
   it("withholds rendered bytes and success history when the financial calendar changes during export", async () => {
     const f = await fixture(), actor = await exporter(f); await append(f, "MAD", "0.07", "2026-11-01T23:30:00Z"); const original = await facts(f.org);
     const input = { kind: "OWNER_STATEMENTS", format: "CSV", locale: "en", fromOn: "2026-11-02", toOn: "2026-11-02", currency: "MAD", ownerId: f.owner.id,
@@ -149,5 +279,56 @@ describe("native shared statement generation", () => {
     expect(statement.currency).toBe("EUR"); expect(statement.openingBalance.toJSON().amount).toBe("0.00");
     expect(statement.periodCreditTotal.toJSON().amount).toBe("9007199254740993.07"); expect(statement.closingBalance.toJSON().amount).toBe("9007199254740993.07");
     expect(statement.lines).toHaveLength(1); expect(statement.lines[0].amount.toJSON().currency).toBe("EUR"); expect(await facts(f.org)).toEqual(original);
+  });
+
+  it("withholds a statement when the native owner link is revoked during the source read", async () => {
+    const f = await fixture();
+    await append(f, "MAD", "0.07", "2026-11-02T12:00:00Z");
+    const original = await facts(f.org);
+    const list = Object.getOwnPropertyDescriptor(OwnerPortalRepository.prototype, "listOwnerLedgerPostings")!.value as OwnerPortalRepository["listOwnerLedgerPostings"];
+    const read = vi.spyOn(OwnerPortalRepository.prototype, "listOwnerLedgerPostings").mockImplementationOnce(async function (this: OwnerPortalRepository, input) {
+      const postings = await list.call(this, input);
+      expect(postings).toHaveLength(1);
+      const changed = await withTenant(db, f.org, tx => tx.ownerPortalAccess.updateMany({
+        where: { userAccountId: f.account.id, ownerId: f.owner.id, archivedAt: null }, data: { archivedAt: new Date() }
+      }));
+      expect(changed.count).toBe(1);
+      return postings;
+    });
+    try {
+      await expect(getOwnerStatement(f.ctx, f.property.id, { from: "2026-11-02", to: "2026-11-02" }, { db, requestId: randomUUID() })).rejects.toBeInstanceOf(OwnerPortalNotFoundError);
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      read.mockRestore();
+    }
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "owner_statement.view" } }))).toBe(0);
+    expect(await facts(f.org)).toEqual(original);
+  });
+
+  it("rolls back statement audit when the entitled owner is replaced during publication", async () => {
+    const f = await fixture();
+    await append(f, "MAD", "0.19", "2026-11-02T12:00:00Z");
+    const replacement = await withTenant(db, f.org, tx => tx.owner.create({ data: { organizationId: f.org, displayName: "Replacement entitled owner" } }));
+    const original = await facts(f.org), writeAuditEvent = auditWriter.writeAuditEvent;
+    const wrote = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementationOnce(async (tx, event) => {
+      await writeAuditEvent(tx, event);
+      await withTenant(db, f.org, async current => {
+        const archivedAt = new Date();
+        await current.ownerPortalAccess.updateMany({ where: { userAccountId: f.account.id, ownerId: f.owner.id, archivedAt: null }, data: { archivedAt } });
+        await current.propertyOwner.updateMany({ where: { propertyId: f.property.id, ownerId: f.owner.id, archivedAt: null }, data: { archivedAt } });
+        await current.propertyOwner.create({ data: { organizationId: f.org, propertyId: f.property.id, ownerId: replacement.id, shareBps: 10000, isPrimary: true } });
+        await current.ownerPortalAccess.create({ data: { organizationId: f.org, userAccountId: f.account.id, ownerId: replacement.id } });
+      });
+    });
+    const period = { from: "2026-11-02", to: "2026-11-02" };
+    try {
+      await expect(getOwnerStatement(f.ctx, f.property.id, period, { db, requestId: randomUUID() })).rejects.toBeInstanceOf(OwnerPortalNotFoundError);
+      expect(wrote).toHaveBeenCalledOnce();
+    } finally {
+      wrote.mockRestore();
+    }
+    await expect(getOwnerStatement(f.ctx, f.property.id, period, { db, requestId: randomUUID() })).rejects.toBeInstanceOf(OwnerPortalNotFoundError);
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "owner_statement.view" } }))).toBe(0);
+    expect(await facts(f.org)).toEqual(original);
   });
 });

@@ -1,4 +1,5 @@
 import { financialAttachmentAuthorityChecks } from "@/platform/authz/financial-attachment-resource";
+import { bankStatementAccountResources } from "@/platform/authz/bank-statement-resource";
 import { canReadExternalPayment } from "@/platform/authz/external-payment-resource";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
@@ -212,6 +213,21 @@ export function presentAuditHistoryRow(
       { type: auditLogResource, organizationId: ctx.organizationId, data: row },
       { before: { dataClass: "financial" }, after: { dataClass: "financial" }, reason: { dataClass: "financial" } }) as AuditHistoryRow;
   }
+  const bankImport = row.action.startsWith("finance.bank_statement.") && row.action !== "finance.bank_statement.accounts_viewed";
+  const bankReconciliation = row.action.startsWith("finance.bank_reconciliation.");
+  if (row.resourceType === "bank_statement" && (bankImport || bankReconciliation)) {
+    const now = new Date();
+    const allowed = Boolean(financialResource?.type === "bank_statement" && financialResource.id === row.resourceId &&
+      financialResource.organizationId === ctx.organizationId && financialResource.financialRecordId &&
+      bankStatementAccountResources(ctx.organizationId, financialResource.financialRecordId).every(source =>
+        authorizeUnconditionalSource(ctx.authContext, "view", source, now) &&
+        (action !== "export" || authorizeUnconditionalSource(ctx.authContext, "export", source, now))) &&
+      (!bankReconciliation || financialResource.financialSources?.every(source => authorize(ctx.authContext, "view", source, now) &&
+        (action !== "export" || authorize(ctx.authContext, "export", source, now)))));
+    return present({ ...ctx.authContext, visibleDataClasses: new Set(allowed ? ["financial"] : []) }, action,
+      { type: auditLogResource, organizationId: ctx.organizationId, propertyId: row.propertyScopeId, data: row },
+      { before: { dataClass: "financial" }, after: { dataClass: "financial" }, reason: { dataClass: "financial" } }, now) as AuditHistoryRow;
+  }
   if (["cash_collection", "expense", "owner_payout", "financial_transaction", "ledger_account", "transaction_group", "accounting_period"].includes(row.resourceType)) {
     const expectedType = ["owner_payout", "ledger_account", "transaction_group", "accounting_period"].includes(row.resourceType) ? "financial_transaction" : row.resourceType;
     const requiresSourceId = ["owner_payout", "financial_transaction", "ledger_account", "transaction_group", "accounting_period"].includes(row.resourceType);
@@ -353,8 +369,10 @@ async function financialAuditResources(repository: AuditRepository, rows: AuditH
     return ids.length ? load(ids) : Promise.resolve(new Map<string, T>());
   };
   const settingRows = rows.filter(row => ["config_rule", "property_template", "property_template_revision"].includes(row.resourceType));
+  const bankStatements = rows.filter(row => row.resourceType === "bank_statement");
   const [cash, expenses, payouts, transactions, accounts, groups, periods, employeeRuns, employeeSubmissions,
-    employeeClaims, monthlyRequests, earningRequests, propertyFinance, serviceAllocations, attachments, settingProperties] = await Promise.all([
+    employeeClaims, monthlyRequests, earningRequests, propertyFinance, serviceAllocations, attachments, settingProperties,
+    bankImports, bankReconciliations] = await Promise.all([
     read("cash_collection", ids => repository.cashResources(ids)),
     read("expense", ids => repository.expenseResources(ids)),
     read("owner_payout",ids=>repository.payoutResources(ids)),
@@ -370,7 +388,9 @@ async function financialAuditResources(repository: AuditRepository, rows: AuditH
     read("property_finance",ids=>repository.propertyFinanceResources(ids)),
     read("service_allocation",ids=>repository.serviceAllocationResources(ids)),
     read("financial_attachment", ids => repository.financialAttachmentResources(ids)),
-    repository.propertyFinanceResources([...new Set(settingRows.flatMap(row => row.propertyScopeId ? [row.propertyScopeId] : []))])
+    repository.propertyFinanceResources([...new Set(settingRows.flatMap(row => row.propertyScopeId ? [row.propertyScopeId] : []))]),
+    repository.bankStatementImportResources(bankStatements.filter(row => row.action.startsWith("finance.bank_statement."))),
+    repository.bankReconciliationResources(bankStatements.filter(row => row.action.startsWith("finance.bank_reconciliation.")))
   ]);
   const inventoryLocations = await read("inventory_location",ids=>repository.inventoryLocationResources(ids));
   const expectedLaundry=await read("laundry_expected_invoice",ids=>repository.expectedLaundryResources(ids)),actualLaundry=await read("laundry_actual_invoice",ids=>repository.actualLaundryResources(ids,actor));
@@ -397,6 +417,8 @@ async function financialAuditResources(repository: AuditRepository, rows: AuditH
       ...settingProperties.get(row.propertyScopeId ?? ""), type: row.resourceType, organizationId, id: row.resourceId, propertyId: row.propertyScopeId
     }] as const] : []),
     ...[...attachments].map(([id,resource])=>[`financial_attachment:${id}`,resource] as const),
+    ...[...bankImports].map(([id, resource]) => [`bank_statement:${id}`, resource] as const),
+    ...[...bankReconciliations].map(([id, resource]) => [`bank_statement:${id}`, resource] as const),
     ...[...serviceAllocations].map(([id,resource])=>[`service_allocation:${id}`,resource]as const),
     ...[...propertyFinance].map(([id,resource])=>[`property_finance:${id}`,resource]as const),
     ...[...cash].map(([id, resource]) => [`cash_collection:${id}`, resource] as const),
@@ -445,7 +467,18 @@ async function presentCurrentAuditRows(ctx:AuditActorContext,tx:TenantTransactio
   const actualIds=rows.filter(row=>row.resourceType==="laundry_actual_invoice").flatMap(row=>row.resourceId?[row.resourceId]:[]),actualCurrent=await repository.actualLaundryResources(actualIds,ctx);
   const automationIds=rows.filter(row=>row.resourceType==="automation").map(row=>row.id),automations=automationIds.length?await repository.inventoryAutomationResources(automationIds):new Map<string,FinancialAuditResource>();
   const finalAuthority={...ctx,authContext:await authContextForAccountInTransaction(tx,ctx.organizationId,ctx.actorId)};assertAllowed(finalAuthority,action);
-  return rows.map(row=>{let source=row.resourceType==="automation"?resources.get("automation:"+row.id):row.resourceId?resources.get(`${row.resourceType}:${row.resourceId}`):undefined;if(row.resourceType==="laundry_expected_invoice"&&!isDeepStrictEqual(source,expectedCurrent.get(row.resourceId??"")))source=undefined;if(row.resourceType==="laundry_actual_invoice"&&!isDeepStrictEqual(source,actualCurrent.get(row.resourceId??"")))source=undefined;if(["laundry_batch","laundry_batch_event"].includes(row.resourceType)&&!isDeepStrictEqual(source,laundryCurrent.get(row.resourceType+":"+row.resourceId)))source=undefined;if(row.resourceType==="inventory_location"&&!isDeepStrictEqual(source,locations.get(row.resourceId??"")))source=undefined;if(row.resourceType==="inventory_movement"&&!isDeepStrictEqual(source,movements.get(row.resourceId??"")))source=undefined;if(row.resourceType==="inventory_reorder"&&!isDeepStrictEqual(source,reorders.get(row.resourceId??"")))source=undefined;if(row.resourceType==="automation"&&!isDeepStrictEqual(source,automations.get(row.id)))source=undefined;return presentAuditHistoryRow(finalAuthority,presentAuditHistoryRow(current,presentAuditHistoryRow(ctx,row,action,source),action,source),action,source);});
+  return rows.map(row => {
+    const sourceId = row.resourceType === "automation" || row.resourceType === "bank_statement" ? row.id : row.resourceId;
+    let source = sourceId ? resources.get(`${row.resourceType}:${sourceId}`) : undefined;
+    if (row.resourceType === "laundry_expected_invoice" && !isDeepStrictEqual(source, expectedCurrent.get(row.resourceId ?? ""))) source = undefined;
+    if (row.resourceType === "laundry_actual_invoice" && !isDeepStrictEqual(source, actualCurrent.get(row.resourceId ?? ""))) source = undefined;
+    if (["laundry_batch", "laundry_batch_event"].includes(row.resourceType) && !isDeepStrictEqual(source, laundryCurrent.get(row.resourceType + ":" + row.resourceId))) source = undefined;
+    if (row.resourceType === "inventory_location" && !isDeepStrictEqual(source, locations.get(row.resourceId ?? ""))) source = undefined;
+    if (row.resourceType === "inventory_movement" && !isDeepStrictEqual(source, movements.get(row.resourceId ?? ""))) source = undefined;
+    if (row.resourceType === "inventory_reorder" && !isDeepStrictEqual(source, reorders.get(row.resourceId ?? ""))) source = undefined;
+    if (row.resourceType === "automation" && !isDeepStrictEqual(source, automations.get(row.id))) source = undefined;
+    return presentAuditHistoryRow(finalAuthority, presentAuditHistoryRow(current, presentAuditHistoryRow(ctx, row, action, source), action, source), action, source);
+  });
 }
 
 function csvCell(value: unknown): string {

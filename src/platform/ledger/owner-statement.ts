@@ -15,6 +15,8 @@ export const ownerStatementBuckets = [
 
 export type OwnerStatementBucket = (typeof ownerStatementBuckets)[number];
 
+type OwnerCustodyAllocation = { locationName: string | null; amount: string };
+
 export type RawOwnerLedgerPosting = {
   id: string;
   transactionId: string;
@@ -29,6 +31,7 @@ export type RawOwnerLedgerPosting = {
   dimensions: Record<string, unknown> | null;
   locationName: string | null;
   locationCode: string | null;
+  locationAllocations?: OwnerCustodyAllocation[];
   propertyName?: string | null;
 };
 
@@ -142,7 +145,7 @@ function postingMoney(posting: RawOwnerLedgerPosting): Money {
   return Money.of(posting.amount, posting.currency);
 }
 
-function signedPostingMoney(posting: RawOwnerLedgerPosting): Money {
+function signedPostingMoney(posting: Pick<RawOwnerLedgerPosting, "amount" | "side" | "currency">): Money {
   const amount = new Decimal(posting.amount);
   return Money.of(posting.side === "CREDIT" ? amount : amount.negated(), posting.currency);
 }
@@ -186,6 +189,7 @@ export function buildOwnerStatement<TPropertyId extends string | null>(input: {
   let periodDebitTotal = Money.zero(currency);
   const bucketTotals = emptyBucketTotals(currency);
   const bucketMovements = Object.fromEntries(ownerStatementBuckets.map(bucket => [bucket, { credits: Money.zero(currency), debits: Money.zero(currency) }])) as OwnerStatement<TPropertyId>["bucketMovements"];
+  const unallocatedLocation = "UNALLOCATED";
   const heldByLocation = new Map<string, Money>();
   const lines: OwnerStatementLine[] = [];
 
@@ -195,14 +199,20 @@ export function buildOwnerStatement<TPropertyId extends string | null>(input: {
     const amount = postingMoney(posting);
     const signedAmount = signedPostingMoney(posting);
     const bucket = normalizeBucket(posting.bucket);
-    const locationName = posting.locationName ?? "UNALLOCATED";
+    const locationName = posting.locationName ?? unallocatedLocation;
 
     if (posting.occurredAt < input.periodStart) {
       openingBalance = openingBalance.add(signedAmount);
     }
 
     if (posting.occurredAt < input.periodEnd) {
-      addToMap(heldByLocation, locationName, signedAmount);
+      if (posting.locationAllocations?.length) {
+        for (const allocation of posting.locationAllocations) {
+          addToMap(heldByLocation, allocation.locationName ?? unallocatedLocation, signedPostingMoney({ amount: allocation.amount, side: posting.side, currency: posting.currency }));
+        }
+      } else {
+        addToMap(heldByLocation, locationName, signedAmount);
+      }
     }
 
     if (posting.occurredAt >= input.periodStart && posting.occurredAt < input.periodEnd) {

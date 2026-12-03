@@ -14,6 +14,7 @@ import { ledgerIntegrityPolicyKey, ledgerIntegrityRoutingKey } from "@/modules/f
 import { Money } from "@/platform/money/money";
 import { provisionIntegrationRole } from "./support/database-role";
 import { actualBankReconciliationFixture } from "./support/bank-reconciliation-fixture";
+import { nativeServiceOrderFinancialFixture } from "./support/service-order-financial-fixture";
 import { matchBankStatement, reviewBankReconciliation } from "@/modules/finance/application/bank-reconciliation-service";
 import { guestDepositCommandKey } from "@/modules/finance/infrastructure/guest-deposit-repository";
 import { NotificationRepository } from "@/platform/notifications/notification-repository";
@@ -208,6 +209,38 @@ describe("actual native nightly ledger integrity", () => {
     const receipt = await withTenant(db, f.org, tx => tx.ledgerIntegrityRun.findUniqueOrThrow({ where: { id: runId! } }));
     expect(receipt.report).toMatchObject({ failureCount: "1", findings: [{ code: "TENANT_DIMENSIONS" }] });
     expect(await withTenant(db, f.org, tx => tx.ledgerIntegritySource.count())).toBe(0); expect(await facts(f.org)).toEqual(original);
+  });
+  it("reports missing and foreign retained custody collections through the nightly dispatcher", async () => {
+    const f = await fixture();
+    const foreign = await nativeServiceOrderFinancialFixture(admin, db, "EMPLOYEE", undefined, undefined, {
+      pickup: "Actual airport pickup", destination: "Actual managed property", pickupTime: "09:00"
+    });
+    const missingCollectionId = randomUUID();
+    const amount = Money.of("0.07", "MAD");
+    const journal = await withTenant(db, f.org, tx => new FinanceRepository(tx, f.org).createFinancialTransaction({
+      reference: "RETAINED-CUSTODY:" + randomUUID(), description: "Synthetic retained journal for source verification",
+      occurredAt: new Date("2020-05-04T12:00:00Z"), createdBy: f.account.id, idempotencyKey: randomUUID(),
+      postings: [
+        { ledgerAccountId: f.bank.id, side: "DEBIT", amount, bucket: "COMPANY_REVENUE", dimensions: { custody_collection_id: missingCollectionId } },
+        { ledgerAccountId: f.income.id, side: "CREDIT", amount, bucket: "COMPANY_REVENUE", dimensions: { custody_collection_id: foreign.input.collectionId } }
+      ]
+    }));
+    const original = await facts(f.org);
+    const foreignOriginal = await facts(foreign.organizationId);
+    const result = await tickLedgerIntegrity(f.org, { db });
+    expect(result).toMatchObject({ configured: true, passed: false, blocked: null });
+    const retained = await withTenant(db, f.org, async tx => ({
+      receipt: await tx.ledgerIntegrityRun.findUniqueOrThrow({ where: { id: result.runId! } }),
+      baselines: await tx.ledgerIntegritySource.count(),
+      audits: await tx.auditLog.count({ where: { action: "finance.ledger_integrity.failed" } }),
+      notices: await tx.notification.count({ where: { kind: "ledger_integrity_failed", recipientId: f.account.id } })
+    }));
+    expect(retained.receipt.report).toMatchObject({ passed: false, movements: "6", failureCount: "2", findings: journal.postings
+      .map(posting => ({ code: "TENANT_DIMENSIONS", sourceId: posting.id, currency: "MAD" })).sort((a, b) => a.sourceId.localeCompare(b.sourceId)) });
+    expect(retained).toMatchObject({ baselines: 0, audits: 1, notices: 1 });
+    expect(JSON.stringify(retained.receipt.report)).not.toContain(foreign.input.collectionId);
+    expect(await facts(f.org)).toEqual(original);
+    expect(await facts(foreign.organizationId)).toEqual(foreignOriginal);
   });
   it("atomically delivers one source-bound failed-check inbox receipt and configured email request", async () => {
     const f = await fixture(), original = await facts(f.org), result = await failIntegrity(f.org);

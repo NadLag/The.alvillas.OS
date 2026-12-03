@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { captureAuthorizationCap, restoreAuthorizationCap } from "@/platform/authz/authorization-cap";
+import { bankStatementAccountResources } from "@/platform/authz/bank-statement-resource";
 import { present, catalogFieldPolicy } from "@/platform/authz/present";
 import { commandFingerprint } from "@/platform/http/command-fingerprint";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
@@ -24,9 +25,9 @@ const capture = (ctx: FinanceActorContext) => ({ ...ctx, authContext: restoreAut
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const normalizedHash = (parsed: ParsedBankStatement) => commandFingerprint(parsed.lines.map(row => ({ sourceOrder: row.sourceOrder, factHash: commandFingerprint(row.fact) })));
 const checks = (organizationId: string, accountId: string, create: boolean): Check[] => {
-  const resource = { type: "bank_statement", organizationId, id: accountId, financialRecordId: accountId, dataClass: "financial" as const };
-  return [{ action: "view", resource, unconditional: true }, { action: "view", resource: { ...resource, type: "financial_transaction" }, unconditional: true },
-    ...(create ? [{ action: "create" as const, resource, unconditional: true }] : [])];
+  const [statement, ledger] = bankStatementAccountResources(organizationId, accountId);
+  return [{ action: "view", resource: statement, unconditional: true }, { action: "view", resource: ledger, unconditional: true },
+    ...(create ? [{ action: "create" as const, resource: statement, unconditional: true }] : [])];
 };
 async function authority(ctx: FinanceActorContext, tx: TenantTransaction, accountId: string, create: boolean) {
   await recheckFinanceAuthorization(ctx, tx, await new FinanceRepository(tx, ctx.organizationId).clock(), checks(ctx.organizationId, accountId, create), new BankStatementAccessError());

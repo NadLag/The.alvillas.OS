@@ -48,7 +48,8 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Actual CSV and OFX sourc
     const csv = Buffer.from(`Date;ID;Reference;Description;Amount;Currency\n${setup.date};${firstId};ref-${marker};${label};0.07;MAD\n${setup.date};${marker}-fee;fee-${marker};Actual original charge ${marker};-0.01;MAD`, "utf8");
     await page.goto(`/${locale}/app`); await page.getByTestId("bank-statements-link").click();
     await expect(page.getByTestId("bank-command-status")).toHaveText(t.command_ready);
-    await page.getByTestId("bank-account-open").filter({ hasText: setup.bank.name }).click();
+    const bankOption = page.getByTestId("bank-account-open").filter({ hasText: setup.bank.name });
+    await bankOption.click();
     await selectFile(page, "original-source.csv", csv);
     await expect(page.getByTestId("bank-source-amount").first()).toHaveText(formatCurrencyAmount(locale, "0.07", "MAD"));
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
@@ -57,6 +58,9 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Actual CSV and OFX sourc
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     await page.screenshot({ path: info.outputPath(`actual-bank-review-${locale}.png`), fullPage: true });
     await page.evaluate(() => { document.documentElement.style.fontSize = ""; });
+    await bankOption.click();
+    await expect(page.getByTestId("bank-review-result")).toBeVisible();
+    await expect(page.getByTestId("bank-confirm")).toBeChecked();
     const money = await originalMoney(f), lost = locale === "en", origin = new URL(page.url()).origin;
     let nonce = "";
     if (lost) await page.route("**/api/finance/bank-statements/command", async route => {
