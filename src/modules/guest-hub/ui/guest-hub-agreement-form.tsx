@@ -1,5 +1,5 @@
 "use client";
-import {useCallback,useEffect,useRef,useState,type FormEvent} from "react";
+import {useCallback,useContext,useEffect,useRef,useState,type FormEvent} from "react";
 import {useTranslations} from "next-intl";
 import type {z} from "zod";
 import type {AppLocale} from "@/i18n/routing";
@@ -9,11 +9,14 @@ import {readCommandNonce,writeCommandNonce,clearCommandNonce} from "@/platform/h
 import {guestHubAgreementViewSchema,guestHubAgreementReviewSchema,guestHubAgreementRequestReceiptSchema,guestHubAgreementRecoveryResultSchema} from "../domain/guest-hub-agreement-contract";
 import {guestHubRequest,GuestHubBrowserError,type GuestHubBrowserState} from "./guest-hub-browser";
 import {guestHubAgreementFile} from "./guest-hub-agreement-file-browser";
+import {GuestHubCheckInRefresh} from "./guest-hub-check-in-refresh";
 
 type View=z.infer<typeof guestHubAgreementViewSchema>;
 type Review=z.infer<typeof guestHubAgreementReviewSchema>;
 class AgreementNonceStorageError extends Error{}
 export function GuestHubAgreementForm({locale,linkId,onClose}:{locale:AppLocale;linkId:string;onClose:()=>void}){
+ const refreshCheckIn = useContext(GuestHubCheckInRefresh);
+ const observedSignedRelease = useRef<string | null>(null);
  const t=useTranslations("GuestAgreement"),[view,setView]=useState<View|null>(null),[acknowledged,setAcknowledged]=useState(false),[review,setReview]=useState<Review|null>(null),[state,setState]=useState<GuestHubBrowserState|"storage_unavailable">("loading"),[busy,setBusy]=useState(true),[pending,setPending]=useState(false),[unrecorded,setUnrecorded]=useState(false),[notice,setNotice]=useState<"saved"|"recovered"|"previousAgreement"|null>(null);
  const controller=useRef<AbortController|null>(null),epoch=useRef(0),busyRef=useRef(false),nonce=useRef<string|null>(null),urls=useRef(new Set<string>()),key="alvillas:guest-agreement-request:"+linkId,path="links/"+linkId+"/agreement/";
  const active=useCallback((own:number)=>own===epoch.current&&!controller.current?.signal.aborted,[]);
@@ -21,8 +24,17 @@ export function GuestHubAgreementForm({locale,linkId,onClose}:{locale:AppLocale;
  const clearPrivate=useCallback(()=>{setView(null);setReview(null);setAcknowledged(false);setNotice(null);for(const url of urls.current)URL.revokeObjectURL(url);urls.current.clear();},[]);
  const load=useCallback(async(signal:AbortSignal,own:number)=>{
   const original=nonce.current??readCommandNonce(key);if(original){nonce.current=original;setPending(true);const result=guestHubAgreementRecoveryResultSchema.parse(await guestHubRequest(path+"recover",{idempotencyKey:original},signal));if(result.linkId!==linkId||result.idempotencyKey!==original)throw new GuestHubBrowserError("uncertain");if(!active(own))return;if(result.recorded){clearCommandNonce(key,original);nonce.current=null;setPending(false);setUnrecorded(false);setNotice(result.currentAgreement?"recovered":"previousAgreement");}else setUnrecorded(true);}
-  const current=guestHubAgreementViewSchema.parse(await guestHubRequest(path+"view",{},signal));if(current.linkId!==linkId)throw new GuestHubBrowserError("link_unavailable");if(active(own)){setView(current);setAcknowledged(false);setState("ready");}
- },[active,key,path,linkId]);
+  const current=guestHubAgreementViewSchema.parse(await guestHubRequest(path+"view",{},signal));
+  if (current.linkId !== linkId) throw new GuestHubBrowserError("link_unavailable");
+  if (!active(own)) return;
+  setView(current);
+  setAcknowledged(false);
+  setState("ready");
+  if (current.progress.complete && observedSignedRelease.current !== current.releaseId) {
+   observedSignedRelease.current = current.releaseId;
+   refreshCheckIn("SIGNED_AGREEMENT");
+  }
+ },[active,key,path,linkId,refreshCheckIn]);
  const perform=useCallback(async(work:(signal:AbortSignal,own:number)=>Promise<void>)=>{if(busyRef.current)return;busyRef.current=true;setBusy(true);setState("loading");controller.current?.abort();const selected=new AbortController();controller.current=selected;const own=++epoch.current;try{await work(selected.signal,own);}catch(error){if(active(own)){clearPrivate();setState(error instanceof AgreementNonceStorageError?"storage_unavailable":error instanceof GuestHubBrowserError?error.state:"unavailable");}}finally{if(active(own)){busyRef.current=false;setBusy(false);}}},[active,clearPrivate]);
  const refresh=useCallback(()=>{clearPrivate();void perform(load);},[clearPrivate,perform,load]);
  useEffect(()=>{const objectUrls=urls.current;void perform(load);const focus=()=>{if(document.visibilityState==="visible"&&!busyRef.current)refresh();},hidden=()=>{if(document.visibilityState==="hidden"){invalidate();clearPrivate();setBusy(false);setState("loading");}else focus();},offline=()=>{invalidate();clearPrivate();setBusy(false);setState("offline");};window.addEventListener("focus",focus);window.addEventListener("online",focus);window.addEventListener("offline",offline);document.addEventListener("visibilitychange",hidden);return()=>{invalidate();for(const url of objectUrls)URL.revokeObjectURL(url);window.removeEventListener("focus",focus);window.removeEventListener("online",focus);window.removeEventListener("offline",offline);document.removeEventListener("visibilitychange",hidden);};},[clearPrivate,perform,load,refresh,invalidate]);
