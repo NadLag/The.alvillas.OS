@@ -16,6 +16,7 @@ import {nativeInventoryMovementResources} from "@/platform/inventory/movement-re
 import {nativeLaundryBatchResources} from "@/platform/inventory/laundry-resource";
 import {nativeExpectedLaundryResources} from "@/platform/inventory/expected-laundry-resource";
 import {nativeInventoryReorderResources,nativeInventoryAutomationAuditResources} from "@/platform/inventory/reorder-resource";
+import { nativeBankReconciliationAuditResources } from "@/platform/ledger/bank-reconciliation-audit";
 
 export type FinancialAuditResource = NativeFinancialResource & { inventorySources?:readonly Resource[]; laundryCostChecks?:readonly CurrentAuthorityCheck[]; laundrySupplier?:Resource; attachmentSource?: NativeFinancialResource; attachmentRootId?: string; attachmentChecks?: readonly CurrentAuthorityCheck[]; externalPayment?: ExternalPaymentFinancialSources };
 
@@ -129,6 +130,9 @@ export class AuditRepository {
       if (accountId) resources.set(row.id, { type: "bank_statement", organizationId, id: row.resourceId, financialRecordId: accountId });
     }
     return resources;
+  }
+  bankReconciliationResources(rows: AuditHistoryRow[]) {
+    return nativeBankReconciliationAuditResources(this.tx, this.organizationId, rows);
   }
   async employeeCompensationRunResources(ids: string[]): Promise<Map<string, FinancialAuditResource>> {
     if (!ids.length) return new Map();

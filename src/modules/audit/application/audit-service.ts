@@ -212,14 +212,17 @@ export function presentAuditHistoryRow(
       { type: auditLogResource, organizationId: ctx.organizationId, data: row },
       { before: { dataClass: "financial" }, after: { dataClass: "financial" }, reason: { dataClass: "financial" } }) as AuditHistoryRow;
   }
-  // The account-list event records only that the directory was opened.
-  if (row.resourceType === "bank_statement" && row.action.startsWith("finance.bank_statement.") && row.action !== "finance.bank_statement.accounts_viewed") {
+  const bankImport = row.action.startsWith("finance.bank_statement.") && row.action !== "finance.bank_statement.accounts_viewed";
+  const bankReconciliation = row.action.startsWith("finance.bank_reconciliation.");
+  if (row.resourceType === "bank_statement" && (bankImport || bankReconciliation)) {
     const now = new Date();
     const allowed = Boolean(financialResource?.type === "bank_statement" && financialResource.id === row.resourceId &&
       financialResource.organizationId === ctx.organizationId && financialResource.financialRecordId &&
       bankStatementAccountResources(ctx.organizationId, financialResource.financialRecordId).every(source =>
         authorizeUnconditionalSource(ctx.authContext, "view", source, now) &&
-        (action !== "export" || authorizeUnconditionalSource(ctx.authContext, "export", source, now))));
+        (action !== "export" || authorizeUnconditionalSource(ctx.authContext, "export", source, now))) &&
+      (!bankReconciliation || financialResource.financialSources?.every(source => authorize(ctx.authContext, "view", source, now) &&
+        (action !== "export" || authorize(ctx.authContext, "export", source, now)))));
     return present({ ...ctx.authContext, visibleDataClasses: new Set(allowed ? ["financial"] : []) }, action,
       { type: auditLogResource, organizationId: ctx.organizationId, propertyId: row.propertyScopeId, data: row },
       { before: { dataClass: "financial" }, after: { dataClass: "financial" }, reason: { dataClass: "financial" } }, now) as AuditHistoryRow;
@@ -351,7 +354,8 @@ async function financialAuditResources(repository: AuditRepository, rows: AuditH
     return ids.length ? load(ids) : Promise.resolve(new Map<string, T>());
   };
   const settingRows = rows.filter(row => ["config_rule", "property_template", "property_template_revision"].includes(row.resourceType));
-  const [cash, expenses, transactions, accounts, groups, periods, employeeRuns,employeeSubmissions,employeeClaims,monthlyRequests,earningRequests,propertyFinance,serviceAllocations,attachments,settingProperties,bankImports] = await Promise.all([
+  const bankStatements = rows.filter(row => row.resourceType === "bank_statement");
+  const [cash, expenses, transactions, accounts, groups, periods, employeeRuns,employeeSubmissions,employeeClaims,monthlyRequests,earningRequests,propertyFinance,serviceAllocations,attachments,settingProperties,bankImports,bankReconciliations] = await Promise.all([
     read("cash_collection", ids => repository.cashResources(ids)),
     read("expense", ids => repository.expenseResources(ids)),
     read("financial_transaction", ids => repository.transactionResources(ids)),
@@ -367,7 +371,8 @@ async function financialAuditResources(repository: AuditRepository, rows: AuditH
     read("service_allocation",ids=>repository.serviceAllocationResources(ids)),
     read("financial_attachment", ids => repository.financialAttachmentResources(ids)),
     repository.propertyFinanceResources([...new Set(settingRows.flatMap(row => row.propertyScopeId ? [row.propertyScopeId] : []))]),
-    repository.bankStatementImportResources(rows.filter(row => row.resourceType === "bank_statement"))
+    repository.bankStatementImportResources(bankStatements.filter(row => row.action.startsWith("finance.bank_statement."))),
+    repository.bankReconciliationResources(bankStatements.filter(row => row.action.startsWith("finance.bank_reconciliation.")))
   ]);
   const inventoryLocations = await read("inventory_location",ids=>repository.inventoryLocationResources(ids));
   const expectedLaundry=await read("laundry_expected_invoice",ids=>repository.expectedLaundryResources(ids));
@@ -394,6 +399,7 @@ async function financialAuditResources(repository: AuditRepository, rows: AuditH
     }] as const] : []),
     ...[...attachments].map(([id,resource])=>[`financial_attachment:${id}`,resource] as const),
     ...[...bankImports].map(([id, resource]) => [`bank_statement:${id}`, resource] as const),
+    ...[...bankReconciliations].map(([id, resource]) => [`bank_statement:${id}`, resource] as const),
     ...[...serviceAllocations].map(([id,resource])=>[`service_allocation:${id}`,resource]as const),
     ...[...propertyFinance].map(([id,resource])=>[`property_finance:${id}`,resource]as const),
     ...[...cash].map(([id, resource]) => [`cash_collection:${id}`, resource] as const),

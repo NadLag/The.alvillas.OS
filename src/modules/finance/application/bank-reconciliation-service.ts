@@ -4,6 +4,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { captureAuthorizationCap, restoreAuthorizationCap } from "@/platform/authz/authorization-cap";
+import { bankReconciliationPostingResources, bankStatementAccountResources } from "@/platform/authz/bank-statement-resource";
 import { present, catalogFieldPolicy } from "@/platform/authz/present";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
 import { commandFingerprint } from "@/platform/http/command-fingerprint";
@@ -36,22 +37,15 @@ type BankPosting = Awaited<ReturnType<BankReconciliationRepository["postings"]>>
 const capture = (ctx: FinanceActorContext) => ({ ...ctx, authContext: restoreAuthorizationCap(captureAuthorizationCap(ctx.authContext)) });
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const checks = (organizationId: string, accountId: string, write: boolean): Check[] => {
-  const resource = { type: "bank_statement", organizationId, id: accountId, financialRecordId: accountId, dataClass: "financial" as const };
-  return [{ action: "view", resource, unconditional: true }, { action: "view", resource: { ...resource, type: "financial_transaction" }, unconditional: true },
-    ...(write ? [{ action: "reconcile" as const, resource, unconditional: true }] : [])];
+  const [statement, ledger] = bankStatementAccountResources(organizationId, accountId);
+  return [{ action: "view", resource: statement, unconditional: true }, { action: "view", resource: ledger, unconditional: true },
+    ...(write ? [{ action: "reconcile" as const, resource: statement, unconditional: true }] : [])];
 };
 async function authority(ctx: FinanceActorContext, tx: TenantTransaction, accountId: string, write: boolean, extra: Check[] = []) {
   await recheckFinanceAuthorization(ctx, tx, await new FinanceRepository(tx, ctx.organizationId).clock(), [...checks(ctx.organizationId, accountId, write), ...extra], new BankReconciliationAccessError());
 }
 function postingViewChecks(organizationId: string, postings: BankPosting[]): Check[] {
-  const exposure = new Map<string, { id: string; amount: Money; occurredAt: Date }>();
-  for (const posting of postings) {
-    const key = posting.transactionId + ":" + posting.currency;
-    const amount = (exposure.get(key)?.amount ?? Money.zero(posting.currency)).add(Money.of(posting.amount.toFixed(2), posting.currency));
-    exposure.set(key, { id: posting.transactionId, amount, occurredAt: posting.transaction.occurredAt });
-  }
-  return [...exposure.values()].map(({ id, amount, occurredAt }) => ({ action: "view", resource: { type: "financial_transaction", organizationId, id,
-    financialRecordId: id, dataClass: "financial", amount: amount.toJSON().amount, occurredAt } }));
+  return bankReconciliationPostingResources(organizationId, postings).map(resource => ({ action: "view", resource }));
 }
 function visible(ctx: FinanceActorContext, accountId: string, value: Record<string, unknown>) {
   return present({ ...ctx.authContext, visibleDataClasses: new Set(["financial"] as const) }, "view",
@@ -80,14 +74,8 @@ async function prepare(ctx: FinanceActorContext, raw: unknown, tx: TenantTransac
       removals.length !== (input.evidence?.length ?? 0) || removals.some(row => row.currency !== input.currency || row.bankIdentityHash !== policy.bankIdentityHash || row.correctionAction !== "DELETE" || states.get(row.id) !== "REMOVED")) throw new BankReconciliationConflictError();
   if (selectedLines.some(row => familyMembers.get(row.id)!.some(id => activeEvidence.has(id) || (id !== row.id || row.correctionAction === "DELETE") && Money.of(budgets.get("ACTUAL:" + id) ?? "0.00", row.currency).amount.gt(0)))) throw new ReconciliationBudgetError();
   const expectedAmounts = new Map(input.expected.map(row => [row.id, row.amount])), actualAmounts = new Map(input.actual.map(row => [row.id, row.amount]));
-  const extra: Check[] = [];
-  const exposure = new Map<string, Money>();
-  for (const row of postings) exposure.set(row.transactionId, (exposure.get(row.transactionId) ?? Money.zero(input.currency)).add(Money.of(row.amount.toString(), input.currency)));
-  for (const [id, amount] of exposure) {
-    const resource = { type: "financial_transaction", organizationId: ctx.organizationId, id, financialRecordId: id, dataClass: "financial" as const, amount: amount.toJSON().amount,
-      occurredAt: postings.find(row => row.transactionId === id)!.transaction.occurredAt };
-    extra.push({ action: "view", resource }, ...(write ? [{ action: "reconcile" as const, resource }] : []));
-  }
+  const views = postingViewChecks(ctx.organizationId, postings);
+  const extra: Check[] = write ? [...views, ...views.map(check => ({ ...check, action: "reconcile" as const }))] : views;
   await authority(ctx, tx, account.id, write, extra);
   const plan = reconciliationPlan(moneyReconciliationMeasure(input.currency, currency.minorUnit), {
     expected: postings.map(row => ({ sourceKey: row.id, original: Money.of((row.side === "CREDIT" ? "-" : "") + row.amount.toFixed(2), input.currency),

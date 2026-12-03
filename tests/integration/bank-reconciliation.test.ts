@@ -4,6 +4,8 @@ import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTenant } from "@/platform/db/tenant";
 import { authContextForAccount } from "@/platform/authz/account-context";
+import { maskedValue } from "@/platform/authz/present";
+import { exportAuditHistoryCsv, listAuditHistory } from "@/modules/audit/application/audit-service";
 import { reviewBankReconciliation, matchBankStatement, recoverBankReconciliation, releaseBankReconciliation, readBankReconciliationWorkspace } from "@/modules/finance/application/bank-reconciliation-service";
 import { requestBankReconciliationCommand, recoverBankReconciliationCommand, bankReconciliationCommandStatus } from "@/modules/finance/application/bank-reconciliation-command";
 import { bankReconciliationSourcesSchema, bankReconciliationHistorySchema, bankReconciliationPostingsSchema } from "@/modules/finance/domain/bank-reconciliation-workspace";
@@ -37,6 +39,83 @@ const command = async (f: Fixture, input = intent(f)) => ({ ...input, idempotenc
 const originalMoney = (f: Fixture) => withTenant(db, f.org, tx => tx.$queryRaw`SELECT 'transaction' AS kind,id::text,xmin::text,to_jsonb(t) AS body FROM financial_transaction t WHERE organization_id=${f.org}::uuid UNION ALL SELECT 'posting',id::text,xmin::text,to_jsonb(p) FROM posting p WHERE organization_id=${f.org}::uuid UNION ALL SELECT 'source',id::text,xmin::text,to_jsonb(l) FROM bank_statement_line l WHERE organization_id=${f.org}::uuid ORDER BY kind,id`);
 
 describe("actual original bank reconciliation", () => {
+  it("masks reconciliation plans and reasons until Audit can view or export the exact retained bank legs", async () => {
+    const f = await actualBankReconciliationFixture(db, admin, ["0.03", "0.04"]), original = await originalMoney(f);
+    const input = intent(f, "0.03", [{ id: f.lines[0].id, amount: "0.03" }]);
+    const matched = await matchBankStatement(f.ctx, await command(f, input), f.deps);
+    const releaseReason = "Release the private retained bank reconciliation without changing the original payment";
+    const released = await releaseBankReconciliation(f.ctx, { action: "RELEASE", id: matched.id, idempotencyKey: randomUUID(), reason: releaseReason }, f.deps);
+    await readBankReconciliationWorkspace(f.ctx, { operation: "DETAIL", id: released.id }, f.deps);
+    await readBankReconciliationWorkspace(f.ctx, { operation: "HISTORY", accountId: f.banks.receipt.id }, f.deps);
+    const filters = { resourceType: "bank_statement", action: "finance.bank_reconciliation." };
+    const reader = await withTenant(db, f.org, async tx => {
+      const person = await tx.person.create({ data: { organizationId: f.org, displayName: "Reconciliation audit reader" } });
+      const account = await tx.userAccount.create({ data: { organizationId: f.org, personId: person.id } });
+      const makeRole = async (keys: string[]) => {
+        const role = await tx.role.create({ data: { organizationId: f.org, key: `bank_reconciliation_audit_${randomUUID()}`, name: "Native reconciliation audit permission" } });
+        const permissions = await tx.permission.findMany({ where: { organizationId: f.org, key: { in: keys } } });
+        expect(permissions).toHaveLength(keys.length);
+        await tx.rolePermission.createMany({ data: permissions.map(permission => ({ organizationId: f.org, roleId: role.id, permissionId: permission.id })) });
+        return role.id;
+      };
+      const assignment = { organizationId: f.org, personId: person.id, userAccountId: account.id, validFrom: new Date("2020-01-01") };
+      const audit = await makeRole(["audit_log:view", "audit_log:export"]);
+      const bank = await makeRole(["bank_statement:view", "bank_statement:export", "financial_transaction:view", "financial_transaction:export"]);
+      const journal = await makeRole(["financial_transaction:view"]);
+      await tx.roleAssignment.create({ data: { ...assignment, roleId: audit, scopeType: "organization" } });
+      return { organizationId: f.org, actorId: account.id, personId: person.id, assignment, bank, journal };
+    });
+    const context = async () =>
+      ({ ...reader, authContext: { ...await authContextForAccount(f.org, reader.actorId, { db }), personId: reader.personId } });
+    const read = async (ctx: Awaited<ReturnType<typeof context>>) => (await listAuditHistory(ctx, filters, { db })).rows;
+    const exportCsv = (ctx: Awaited<ReturnType<typeof context>>) => exportAuditHistoryCsv(ctx, filters, { db });
+    const assertMasked = async (ctx: Awaited<ReturnType<typeof context>>, canViewAccount: boolean) => {
+      const rows = await read(ctx);
+      expect(rows).toHaveLength(6);
+      const workspace = rows.find(row => row.action === "finance.bank_reconciliation.workspace_read");
+      for (const row of rows.filter(row => row !== workspace)) {
+        expect(row).toMatchObject({ before: maskedValue, after: maskedValue, reason: maskedValue });
+      }
+      expect(workspace?.after).toEqual(canViewAccount ? { operation: "HISTORY" } : maskedValue);
+      const csv = await exportCsv(ctx);
+      expect(csv).toContain("finance.bank_reconciliation.matched");
+      expect(csv).not.toContain(input.reason);
+      expect(csv).not.toContain(f.posting.id);
+      expect(csv).not.toContain(releaseReason);
+    };
+    await assertMasked(await context(), false);
+    await withTenant(db, f.org, tx => tx.roleAssignment.create({ data: {
+      ...reader.assignment, roleId: reader.bank, scopeType: "financial_record", scopeId: f.banks.receipt.id
+    } }));
+    await assertMasked(await context(), true);
+    const grant = await withTenant(db, f.org, tx => tx.roleAssignment.create({ data: {
+      ...reader.assignment, roleId: reader.journal, scopeType: "financial_record", scopeId: f.receipt.id, conditions: { maxAmount: "0.06" }
+    } }));
+    await assertMasked(await context(), true);
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: grant.id }, data: { conditions: { maxAmount: "0.07" } } }));
+    const viewer = await context(), visible = await read(viewer);
+    expect(visible.find(row => row.action === "finance.bank_reconciliation.reviewed")?.reason).toBe(input.reason);
+    expect(visible.find(row => row.action === "finance.bank_reconciliation.matched")).toMatchObject({
+      resourceId: matched.id, after: { plan: { unit: "MONEY:MAD", expected: "0.03", allocations: {
+        expected: [{ sourceKey: f.posting.id, original: "0.07" }]
+      } } }
+    });
+    expect(visible.find(row => row.action === "finance.bank_reconciliation.read" && row.resourceId === released.id)?.after).toMatchObject({ state: "RELEASED" });
+    expect(visible.find(row => row.action === "finance.bank_reconciliation.released")).toMatchObject({ resourceId: released.id, reason: releaseReason });
+    expect(await exportCsv(viewer)).not.toContain(f.posting.id);
+    await withTenant(db, f.org, async tx => {
+      const permission = await tx.permission.findFirstOrThrow({ where: { organizationId: f.org, key: "financial_transaction:export" } });
+      await tx.rolePermission.create({ data: { organizationId: f.org, roleId: reader.journal, permissionId: permission.id } });
+    });
+    expect(await exportCsv(viewer)).not.toContain(f.posting.id);
+    const exporter = await context(), csv = await exportCsv(exporter);
+    expect(csv).toContain(f.posting.id);
+    expect(csv).toContain(releaseReason);
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: grant.id }, data: { archivedAt: new Date() } }));
+    await assertMasked(exporter, true);
+    expect(await originalMoney(f)).toEqual(original);
+    expect(await withTenant(db, f.org, tx => tx.bankReconciliationEntry.count())).toBe(2);
+  });
   it("matches actual retained source and native bank posting without changing any financial or bank fact", async () => {
     const f = await actualBankReconciliationFixture(db, admin), before = await originalMoney(f), result = await matchBankStatement(f.ctx, await command(f), f.deps);
     expect(result).toMatchObject({ action: "MATCH", plan: { expected: "0.07", actual: "0.07", variance: "0.00", classification: "EXACT" } });
