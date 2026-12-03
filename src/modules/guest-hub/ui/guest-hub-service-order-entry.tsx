@@ -9,7 +9,7 @@ import type { AppLocale } from "@/i18n/routing";
 import { clearCommandNonce, readCommandNonce, writeCommandNonce } from "@/platform/http/command-nonce";
 import { GroceryItems, GroceryItemsEditor, groceryOrderItems, type GroceryItemForm } from "@/platform/services/grocery-items";
 import { emptyTransferForm, TransferDetails, TransferRequestFields } from "@/platform/services/transfer-details";
-import { guestServiceOfferPageSchema, guestServiceOrderDraftSchema, guestServiceOrderPublicReviewSchema,
+import { guestServiceOfferPageSchema, guestServiceOrderDraftSchema, guestServiceOrderGroceryListSchema, guestServiceOrderPublicReviewSchema,
   guestServiceOrderReceiptSchema, guestServiceOrderRecoveryResponseSchema, guestServiceOrderStatusPageSchema,
   type GuestChefMenu } from "@/platform/services/guest-service-order-contracts";
 import { GuestHubBrowserError, guestHubRequest } from "./guest-hub-browser";
@@ -20,6 +20,7 @@ type Review = z.infer<typeof guestServiceOrderPublicReviewSchema>;
 type Draft = z.infer<typeof guestServiceOrderDraftSchema>;
 type Receipt = z.infer<typeof guestServiceOrderReceiptSchema>;
 type StatusPage = z.infer<typeof guestServiceOrderStatusPageSchema>;
+type GroceryList = z.infer<typeof guestServiceOrderGroceryListSchema>;
 type ChefMenuPrice = Pick<Offers["items"][number], "unitAmount" | "currency" | "pricingModel">;
 
 function GuestChefMenuDetails({ menu, locale, price }: { menu: GuestChefMenu; locale: AppLocale; price?: ChefMenuPrice }) {
@@ -57,6 +58,7 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
   const [review, setReview] = useState<{ draft: Draft; quote: Review } | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [requests, setRequests] = useState<StatusPage | null>(null);
+  const [groceryList, setGroceryList] = useState<GroceryList | null>(null);
   const [error, setError] = useState<GuestHubBrowserError["state"] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -77,6 +79,7 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
       setError(state);
       if (state === "link_unavailable" || state === "forbidden") {
         setOffers(null); setSelectedServiceKey(""); setGroceryItems([]); setTransfer(emptyTransferForm()); setEditing(null); setReview(null); setReceipt(null); setRequests(null);
+        setGroceryList(null);
       }
     }).finally(() => {
       if (!request.signal.aborted) { controller.current = null; setBusy(false); }
@@ -93,9 +96,23 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
 
   function loadStatus(after?: string) {
     run(async signal => {
+      setGroceryList(null);
       const page = guestServiceOrderStatusPageSchema.parse(await guestHubRequest(`${endpoint}status`, after ? { after } : {}, signal));
       setRequests(previous => ({ items: after ? [...(previous?.items ?? []), ...page.items] : page.items, next: page.next }));
       setReceipt(null);
+    });
+  }
+
+  function toggleGroceryList(id: string) {
+    if (groceryList?.id === id) {
+      setGroceryList(null);
+      return;
+    }
+    run(async signal => {
+      setGroceryList(null);
+      const original = guestServiceOrderGroceryListSchema.parse(await guestHubRequest(`${endpoint}grocery-list`, { id }, signal));
+      if (original.id !== id) throw new GuestHubBrowserError("link_unavailable");
+      setGroceryList(original);
     });
   }
 
@@ -138,6 +155,7 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
       setPending(null);
       setReceipt(result);
       setRequests(null);
+      setGroceryList(null);
     });
   }
 
@@ -151,6 +169,7 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
       if (result.recorded) {
         setReceipt(result);
         setRequests(null);
+        setGroceryList(null);
       }
       else setNotice(t("unrecorded"));
     });
@@ -181,6 +200,11 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
             <strong dir="auto">{localizedText(request.title, locale)}</strong>{" · "}
             <time dateTime={request.serviceDate}>{formatDate(locale, new Date(request.serviceDate), { timeZone: "UTC" })}</time>{" · "}
             <span>{t(`orderState.${request.state}`)}</span>
+            {request.hasGroceryList && <div className="form-actions">
+              <button type="button" className="secondary-button" disabled={busy} aria-expanded={groceryList?.id === request.id}
+                onClick={() => toggleGroceryList(request.id)}>{t("groceryList")}</button>
+            </div>}
+            {groceryList?.id === request.id && <GroceryItems locale={locale} items={groceryList.selection.groceryItems} />}
           </li>)}
         </ul>)}
       {requests?.next && <button type="button" className="secondary-button" disabled={busy}

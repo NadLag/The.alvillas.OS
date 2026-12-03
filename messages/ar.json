@@ -6724,6 +6724,7 @@
     "refreshStatus": "تحديث حالة الطلبات",
     "noRequests": "لا توجد لديك طلبات خدمة لهذه الإقامة.",
     "olderRequests": "الطلبات السابقة",
+    "groceryList": "قائمة المشتريات",
     "category": { "CLEANING": "التنظيف", "EXPERIENCE": "التجارب" },
     "pickupDate": "تاريخ الاستلام",
     "chefMenu": {

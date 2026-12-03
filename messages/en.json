@@ -6724,6 +6724,7 @@
     "refreshStatus": "Refresh request status",
     "noRequests": "You have no service requests for this stay.",
     "olderRequests": "Older requests",
+    "groceryList": "Grocery list",
     "category": { "CLEANING": "Cleaning", "EXPERIENCE": "Experiences" },
     "pickupDate": "Pickup date",
     "chefMenu": {

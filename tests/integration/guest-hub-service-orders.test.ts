@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { withTenant } from "@/platform/db/tenant";
 import { visitGuestHubLink } from "@/modules/guest-hub/application/guest-hub-visit";
 import { listGuestHubServiceOffers } from "@/modules/guest-hub/application/guest-hub-service-order-offers";
-import { listGuestHubServiceOrderStatus, recoverGuestHubServiceOrder, reviewGuestHubServiceOrder, submitGuestHubServiceOrder }
+import { listGuestHubServiceOrderStatus, readGuestHubServiceOrderGroceryList, recoverGuestHubServiceOrder, reviewGuestHubServiceOrder, submitGuestHubServiceOrder }
   from "@/modules/guest-hub/application/guest-hub-service-orders";
 import { GuestHubInvalidLinkError } from "@/modules/guest-hub/domain/guest-hub-policy";
 import { GuestHubServiceOrderConflictError } from "@/modules/guest-hub/domain/guest-hub-service-order-policy";
@@ -132,6 +132,24 @@ it("preserves exact requested grocery quantities in the native order without pos
   expect(await readServiceOrderOriginal(fixture.ctx, { orderId: receipt.orderId }, fixture.deps)).toMatchObject({
     request: { groceryItems }, totalAmount: "240.00"
   });
+  const retainedReceipt = () => withTenant(db, fixture.organizationId, tx => tx.guestHubServiceOrderRequest.findUniqueOrThrow({ where: { id: receipt.id } }));
+  const beforeRead = await retainedReceipt();
+  expect(await listGuestHubServiceOrderStatus(capability, {}, deps)).toEqual({
+    items: [{ id: receipt.id, title: quote.title, serviceDate: draft.serviceDate, state: "REQUESTED", hasGroceryList: true }], next: null
+  });
+  expect(await readGuestHubServiceOrderGroceryList(capability, { id: receipt.id }, deps)).toEqual({ id: receipt.id, selection: { groceryItems } });
+  await expect(readGuestHubServiceOrderGroceryList(capability, { id: randomUUID() }, deps)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);
+  await decide("WITHDRAWN");
+  await expect(readGuestHubServiceOrderGroceryList(capability, { id: receipt.id }, deps)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);
+  await decide("GRANTED");
+  await expect(readGuestHubServiceOrderGroceryList(capability, { id: receipt.id }, deps)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);
+  const reads = await withTenant(db, fixture.organizationId, tx => tx.auditLog.findMany({
+    where: { action: "guest_hub.grocery_list_read", resourceId: receipt.id }, select: { actorId: true, after: true }
+  }));
+  expect(reads).toHaveLength(1);
+  expect(reads[0]).toMatchObject({ actorId: null, after: { reservationId: fixture.reservation.id } });
+  expect(JSON.stringify(reads)).not.toContain(groceryItems[0].notes);
+  expect(await retainedReceipt()).toEqual(beforeRead);
   expect(await countFinancialTransactions()).toBe(before);
 });
 

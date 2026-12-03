@@ -6724,6 +6724,7 @@
     "refreshStatus": "Actualiser le statut des demandes",
     "noRequests": "Vous n’avez aucune demande de service pour ce séjour.",
     "olderRequests": "Demandes précédentes",
+    "groceryList": "Liste de courses",
     "category": { "CLEANING": "Ménage", "EXPERIENCE": "Expériences" },
     "pickupDate": "Date de prise en charge",
     "chefMenu": {

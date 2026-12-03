@@ -127,26 +127,51 @@ test.describe("released Chef menus", () => {
   });
 });
 
-test("an Arabic guest can submit exact grocery quantities with purchase instructions", async ({ page }) => {
-  test.setTimeout(150000);
-  const { orders } = await openGuestOrders(page, "grocery");
-  await browseGuestServices(page, orders);
-  const editor = orders.getByTestId("grocery-items-editor");
-  await editor.getByRole("button", { name: ar.Groceries.add, exact: true }).click();
-  const unit = "كيلوغرام";
-  const quantity = formatRecipeQuantity("ar", "0.100001");
-  await editor.getByLabel(ar.Groceries.name, { exact: true }).fill("طماطم");
-  await editor.getByLabel(ar.Groceries.quantity, { exact: true }).fill(quantity);
-  await editor.getByLabel(ar.Groceries.unit, { exact: true }).fill(unit);
-  await editor.getByLabel(ar.Groceries.notes, { exact: true }).fill("طماطم كاملة");
-  await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
-  const review = orders.getByTestId("guest-service-order-review");
-  const items = review.getByTestId("grocery-items");
-  await expect(items.getByText(quantity + " " + unit, { exact: true })).toBeVisible();
-  await expect(items.getByText("طماطم كاملة", { exact: true })).toBeVisible();
-  await review.getByRole("checkbox", { name: ar.GuestServiceOrders.acknowledge }).check();
-  await review.getByRole("button", { name: ar.GuestServiceOrders.submit }).click();
-  await expect(orders.getByTestId("guest-service-order-receipt").getByText(ar.GuestServiceOrders.orderState.REQUESTED, { exact: true })).toBeVisible();
+test.describe("retained grocery requests", () => {
+  test.describe.configure({ timeout: 150000 });
+  let fixture: ReturnType<typeof prepareGuestOrders>;
+  test.beforeAll(() => { fixture = prepareGuestOrders("grocery"); });
+
+  test("an Arabic guest can submit exact grocery quantities with purchase instructions", async ({ page }) => {
+    const { orders } = await visitGuestOrders(page, fixture);
+    await browseGuestServices(page, orders);
+    const editor = orders.getByTestId("grocery-items-editor");
+    await editor.getByRole("button", { name: ar.Groceries.add, exact: true }).click();
+    const unit = "كيلوغرام";
+    const quantity = formatRecipeQuantity("ar", "0.100001");
+    await editor.getByLabel(ar.Groceries.name, { exact: true }).fill("طماطم");
+    await editor.getByLabel(ar.Groceries.quantity, { exact: true }).fill(quantity);
+    await editor.getByLabel(ar.Groceries.unit, { exact: true }).fill(unit);
+    await editor.getByLabel(ar.Groceries.notes, { exact: true }).fill("طماطم كاملة");
+    await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
+    const review = orders.getByTestId("guest-service-order-review");
+    const items = review.getByTestId("grocery-items");
+    await expect(items.getByText(quantity + " " + unit, { exact: true })).toBeVisible();
+    await expect(items.getByText("طماطم كاملة", { exact: true })).toBeVisible();
+    await review.getByRole("checkbox", { name: ar.GuestServiceOrders.acknowledge }).check();
+    await review.getByRole("button", { name: ar.GuestServiceOrders.submit }).click();
+    await expect(orders.getByTestId("guest-service-order-receipt").getByText(ar.GuestServiceOrders.orderState.REQUESTED, { exact: true })).toBeVisible();
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(orders.getByTestId("guest-service-order-receipt")).toHaveCount(0);
+    const status = orders.getByTestId("guest-service-order-status");
+    await status.getByRole("button", { name: ar.GuestServiceOrders.viewStatus }).click();
+    const openList = status.getByRole("button", { name: ar.GuestServiceOrders.groceryList, exact: true });
+    await expect(openList).toBeVisible();
+    await expect(openList).toHaveAttribute("aria-expanded", "false");
+    const fetched = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/service-orders/grocery-list"));
+    await openList.click();
+    const response = await fetched;
+    expect(response.status()).toBe(200);
+    expect(response.headers()["cache-control"]).toBe("private, no-store");
+    const retained = status.getByTestId("grocery-items");
+    await expect(retained.getByText("طماطم", { exact: true })).toBeVisible();
+    await expect(retained.getByText(quantity + " " + unit, { exact: true })).toBeVisible();
+    await expect(retained.getByText("طماطم كاملة", { exact: true })).toBeVisible();
+    await expect(openList).toHaveAttribute("aria-expanded", "true");
+    await openList.click();
+    await expect(retained).toHaveCount(0);
+  });
 });
 
 test("an Arabic guest books one property-local transfer pickup", async ({ page }) => {

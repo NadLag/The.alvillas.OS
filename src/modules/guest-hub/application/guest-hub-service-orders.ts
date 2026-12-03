@@ -7,7 +7,7 @@ import { OutboxRepository } from "@/platform/events/outbox-repository";
 import { jsonbFingerprint } from "@/platform/http/command-fingerprint";
 import { createServiceOrder, inspectNewServiceOrder, serviceOrderAuthority, serviceOrderMetadataAuthority, ServiceOrderConflictError, ServiceOrderValidationError }
   from "@/platform/services/guest-order-authority";
-import { bindGuestServiceOrderSelection, guestServiceOrderDraftSchema, guestServiceOrderPublicReviewSchema,
+import { bindGuestServiceOrderSelection, guestServiceOrderDraftSchema, guestServiceOrderGroceryListSchema, guestServiceOrderPublicReviewSchema,
   guestServiceOrderReceiptSchema, guestServiceOrderRecoveryResponseSchema, guestServiceOrderRecoverySchema,
   guestServiceOrderSelectionSchema, guestServiceOrderStatusPageSchema, guestServiceOrderStatusPageSize,
   guestServiceOrderSubmitSchema } from "@/platform/services/guest-service-order-contracts";
@@ -28,6 +28,7 @@ const receiptPurpose = "alvillas.guest-hub.service-order-receipt.v1";
 const reviewPrefix = "guest-service-order-review-v1";
 const reviewMetadata = z.object({ version: z.string().min(1).max(120), issued: z.number().int().positive() }).strict();
 const statusInputSchema = z.object({ after: z.uuid().optional() }).strict();
+const groceryListInputSchema = z.object({ id: z.uuid() }).strict();
 const proof = (input: unknown) => Buffer.from(jsonbFingerprint(input), "hex");
 
 function withOrders<T>(capability: unknown, deps: GuestHubVisitDependencies, work: (context: Context) => Promise<T>, submission = false) {
@@ -109,12 +110,34 @@ export async function listGuestHubServiceOrderStatus(capability: unknown, raw: u
     const items = native ? page.map(row => {
       assertOriginalReceipt(context, row, deps.env);
       serviceOrderMetadataAuthority(actor, row.order, native);
-      const { serviceDate } = guestServiceOrderSelectionSchema.parse(row.selectionSnapshot);
-      return { id: row.id, title: row.order.titleTranslations, serviceDate, state: row.order.state };
+      const { serviceDate, groceryItems } = guestServiceOrderSelectionSchema.parse(row.selectionSnapshot);
+      return { id: row.id, title: row.order.titleTranslations, serviceDate, state: row.order.state,
+        ...(groceryItems ? { hasGroceryList: true } : {}) };
     }) : [];
     return guestServiceOrderStatusPageSchema.parse(presentOrder(context, {
       items, next: rows.length > page.length ? page.at(-1)?.id : null
     }));
+  });
+}
+
+export async function readGuestHubServiceOrderGroceryList(capability: unknown, raw: unknown, deps: GuestHubVisitDependencies) {
+  const { id } = groceryListInputSchema.parse(raw);
+  return withOrders(capability, deps, async context => {
+    const { row: link, repository: links } = context.actual;
+    const { actor, grant, repository } = context.form;
+    const original = await repository.statusReceipt(link.id, grant.id, id);
+    if (!original) throw new GuestHubServiceOrderAccessError();
+    assertOriginalReceipt(context, original, deps.env);
+    await serviceOrderAuthority(actor, context.tx, original.order);
+    const { groceryItems } = guestServiceOrderSelectionSchema.parse(original.selectionSnapshot);
+    if (!groceryItems) throw new GuestHubServiceOrderAccessError();
+    const result = guestServiceOrderGroceryListSchema.parse(presentOrder(context, { id, selection: { groceryItems } }));
+    await writeAuditEvent(context.tx, {
+      organizationId: link.organizationId, actorId: null, action: "guest_hub.grocery_list_read", resourceType,
+      resourceId: id, propertyScopeId: link.propertyId, after: { linkId: link.id, reservationId: link.reservationId },
+      requestId: deps.requestId ?? randomUUID(), occurredAt: await links.clock()
+    });
+    return result;
   });
 }
 

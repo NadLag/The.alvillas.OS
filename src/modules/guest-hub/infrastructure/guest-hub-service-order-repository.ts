@@ -28,6 +28,12 @@ export class GuestHubServiceOrderRepository {
     });
   }
 
+  statusReceipt(linkId: string, grantId: string, id: string) {
+    return this.tx.guestHubServiceOrderRequest.findFirst({
+      where: { organizationId: this.organizationId, linkId, grantId, id }, include: receiptSource
+    });
+  }
+
   async listStatusReceipts(linkId: string, grantId: string, limit: number, after?: string) {
     const where = { organizationId: this.organizationId, linkId, grantId };
     if (after && !await this.tx.guestHubServiceOrderRequest.findFirst({ where: { ...where, id: after }, select: { id: true } })) return null;

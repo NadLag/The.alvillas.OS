@@ -27,9 +27,13 @@ export const guestServiceOrderReceiptSchema=z.object({id:identity,orderId:identi
 export const guestServiceOrderRecoveryResponseSchema=z.discriminatedUnion("recorded",[guestServiceOrderReceiptSchema.extend({recorded:z.literal(true)}),z.object({recorded:z.literal(false),idempotencyKey:identity}).strict()]);
 export const guestServiceOrderStatusPageSize = 20;
 export const guestServiceOrderStatusPageSchema = z.object({
-  items: z.array(z.object({ id: identity, title: localizedTextSchema, serviceDate: fields.serviceDate, state: serviceOrderStateSchema }).strict())
+  items: z.array(z.object({ id: identity, title: localizedTextSchema, serviceDate: fields.serviceDate, state: serviceOrderStateSchema,
+    hasGroceryList: z.literal(true).optional() }).strict())
     .max(guestServiceOrderStatusPageSize),
   next: identity.nullable()
+}).strict();
+export const guestServiceOrderGroceryListSchema = z.object({
+  id: identity, selection: z.object({ groceryItems: fields.groceryItems.unwrap() }).strict()
 }).strict();
 export class GuestServiceOfferUnavailableError extends Error{constructor(){super("guest_service_offer_unavailable");}}
 
