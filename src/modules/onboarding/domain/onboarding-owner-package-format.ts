@@ -13,6 +13,7 @@ type Localized={en:string;fr:string;ar?:string};
 /** Fixed human-readable fields only. Configuration extensions, employee authority and feed credentials never render. */
 export function formatOnboardingOwnerPackage(report:OnboardingOwnerPackage,locale:AppLocale){
  const messages={en,fr,ar}[locale],labels=messages.OwnerOnboardingPackage,core=messages.Core.properties,agreement=core.agreement,operating=core.operating;
+ const serviceLabels=messages.OnboardingWizard.services;
  const t=(key:keyof typeof labels)=>labels[key],localized=(value:Localized|null,fallback?:string)=>{const result=value?.[locale]??fallback;if(!result)throw new OnboardingConfigurationError();return result;};
  const scalar=(value:string|number|boolean|null|undefined):string=>value===null||value===undefined?t("unset"):typeof value==="boolean"?t(value?"yes":"no"):typeof value==="number"?Number.isSafeInteger(value)?new Intl.NumberFormat(locale).format(BigInt(value)):new Decimal(value).toFixed():value;
  const field=(key:keyof typeof labels,value:string|number|boolean|null|undefined)=>t(key)+": "+scalar(value),list=(values:readonly string[])=>values.length?values.map(value=>"• "+value).join("\n"):t("empty"),group=(key:keyof typeof labels,values:readonly string[])=>t(key)+"\n"+list(values);
@@ -26,7 +27,13 @@ export function formatOnboardingOwnerPackage(report:OnboardingOwnerPackage,local
  for(const[label,enabled]of[['laundry','laundryManaged'],['linen','linenManaged'],['midStayCleaning','midStayCleaningEnabled'],['breakfast','breakfastAvailable'],['chef','chefAvailable'],['transfers','transfersAvailable'],['groceries','groceriesAvailable'],['wellness','wellnessAvailable']]as const)profile.push(operating[label]+": "+scalar(o[enabled]));
  if(o.midStayCleaningEnabled){if(!report.property.operatingRule)throw new OnboardingConfigurationError();profile.push(field("midStayNights",report.property.operatingRule.nights));}
  const operatingServices:Record<string,string>={cleaning:operating.cleaning,inspection:operating.inspection,pool:operating.poolService,garden:operating.gardenService,laundry:operating.laundry,linen:operating.linen,maintenance:operating.maintenance,mid_stay_cleaning:operating.midStayCleaning,breakfast:operating.breakfast,chef:operating.chef,transfers:operating.transfers,groceries:operating.groceries,wellness:operating.wellness};
- const service=(row:typeof model.serviceAvailability[number])=>[localized(row.name,row.key),field("availability",row.available),field("pricingModel",row.pricing_model),field("amount",money(row.amount,row.currency)),...row.description?[field("description",localized(row.description))]:[]].join("; ");
+ const service=(row:typeof model.serviceAvailability[number])=>[
+  localized(row.name,row.key),field("availability",row.available),
+  field("pricingModel",serviceLabels.pricingModels[row.pricing_model]),
+  field("amount",money(row.amount,row.currency)),
+  ...(row.amount===null&&row.currency!==null?[serviceLabels.fields.currency+": "+row.currency]:[]),
+  ...row.description?[field("description",localized(row.description))]:[],
+ ].join("; ");
  const section=(key:keyof typeof ownerPackageSectionVariables,values:readonly string[])=>[t(key),...values].join("\n");
  return{
   onboarding_property:section("PROPERTY",[field("owner",report.owner.displayName),field("name",p.name),field("address",[p.addressLine1,p.addressLine2].filter(Boolean).join("\n")),field("city",p.city),field("region",p.region),field("country",p.countryCode),field("propertyType",p.propertyType),...(['bedrooms','bathrooms','livingSpaces','parkingSpaces','maxGuests','hasPool','hasGarden','timezone']as const).map(key=>field(key,p[key])),group("amenities",p.amenities),group("operatingProfile",profile)]),
