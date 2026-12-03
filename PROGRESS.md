@@ -343,7 +343,7 @@ F-SEC-03 | DONE | The required static CI gate runs the existing dependency audit
 F-SEC-04 | TODO |
 F-SEC-05 | TODO |
 F-SEC-06 | TODO |
-F-SEC-07 | TODO |
+F-SEC-07 | IN-PROGRESS | Public readiness keeps internal diagnostics private. Sign-in, invitation redemption and recovery emit a threshold signal without logging credential identifiers. Hosted verification is pending. |
 F-PRF-01 | TODO |
 F-PRF-02 | TODO |
 F-PRF-03 | TODO |
