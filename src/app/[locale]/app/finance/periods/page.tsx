@@ -10,7 +10,7 @@ import { authorize } from "@/platform/authz/authorize";
 import { financeActorContextFromSession } from "@/modules/finance/application/finance-access";
 import { listAccountingPeriods } from "@/modules/finance/application/accounting-period-service";
 import { AccountingPeriodAccessError } from "@/modules/finance/domain/accounting-period";
-import { AccountingPeriodForm } from "@/modules/finance/ui/accounting-period-forms";
+import { AccountingPeriodExpiry, AccountingPeriodForm } from "@/modules/finance/ui/accounting-period-forms";
 
 export const dynamic = "force-dynamic";
 export default async function AccountingPeriodsPage({ params, searchParams }: {
@@ -23,6 +23,10 @@ export default async function AccountingPeriodsPage({ params, searchParams }: {
   try { result = await listAccountingPeriods(actor, { after: query.after }); }
   catch (error) { if (error instanceof AccountingPeriodAccessError || error instanceof z.ZodError) notFound(); throw error; }
   const canConfigure = authorize(actor.authContext, "view", { type: "config_rule", organizationId: actor.organizationId });
+  const nextExpiry = result.rows.reduce<Date | null>((earliest, period) => {
+    const deadline = period.events[0]?.reopensUntil;
+    return result.states[period.id] === "REOPENED" && deadline && (!earliest || deadline < earliest) ? deadline : earliest;
+  }, null);
   return <AdminShell className="resource-page financial-accounts-page accounting-periods-page" testId="accounting-periods-page">
     <ShellHeader eyebrow={t("eyebrow")} title={t("title")} subtitle={t("description")}
       actions={<Link className="secondary-button" href={`/${locale}/app/finance/accounts`}>{t("accounts")}</Link>} />
@@ -35,11 +39,12 @@ export default async function AccountingPeriodsPage({ params, searchParams }: {
       {canConfigure ? <Link className="secondary-button" href={`/${locale}/app/configuration`}>{t("configure")}</Link> : null}
     </section>
     {result.canClose && result.policy ? <AccountingPeriodForm kind="close" locale={locale} requestKey={crypto.randomUUID()} expectedVersion={0} /> : null}
+    {nextExpiry ? <AccountingPeriodExpiry deadline={nextExpiry.toISOString()} serverNow={result.now.toISOString()} /> : null}
     <section aria-label={t("periods")}><h2>{t("periods")}</h2>
       {!result.rows.length ? <p data-testid="accounting-periods-empty">{t("empty")}</p> : <ul className="resource-list">
         {result.rows.map(period => <li className="resource-card" key={period.id} data-testid="accounting-period-row">
           <h3><Link href={`/${locale}/app/finance/periods/${period.id}`}>{formatDate(locale, period.month, { dateStyle: undefined, month: "long", year: "numeric", timeZone: "UTC" })}</Link></h3>
-          <p>{period.timezone}</p><p>{t(`states.${result.states[period.id]}`)}</p>
+          <p>{period.timezone}</p><p aria-live="polite">{t(`states.${result.states[period.id]}`)}</p>
         </li>)}
       </ul>}
       {result.next ? <Link className="secondary-button" href={`/${locale}/app/finance/periods?after=${result.next}`} data-testid="accounting-periods-next">{t("more")}</Link> : null}
