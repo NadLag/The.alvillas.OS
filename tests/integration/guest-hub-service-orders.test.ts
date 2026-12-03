@@ -8,6 +8,8 @@ import { listGuestHubServiceOrderStatus, readGuestHubServiceOrderGroceryList, re
   from "@/modules/guest-hub/application/guest-hub-service-orders";
 import { GuestHubInvalidLinkError } from "@/modules/guest-hub/domain/guest-hub-policy";
 import { GuestHubServiceOrderConflictError } from "@/modules/guest-hub/domain/guest-hub-service-order-policy";
+import { assignOperationTask, operationAssignmentOptions } from "@/modules/reservations/application/operation-scheduling";
+import { propertyInstant } from "@/modules/reservations/domain/operation-task";
 import { previewServiceOrderTransition, transitionServiceOrder } from "@/modules/services/application/service-order-transition";
 import { readServiceOrderOriginal } from "@/modules/services/application/service-order-workspace";
 import { ServiceOrderValidationError } from "@/modules/services/domain/service-order";
@@ -110,6 +112,30 @@ it("records one guest transfer date and exact pickup details for the native disp
     ...confirmation, idempotencyKey: randomUUID(), reviewFingerprint: reviewed.reviewFingerprint
   }, fixture.deps);
   expect(confirmed).toMatchObject({ orderId: receipt.orderId, state: "CONFIRMED" });
+
+  const confirmedOrder = await withTenant(db, fixture.organizationId, async tx => {
+    const driver = await tx.role.findFirstOrThrow({ where: { organizationId: fixture.organizationId, key: "driver" } });
+    await tx.roleAssignment.create({ data: { organizationId: fixture.organizationId, roleId: driver.id,
+      personId: fixture.person.id, userAccountId: fixture.account.id, scopeType: "property", scopeId: fixture.property.id,
+      validFrom: new Date("2020-01-01") } });
+    return tx.serviceOrder.findFirstOrThrow({ where: { organizationId: fixture.organizationId, id: receipt.orderId } });
+  });
+  expect(confirmedOrder.taskId).not.toBeNull();
+  const taskId = confirmedOrder.taskId!;
+  const assignment = await operationAssignmentOptions(fixture.ctx, taskId, fixture.deps);
+  expect(assignment.minute).toBe(14 * 60 + 35);
+  expect(assignment.rescheduleMinute).toBe(9 * 60);
+  expect(assignment.people).toContainEqual(expect.objectContaining({ personId: fixture.person.id, conflict: null }));
+  const task = await withTenant(db, fixture.organizationId, tx => tx.operationTask.findFirstOrThrow({
+    where: { organizationId: fixture.organizationId, id: taskId }
+  }));
+  const assigned = await assignOperationTask(fixture.ctx, { taskId, expectedVersion: task.version, personId: fixture.person.id,
+    startMinute: assignment.minute, reason: "Dispatch at the original guest pickup", idempotencyKey: randomUUID() }, fixture.deps);
+  expect(assigned).toMatchObject({ assignedToPersonId: fixture.person.id, state: "ASSIGNED",
+    scheduledStart: propertyInstant(draft.serviceDate, 14 * 60 + 35, fixture.property.timezone) });
+  expect(await withTenant(db, fixture.organizationId, tx => tx.serviceOrder.findFirstOrThrow({
+    where: { organizationId: fixture.organizationId, id: receipt.orderId }
+  }))).toEqual(confirmedOrder);
 });
 
 it("preserves exact requested grocery quantities in the native order without posting a purchase", async () => {

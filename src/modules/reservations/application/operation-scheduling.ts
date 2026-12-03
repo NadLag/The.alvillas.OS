@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { OperationPolicy } from "@/platform/config/operation-policy";
+import { nativeTransferTaskPickup } from "@/platform/services/transfer-task-source";
 import { OperationRepository } from "../infrastructure/operation-repository";
 import {
   assignmentCommandSchema,
@@ -59,6 +60,29 @@ type AssignmentBatch = Awaited<ReturnType<typeof prepareAssignmentBatch>>;
 export async function finishAssignmentBatch(batch: AssignmentBatch) {
   await writeAuditEvents(batch.repo.tx, batch.audits);
   await publishNotifications(batch.repo.tx, batch.repo.organizationId, batch.notifications);
+}
+
+export async function operationAssignmentMinute(
+  repo: OperationRepository,
+  ctx: ReservationActorContext,
+  task: OperationTask,
+  fallback: number,
+) {
+  if (task.scheduledStart || task.type !== "TRANSFER") return fallback;
+
+  const pickup = await nativeTransferTaskPickup(ctx, repo.tx, task.id);
+  const date = task.dueDate.toISOString().slice(0, 10);
+  if (!pickup || pickup.date !== date || pickup.timezone !== task.property.timezone) return fallback;
+
+  const [hours, minutes] = pickup.time.split(":").map(Number);
+  const minute = hours * 60 + minutes;
+  try {
+    propertyInstant(date, minute, pickup.timezone);
+  } catch (error) {
+    if (error instanceof Error && error.message === "operation_local_time_unavailable") return fallback;
+    throw error;
+  }
+  return minute;
 }
 
 function assertAssignmentBatch(repo: OperationRepository, task: OperationTask, batch: AssignmentBatch) {
@@ -271,7 +295,8 @@ export async function operationAssignmentOptions(
     if (!task) throw new ReservationNotFoundError();
     operationAllowed(ctx, "assign", taskResource(task));
     const policy = await repo.policy(task.propertyId);
-    const minute = operationStartMinute(task, policy);
+    const rescheduleMinute = operationStartMinute(task, policy);
+    const minute = await operationAssignmentMinute(repo, ctx, task, rescheduleMinute);
     const options = await taskCandidates(
       repo,
       task,
@@ -319,6 +344,7 @@ export async function operationAssignmentOptions(
       }));
     return {
       minute,
+      rescheduleMinute,
       swapTasks,
       people: options.people.map((p) => {
         const canName = authorize(ctx.authContext, "view", {
