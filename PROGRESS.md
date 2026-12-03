@@ -340,7 +340,7 @@ F-PER-11 | TODO |
 F-SEC-01 | TODO |
 F-SEC-02 | TODO |
 F-SEC-03 | TODO |
-F-SEC-04 | TODO |
+F-SEC-04 | IN-PROGRESS | Apply browser security headers and an enforced document policy. Verify stricter script policy and hosted headers before closure.
 F-SEC-05 | TODO |
 F-SEC-06 | TODO |
 F-SEC-07 | TODO |
