@@ -68,6 +68,38 @@ describe("native lead contract signer",()=>{
 });
 
 describe("native Lead provider flow",()=>{
+ it("recovers the exact original Lead draft after its contract type approval is withdrawn",async()=>{
+  const f=await providerFixture(),{saved,command}=f.signature;
+  const readOriginal=()=>withTenant(db,f.organizationId,tx=>tx.signature.findUniqueOrThrow({
+   where:{id:saved.id},include:{recipients:true,events:true},
+  }));
+  const original=await readOriginal(),pdf=await downloadDocumentVersion(f.ctx,{versionId:f.versionId},f.deps);
+  const calls=f.http.calls.length;
+  await withTenant(db,f.organizationId,tx=>new ConfigRuleRepository(tx,f.organizationId).createVersion({
+   key:"crm.pipeline",scopeType:"organization",createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),
+   value:{...f.stagePolicy,document_types:{...f.stagePolicy.document_types,contract:["revised_management_contract"]}},
+   reason:"Withdraw the original synthetic contract type from current signing approval",
+  }));
+  const request={idempotencyKey:command.idempotencyKey},expected={...saved,state:"SOURCE_CHANGED"};
+  expect(await recoverNativeSignature(f.ctx,request,f.deps)).toEqual(expected);
+  expect(await admitNativeSignature(f.ctx,command,f.deps)).toEqual(expected);
+  const history=await readNativeSignatureHistory(f.ctx,{signatureId:saved.id},f.deps);
+  expect(history.signature).toMatchObject({id:saved.id,state:"DRAFT"});
+  expect(history.recipients).toMatchObject([{reference:{kind:"LEAD",id:f.lead.id},displayName:f.input.fields.ownerContact,email:f.input.fields.email}]);
+  await expect(reviewNativeSignature(f.ctx,f.draft,f.deps)).rejects.toThrow("document_configuration_unavailable");
+  await expect(admitNativeSignature(f.ctx,{...command,idempotencyKey:randomUUID()},f.deps)).rejects.toThrow("document_configuration_unavailable");
+  await expect(executeSignaturePreparationReference(f.preparation.reference,f.deps)).rejects.toThrow("document_configuration_unavailable");
+  expect(f.http.calls).toHaveLength(calls);
+  expect(await readOriginal()).toEqual(original);
+  expect((await downloadDocumentVersion(f.ctx,{versionId:f.versionId},f.deps)).bytes).toEqual(pdf.bytes);
+  expect(await withTenant(db,f.organizationId,async tx=>({
+   drafts:await tx.signature.count(),attempts:await tx.signatureProviderAttempt.count(),
+   draftEvents:await tx.outboxEvent.count({where:{type:"documents.signature.draft_created"}}),
+  }))).toEqual({drafts:1,attempts:0,draftEvents:1});
+  await withTenant(db,f.organizationId,tx=>tx.roleAssignment.update({where:{id:f.grants["signature:create"]},data:{validTo:new Date("2020-01-02")}}));
+  await expect(recoverNativeSignature(f.ctx,request,f.deps)).rejects.toThrow("document_unavailable");
+  await expect(admitNativeSignature(f.ctx,command,f.deps)).rejects.toThrow("document_unavailable");
+ });
  it("prepares and sends the exact native contract once and supplies actual SENT stage evidence",async()=>{
   const f=await providerFixture(),sent=await prepareAndSend(f),calls=f.http.calls.filter(call=>call.method==="POST").length;
   expect((await recoverSignaturePreparation(f.ctx,{idempotencyKey:f.preparation.command.idempotencyKey},f.deps)).state).toBe("PREPARED");await executeSignaturePreparationReference(f.preparation.reference,f.deps);await executeSignatureDistributionReference(sent.reference,f.deps);expect(f.http.calls.filter(call=>call.method==="POST")).toHaveLength(calls);

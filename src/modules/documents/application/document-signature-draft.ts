@@ -23,27 +23,40 @@ import type {nativeLeadContractPolicySchema} from "../domain/document-signature-
 type Dependencies = { db: TenantTransactionRunner; env?: NodeJS.ProcessEnv; requestId?: string };
 type Draft = z.infer<typeof nativeSignatureDraftSchema>;
 type Signature = NonNullable<Awaited<ReturnType<DocumentRepository["signature"]>>>;
+type LeadContractPolicy = z.infer<typeof nativeLeadContractPolicySchema>;
 const normalized = (draft: Draft): Draft => nativeSignatureDraftSchema.parse({ ...draft, recipients: draft.recipients.map(reference=>reference.kind==="LEAD"?{...reference,id:reference.id.toLowerCase()}:reference).sort((left, right) => (left.kind + ":" + left.id).localeCompare(right.kind + ":" + right.id)) });
 export const signatureDraftOutboxKey = (actorId: string, nonce: string) => "document-signature-draft:" + actorId + ":" + nonce;
 
 /** All source, template-origin, signature and actual counterparty grants remain independent. */
-export async function nativeSignatureContext(ctx: DocumentActorContext, tx: TenantTransaction, draft: Draft, action: "view" | "create" | "history", signatureId?: string, requestedBy = ctx.actorId,env?:NodeJS.ProcessEnv,retainedLeadPolicy?:z.infer<typeof nativeLeadContractPolicySchema>) {
+export async function nativeSignatureContext(ctx: DocumentActorContext, tx: TenantTransaction, draft: Draft, action: "view" | "create" | "recover" | "history", signatureId?: string, requestedBy = ctx.actorId,env?:NodeJS.ProcessEnv,retainedLeadPolicy?:LeadContractPolicy) {
   const repository = new DocumentRepository(tx, ctx.organizationId), instance = await repository.instance(draft.instanceId), version = await repository.version(draft.documentVersionId);
   if (!instance || !version || version.documentId !== instance.documentId || version.admission.contentType !== "application/pdf" || !(await repository.versionMatchesInstance(version.id, instance.id))) throw new DocumentAccessError();
   const input = generatedDocumentUploadInput.safeParse(version.admission.input); if (!input.success || input.data.generationInstanceId !== instance.id) throw new DocumentAccessError();
   const source = documentSourceReferenceSchema.parse({ kind: instance.document.sourceKind, id: instance.document.sourceId }), archive = await documentArchiveContext(ctx, tx, source, "export", instance.document,undefined,env);
-  const leadContractPolicy=source.kind==="LEAD"?(action==="history"?retainedLeadPolicy:await nativeLeadContractPolicy(tx,ctx.organizationId,instance.document.typeKey,archive.now)):undefined;
+  const requiresCreate = action === "create" || action === "recover";
+  let leadContractPolicy: LeadContractPolicy | undefined;
   if(source.kind==="LEAD"){
-    if(action==="history"&&signatureId&&!leadContractPolicy||leadContractPolicy&&!leadContractPolicy.contractTypeKeys.includes(instance.document.typeKey))throw new DocumentConfigurationError();
-    if(draft.recipients.some(reference=>reference.kind==="LEAD"&&reference.id.toLowerCase()!==source.id.toLowerCase())||action==="create"&&!draft.recipients.some(reference=>reference.kind==="LEAD"&&reference.id.toLowerCase()===source.id.toLowerCase()))throw new DocumentAccessError();
+    const typeKey = instance.document.typeKey;
+    if (action === "history") {
+      if ((signatureId && !retainedLeadPolicy) || (retainedLeadPolicy && !retainedLeadPolicy.contractTypeKeys.includes(typeKey))) throw new DocumentConfigurationError();
+      leadContractPolicy = retainedLeadPolicy;
+    } else {
+      if (action === "recover" && !retainedLeadPolicy?.contractTypeKeys.includes(typeKey)) throw new DocumentConfigurationError();
+      try { leadContractPolicy = await nativeLeadContractPolicy(tx, ctx.organizationId, typeKey, archive.now); }
+      catch (error) {
+        // A saved draft can acknowledge its original nonce after current type approval is withdrawn.
+        if (action !== "recover" || !(error instanceof DocumentConfigurationError)) throw error;
+      }
+    }
+    if(draft.recipients.some(reference=>reference.kind==="LEAD"&&reference.id.toLowerCase()!==source.id.toLowerCase())||requiresCreate&&!draft.recipients.some(reference=>reference.kind==="LEAD"&&reference.id.toLowerCase()===source.id.toLowerCase()))throw new DocumentAccessError();
   }else if(draft.recipients.some(reference=>reference.kind==="LEAD"))throw new DocumentAccessError();
   const parties = await Promise.all(draft.recipients.map(reference => repository.signatureRecipientSource(reference)));
-  if (action === "create" && (instance.document.archivedAt || archive.native.archived)) throw new DocumentAccessError();
+  if (requiresCreate && (instance.document.archivedAt || archive.native.archived)) throw new DocumentAccessError();
   if (parties.some(party => !party || action !== "history" && party.archived)) throw new DocumentAccessError();
   const actual = parties.map(party => { if (!party) throw new DocumentAccessError(); return party; }), checks: CurrentAuthorityCheck[] = actual.flatMap(party => party.checks);
   for (const dataClass of archive.privacy) {
     const resource = { ...archive.native.resource, type: "signature", id: signatureId, documentId: instance.documentId, assignedUserAccountId: requestedBy, dataClass };
-    checks.push({ action: "view", resource }, ...action === "create" ? [{ action: "create" as const, resource }] : []);
+    checks.push({ action: "view", resource }, ...requiresCreate ? [{ action: "create" as const, resource }] : []);
   }
   await recheckAccountAuthorization(ctx, tx, await repository.clock(), checks, new DocumentAccessError());
   const resolved=actual.map(party=>party.reference.kind==="LEAD"?{...party,...repository.signatureLeadContact(party,env)}:party);
@@ -113,9 +126,10 @@ export function assertSignatureOriginalArchive(current: Context, snapshot: z.inf
 export function signatureNativeInputsChanged(current: Context, snapshot: z.infer<typeof nativeSignatureSnapshotSchema>) {
   return commandFingerprint(current.leadContractPolicy??null)!==commandFingerprint(snapshot.leadContractPolicy??null)||current.archive.fingerprint !== snapshot.archiveFingerprint || current.archive.native.fingerprint !== snapshot.nativeSourceFingerprint || current.parties.some((party, index) => party.fingerprint !== snapshot.recipients[index]?.fingerprint);
 }
-async function signatureResult(ctx: DocumentActorContext, tx: TenantTransaction, row: Signature,env?:NodeJS.ProcessEnv) {
+async function signatureResult(ctx: DocumentActorContext, tx: TenantTransaction, row: Signature, action: "create" | "recover", env?:NodeJS.ProcessEnv) {
   if (row.requestedBy !== ctx.actorId) throw new DocumentAccessError(); const { snapshot, draft, cap } = nativeSignatureOriginalDefinition(row), original = documentActorContext({ ...ctx, authContext: cap });
-  const current = await nativeSignatureContext(ctx, tx, draft, "create", row.id, ctx.actorId, env), held = await nativeSignatureContext(original, tx, draft, "create", row.id, original.actorId, env);
+  const current = await nativeSignatureContext(ctx, tx, draft, action, row.id, ctx.actorId, env, snapshot.leadContractPolicy),
+    held = await nativeSignatureContext(original, tx, draft, action, row.id, original.actorId, env, snapshot.leadContractPolicy);
   assertSignatureOriginalArchive(current, snapshot);
   if (current.fingerprint !== held.fingerprint) throw new DocumentConflictError();
   const changed = signatureNativeInputsChanged(current, snapshot);
@@ -126,7 +140,7 @@ export async function admitNativeSignature(actor: DocumentActorContext, raw: unk
     command = { ...parsed, recipients: draft.recipients }, commandHash = commandFingerprint(command);
   const replay = await withTenant(deps.db, ctx.organizationId, async tx => {
     const repository = new DocumentRepository(tx, ctx.organizationId); await repository.lock("nonce:" + ctx.actorId + ":" + command.idempotencyKey);
-    const existing = await repository.signatureByNonce(ctx.actorId, command.idempotencyKey); if (existing) { if (existing.commandHash !== commandHash) throw new DocumentConflictError(); return signatureResult(ctx, tx, existing, deps.env); }
+    const existing = await repository.signatureByNonce(ctx.actorId, command.idempotencyKey); if (existing) { if (existing.commandHash !== commandHash) throw new DocumentConflictError(); return signatureResult(ctx, tx, existing, "recover", deps.env); }
     if (await repository.byNonce(ctx.actorId, command.idempotencyKey) || await repository.instanceByNonce(ctx.actorId, command.idempotencyKey) || await repository.providerPreparationByNonce(ctx.actorId, command.idempotencyKey)) throw new DocumentConflictError(); return null;
   }); if (replay) return replay;
   const rate = await withTenant(deps.db, ctx.organizationId, async tx => {
@@ -135,7 +149,7 @@ export async function admitNativeSignature(actor: DocumentActorContext, raw: unk
   }); if (!rate.allowed) throw new DocumentRateLimitError(rate.resetAt);
   return withTenant(deps.db, ctx.organizationId, async tx => {
     const repository = new DocumentRepository(tx, ctx.organizationId); await repository.lock("nonce:" + ctx.actorId + ":" + command.idempotencyKey);
-    const existing = await repository.signatureByNonce(ctx.actorId, command.idempotencyKey); if (existing) { if (existing.commandHash !== commandHash) throw new DocumentConflictError(); return signatureResult(ctx, tx, existing, deps.env); }
+    const existing = await repository.signatureByNonce(ctx.actorId, command.idempotencyKey); if (existing) { if (existing.commandHash !== commandHash) throw new DocumentConflictError(); return signatureResult(ctx, tx, existing, "recover", deps.env); }
     if (await repository.byNonce(ctx.actorId, command.idempotencyKey) || await repository.instanceByNonce(ctx.actorId, command.idempotencyKey) || await repository.providerPreparationByNonce(ctx.actorId, command.idempotencyKey)) throw new DocumentConflictError();
     const id = randomUUID(); let current = await nativeSignatureContext(ctx, tx, draft, "create", id, ctx.actorId, deps.env); await repository.lock("root:" + current.instance.documentId); current = await nativeSignatureContext(ctx, tx, draft, "create", id, ctx.actorId, deps.env);
     const parties = partyPresentation(ctx, current); if (reviewFingerprint(ctx, draft, current) !== command.reviewFingerprint) throw new DocumentConflictError();
@@ -152,13 +166,13 @@ export async function admitNativeSignature(actor: DocumentActorContext, raw: unk
     await repository.appendSignatureEvent({ signatureId: id, state: "DRAFT", evidenceHash: commandHash, occurredAt: current.archive.now, observedAt: current.archive.now });
     await appendDocumentHistory(ctx, tx, current.archive, current.instance.documentId, "SIGNATURE_CREATED", command.idempotencyKey, commandHash, command.reason, {}, { signatureId: id, instanceId: current.instance.id, versionId: current.version.id, recipientCount: parties.length }, deps);
     await new OutboxRepository(tx, ctx.organizationId).append(nativeSignatureDraftCreated, { signatureId: id }, signatureDraftOutboxKey(ctx.actorId, command.idempotencyKey), current.archive.now);
-    const final = await nativeSignatureContext(ctx, tx, draft, "create", id, ctx.actorId, deps.env); if (final.fingerprint !== current.fingerprint) throw new DocumentConflictError(); const row = await repository.signature(id); if (!row) throw new DocumentConflictError(); return signatureResult(ctx, tx, row, deps.env);
+    const final = await nativeSignatureContext(ctx, tx, draft, "create", id, ctx.actorId, deps.env); if (final.fingerprint !== current.fingerprint) throw new DocumentConflictError(); const row = await repository.signature(id); if (!row) throw new DocumentConflictError(); return signatureResult(ctx, tx, row, "create", deps.env);
   });
 }
 export async function recoverNativeSignature(actor: DocumentActorContext, raw: unknown, deps: Dependencies) {
   const ctx = documentActorContext(actor), input = documentRecoveryInput.parse(raw);
   return withTenant(deps.db, ctx.organizationId, async tx => {
-    const repository = new DocumentRepository(tx, ctx.organizationId); await repository.lock("nonce:" + ctx.actorId + ":" + input.idempotencyKey); const existing = await repository.signatureByNonce(ctx.actorId, input.idempotencyKey); if (existing) return signatureResult(ctx, tx, existing, deps.env);
+    const repository = new DocumentRepository(tx, ctx.organizationId); await repository.lock("nonce:" + ctx.actorId + ":" + input.idempotencyKey); const existing = await repository.signatureByNonce(ctx.actorId, input.idempotencyKey); if (existing) return signatureResult(ctx, tx, existing, "recover", deps.env);
     if (await repository.signatureNonceOwner(input.idempotencyKey) || await repository.nonceOwner(input.idempotencyKey) || await repository.instanceNonceOwner(input.idempotencyKey) || await repository.providerPreparationNonceOwner(input.idempotencyKey)) throw new DocumentAccessError();
     const current = await authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId); if ([current, ctx.authContext].some(cap => ["signature:view", "signature:create", "document:view"].some(key => !cap.permissions.has(key)))) throw new DocumentAccessError();
     return { recorded: false as const, id: null, idempotencyKey: input.idempotencyKey, state: null };
