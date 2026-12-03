@@ -247,7 +247,31 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
     </form>}
     {review && <form className="resource-form" onSubmit={send} data-testid="guest-service-order-review">
       <h4>{localizedText(review.quote.title, locale)}</h4>
-      {review.quote.category && <p>{t(`category.${review.quote.category}`)}</p>}
+      {review.quote.category && <>
+        <p>{t(`category.${review.quote.category}`)}</p>
+        <dl className="detail-grid" data-testid="guest-service-review-details">
+          <div>
+            <dt>{t("serviceDate")}</dt>
+            <dd><time dateTime={review.quote.selection.serviceDate}>
+              {formatDate(locale, new Date(review.quote.selection.serviceDate), { timeZone: "UTC" })}
+            </time></dd>
+          </div>
+          <div>
+            <dt>{t("lastServiceDate")}</dt>
+            <dd><time dateTime={review.quote.selection.lastServiceDate}>
+              {formatDate(locale, new Date(review.quote.selection.lastServiceDate), { timeZone: "UTC" })}
+            </time></dd>
+          </div>
+          <div>
+            <dt>{t("quantity")}</dt>
+            <dd>{formatNumber(locale, String(review.quote.selection.quantity))}</dd>
+          </div>
+          <div>
+            <dt>{t("guests")}</dt>
+            <dd>{formatNumber(locale, String(review.quote.selection.guests))}</dd>
+          </div>
+        </dl>
+      </>}
       <p>{review.quote.totalAmount === null ? t("quoteRequired") : formatCurrencyAmount(locale, review.quote.totalAmount, review.quote.currency)}</p>
       {review.quote.chefMenu && <GuestChefMenuDetails menu={review.quote.chefMenu} locale={locale} />}
       {review.quote.selection.groceryItems && <GroceryItems locale={locale} items={review.quote.selection.groceryItems} />}

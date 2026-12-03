@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { z } from "zod";
-import { formatCurrencyAmount, formatRecipeQuantity } from "@/i18n/format";
+import { formatCurrencyAmount, formatDate, formatNumber, formatRecipeQuantity } from "@/i18n/format";
 import { ownedChefMenu } from "../support/chef-menu-definition";
 import ar from "../../messages/ar.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
@@ -200,25 +200,77 @@ test("an Arabic guest books one property-local transfer pickup", async ({ page }
   await expect(orders.getByTestId("guest-service-order-receipt").getByText(ar.GuestServiceOrders.orderState.REQUESTED, { exact: true })).toBeVisible();
 });
 
-test("an Arabic guest can choose approved cleaning and experiences for one stay", async ({ page }) => {
-  test.setTimeout(150000);
-  const { orders } = await openGuestOrders(page, "categories");
-  await browseGuestServices(page, orders);
-  const service = orders.getByRole("combobox", { name: ar.GuestServiceOrders.service, exact: true });
-  const categories = service.locator("optgroup");
-  await expect(categories).toHaveCount(2);
-  await expect(categories.nth(0)).toHaveAttribute("label", ar.GuestServiceOrders.category.CLEANING);
-  await expect(categories.nth(1)).toHaveAttribute("label", ar.GuestServiceOrders.category.EXPERIENCE);
-  await service.selectOption("owned_cleaning");
-  await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
-  const review = orders.getByTestId("guest-service-order-review");
-  await expect(review.getByText(formatCurrencyAmount("ar", "95.00", "MAD"), { exact: true })).toBeVisible();
-  await review.getByRole("button", { name: ar.GuestServiceOrders.edit }).click();
-  await service.selectOption("owned_experience");
-  await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
-  await expect(review.getByText(ar.GuestServiceOrders.category.EXPERIENCE, { exact: true })).toBeVisible();
-  await expect(review.getByText(formatCurrencyAmount("ar", "180.00", "MAD"), { exact: true })).toBeVisible();
-  await review.getByRole("checkbox", { name: ar.GuestServiceOrders.acknowledge }).check();
-  await review.getByRole("button", { name: ar.GuestServiceOrders.submit }).click();
-  await expect(orders.getByTestId("guest-service-order-receipt").getByText(ar.GuestServiceOrders.orderState.REQUESTED, { exact: true })).toBeVisible();
+test.describe("categorized service requests", () => {
+  test.describe.configure({ timeout: 150000 });
+  let fixture: ReturnType<typeof prepareGuestOrders>;
+  test.beforeAll(() => { fixture = prepareGuestOrders("categories"); });
+
+  test("an Arabic guest can choose approved cleaning and experiences for one stay", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    const { orders } = await visitGuestOrders(page, fixture);
+    await browseGuestServices(page, orders);
+    const service = orders.getByRole("combobox", { name: ar.GuestServiceOrders.service, exact: true });
+    const categories = service.locator("optgroup");
+    await expect(categories).toHaveCount(2);
+    await expect(categories.nth(0)).toHaveAttribute("label", ar.GuestServiceOrders.category.CLEANING);
+    await expect(categories.nth(1)).toHaveAttribute("label", ar.GuestServiceOrders.category.EXPERIENCE);
+    const labels = ar.GuestServiceOrders;
+    const start = orders.getByLabel(labels.serviceDate, { exact: true });
+    const end = orders.getByLabel(labels.lastServiceDate, { exact: true });
+    const quantity = orders.getByLabel(labels.quantity, { exact: true });
+    const review = orders.getByTestId("guest-service-order-review");
+    const details = review.getByTestId("guest-service-review-details");
+    const valueFor = (label: string) => details.locator("div")
+      .filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
+
+    async function checkReview(category: "CLEANING" | "EXPERIENCE", first: string, last: string, units: number, amount: string) {
+      await orders.getByRole("button", { name: labels.review }).click();
+      await expect(review.getByText(labels.category[category], { exact: true })).toBeVisible();
+      await expect(review.getByText(formatCurrencyAmount("ar", amount, "MAD"), { exact: true })).toBeVisible();
+      for (const [label, date] of [[labels.serviceDate, first], [labels.lastServiceDate, last]]) {
+        const time = valueFor(label).locator("time");
+        await expect(time).toHaveAttribute("datetime", date);
+        await expect(time).toHaveText(formatDate("ar", new Date(date), { timeZone: "UTC" }));
+      }
+      await expect(valueFor(labels.quantity)).toHaveText(formatNumber("ar", String(units)));
+      await expect(valueFor(labels.guests)).toHaveText(formatNumber("ar", "1"));
+      expect(await details.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    }
+
+    async function submitReview() {
+      await review.getByRole("checkbox", { name: labels.acknowledge }).check();
+      const admitted = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/service-orders/admit"));
+      await review.getByRole("button", { name: labels.submit }).click();
+      expect((await admitted).status()).toBe(200);
+      await expect(orders.getByTestId("guest-service-order-receipt").getByText(labels.orderState.REQUESTED, { exact: true })).toBeVisible();
+    }
+
+    await service.selectOption("owned_cleaning");
+    const cleaning = await service.locator('option[value="owned_cleaning"]').innerText();
+    await start.fill("2031-05-02");
+    await end.fill("2031-05-03");
+    await checkReview("CLEANING", "2031-05-02", "2031-05-03", 1, "95.00");
+    await submitReview();
+
+    await service.selectOption("owned_experience");
+    const experience = await service.locator('option[value="owned_experience"]').innerText();
+    await start.fill("2031-05-04");
+    await end.fill("2031-05-04");
+    await checkReview("EXPERIENCE", "2031-05-04", "2031-05-04", 1, "180.00");
+    await review.getByRole("button", { name: labels.edit }).click();
+    await expect(start).toHaveValue("2031-05-04");
+    await expect(end).toHaveValue("2031-05-04");
+    await quantity.fill("2");
+    await checkReview("EXPERIENCE", "2031-05-04", "2031-05-04", 2, "360.00");
+    await submitReview();
+
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const status = orders.getByTestId("guest-service-order-status");
+    await status.getByRole("button", { name: labels.viewStatus }).click();
+    for (const [title, date] of [[cleaning, "2031-05-02"], [experience, "2031-05-04"]]) {
+      const saved = status.getByRole("listitem").filter({ has: page.getByText(title, { exact: true }) });
+      await expect(saved.locator("time")).toHaveAttribute("datetime", date);
+      await expect(saved.getByText(labels.orderState.REQUESTED, { exact: true })).toBeVisible();
+    }
+  });
 });
