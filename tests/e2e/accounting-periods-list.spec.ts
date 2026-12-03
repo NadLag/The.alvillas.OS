@@ -29,7 +29,12 @@ test("the accounting periods list shows each lock returning at its deadline", as
     await page.getByTestId("login-email").fill(email);
     await page.getByTestId("login-password").fill(password);
     await page.getByTestId("login-submit").click();
-    await completeE2EAdminMfa(page, email);
+    await expect(page.getByTestId("login-mfa-step")).toBeVisible();
+    const [mfa] = await Promise.all([
+      page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === "/en/login"),
+      completeE2EAdminMfa(page, email)
+    ]);
+    expect(mfa.ok()).toBe(true);
     await expect(page).toHaveURL(/\/en\/app$/u);
 
     const fixture = await withTenant(db, organizationId, async tx => {
