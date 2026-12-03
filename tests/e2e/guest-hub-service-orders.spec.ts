@@ -6,10 +6,13 @@ import { ownedChefMenu } from "../support/chef-menu-definition";
 import ar from "../../messages/ar.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
 
-async function openGuestOrders(page: Page, kind: "service" | "chef" | "grocery" | "transfer" | "categories") {
-  const fixture = z.object({ token: z.string().min(1), serviceKey: z.string().min(1) }).strict().parse(JSON.parse(execFileSync(process.execPath,
+function prepareGuestOrders(kind: "service" | "chef" | "grocery" | "transfer" | "categories") {
+  return z.object({ token: z.string().min(1), serviceKey: z.string().min(1) }).strict().parse(JSON.parse(execFileSync(process.execPath,
     ["node_modules/tsx/dist/cli.mjs", "tests/e2e/support/guest-service-order-fixture-worker.cts", kind],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000 })));
+}
+
+async function visitGuestOrders(page: Page, fixture: ReturnType<typeof prepareGuestOrders>) {
   const visited = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/guest-hub/visit");
   await page.goto(`/ar/guest#${fixture.token}`, { waitUntil: "domcontentloaded" });
   expect((await visited).status()).toBe(200);
@@ -17,6 +20,10 @@ async function openGuestOrders(page: Page, kind: "service" | "chef" | "grocery" 
   const orders = page.getByTestId("guest-service-order-entry");
   await expect(orders).toBeVisible();
   return { orders, serviceKey: fixture.serviceKey };
+}
+
+function openGuestOrders(page: Page, kind: Parameters<typeof prepareGuestOrders>[0]) {
+  return visitGuestOrders(page, prepareGuestOrders(kind));
 }
 
 async function browseGuestServices(page: Page, orders: Locator) {
@@ -64,31 +71,36 @@ test("an Arabic Guest Hub capability orders an approved native service", async (
   await expect(orders).toHaveCount(0);
 });
 
-test("a guest reopens a recorded service request in Arabic and French without a command nonce", async ({ page }) => {
-  test.setTimeout(150000);
-  const { orders } = await openGuestOrders(page, "service");
-  await browseGuestServices(page, orders);
-  await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
-  const review = orders.getByTestId("guest-service-order-review");
-  await review.getByRole("checkbox", { name: ar.GuestServiceOrders.acknowledge }).check();
-  await review.getByRole("button", { name: ar.GuestServiceOrders.submit }).click();
-  await expect(orders.getByTestId("guest-service-order-receipt")).toBeVisible();
+test.describe("retained guest service requests", () => {
+  test.describe.configure({ timeout: 150000 });
+  let fixture: ReturnType<typeof prepareGuestOrders>;
+  test.beforeAll(() => { fixture = prepareGuestOrders("service"); });
 
-  const current = new URL(page.url());
-  const link = current.pathname.split("/").at(-1);
-  for (const [locale, labels] of [["ar", ar.GuestServiceOrders], ["fr", fr.GuestServiceOrders]] as const) {
-    await page.goto(`/${locale}/guest/${link}`);
-    await expect(orders.getByTestId("guest-service-order-receipt")).toHaveCount(0);
-    const response = page.waitForResponse(reply => reply.request().method() === "POST" && reply.url().endsWith("/service-orders/status"));
-    const status = orders.getByTestId("guest-service-order-status");
-    await status.getByRole("button", { name: labels.viewStatus }).click();
-    const reply = await response;
-    expect(reply.status()).toBe(200);
-    expect(reply.request().postData()).toBe("{}");
-    expect(reply.headers()["cache-control"]).toBe("private, no-store");
-    await expect(status.getByRole("listitem")).toHaveCount(1);
-    await expect(status.getByText(labels.orderState.REQUESTED, { exact: true })).toBeVisible();
-  }
+  test("a guest reopens a recorded service request in Arabic and French without a command nonce", async ({ page }) => {
+    const { orders } = await visitGuestOrders(page, fixture);
+    await browseGuestServices(page, orders);
+    await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
+    const review = orders.getByTestId("guest-service-order-review");
+    await review.getByRole("checkbox", { name: ar.GuestServiceOrders.acknowledge }).check();
+    await review.getByRole("button", { name: ar.GuestServiceOrders.submit }).click();
+    await expect(orders.getByTestId("guest-service-order-receipt")).toBeVisible();
+
+    const current = new URL(page.url());
+    const link = current.pathname.split("/").at(-1);
+    for (const [locale, labels] of [["ar", ar.GuestServiceOrders], ["fr", fr.GuestServiceOrders]] as const) {
+      await page.goto(`/${locale}/guest/${link}`);
+      await expect(orders.getByTestId("guest-service-order-receipt")).toHaveCount(0);
+      const response = page.waitForResponse(reply => reply.request().method() === "POST" && reply.url().endsWith("/service-orders/status"));
+      const status = orders.getByTestId("guest-service-order-status");
+      await status.getByRole("button", { name: labels.viewStatus }).click();
+      const reply = await response;
+      expect(reply.status()).toBe(200);
+      expect(reply.request().postData()).toBe("{}");
+      expect(reply.headers()["cache-control"]).toBe("private, no-store");
+      await expect(status.getByRole("listitem")).toHaveCount(1);
+      await expect(status.getByText(labels.orderState.REQUESTED, { exact: true })).toBeVisible();
+    }
+  });
 });
 
 test("an Arabic guest can review an approved Chef menu with its listed allergens", async ({ page }) => {
