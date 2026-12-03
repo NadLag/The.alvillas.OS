@@ -103,6 +103,33 @@ export class AuditRepository {
       where: whereFor(this.organizationId, filters)
     });
   }
+
+  async bankStatementImportResources(rows: AuditHistoryRow[]): Promise<Map<string, FinancialAuditResource>> {
+    const idsFor = (actions: string[]) => [...new Set(rows.flatMap(row => row.resourceId && actions.includes(row.action) ? [row.resourceId] : []))];
+    const accountActions = ["finance.bank_statement.reviewed", "finance.bank_statement.list_viewed"];
+    const admissionActions = ["finance.bank_statement.admitted", "finance.bank_statement.recovered"];
+    const importActions = ["finance.bank_statement.imported", "finance.bank_statement.detail_viewed"];
+    const accountIds = idsFor(accountActions), admissionIds = idsFor(admissionActions), importIds = idsFor(importActions);
+    const organizationId = this.organizationId;
+    const [accounts, admissions, imports] = await Promise.all([
+      accountIds.length ? this.tx.ledgerAccount.findMany({ where: { organizationId, id: { in: accountIds } }, select: { id: true } }) : [],
+      admissionIds.length ? this.tx.bankStatementAdmission.findMany({ where: { organizationId, id: { in: admissionIds } }, select: { id: true, ledgerAccountId: true } }) : [],
+      importIds.length ? this.tx.bankStatementImport.findMany({ where: { organizationId, id: { in: importIds } }, select: { id: true, admission: { select: { ledgerAccountId: true } } } }) : []
+    ]);
+    const accountById = new Map(accounts.map(row => [row.id, row.id]));
+    const accountByAdmissionId = new Map(admissions.map(row => [row.id, row.ledgerAccountId]));
+    const accountByImportId = new Map(imports.map(row => [row.id, row.admission.ledgerAccountId]));
+    const resources = new Map<string, FinancialAuditResource>();
+    for (const row of rows) {
+      if (!row.resourceId) continue;
+      let accountId: string | undefined;
+      if (accountActions.includes(row.action)) accountId = accountById.get(row.resourceId);
+      if (admissionActions.includes(row.action)) accountId = accountByAdmissionId.get(row.resourceId);
+      if (importActions.includes(row.action)) accountId = accountByImportId.get(row.resourceId);
+      if (accountId) resources.set(row.id, { type: "bank_statement", organizationId, id: row.resourceId, financialRecordId: accountId });
+    }
+    return resources;
+  }
   async employeeCompensationRunResources(ids: string[]): Promise<Map<string, FinancialAuditResource>> {
     if (!ids.length) return new Map();
     const rows = await this.tx.employeeCompensationRun.findMany({ where: { organizationId: this.organizationId, id: { in: ids } },
