@@ -73,24 +73,34 @@ async function checkAdmission(ctx: FinanceActorContext, tx: TenantTransaction, r
   return current;
 }
 
+async function replayAdmission(ctx: FinanceActorContext, tx: TenantTransaction, row: Admission, fingerprint: string) {
+  await checkAdmission(ctx, tx, row);
+  if (row.requestFingerprint !== fingerprint) throw new FinancialAttachmentConflictError();
+  return { id: row.id, expiresAt: row.expiresAt.toISOString(), attached: Boolean(row.attachment) };
+}
+
 /** Rate admission commits before body transport/storage, so failures cannot refund an actor's budget. */
 export async function admitFinancialAttachment(actor: FinanceActorContext, raw: unknown, deps: Deps) {
   const ctx = copyActor(actor), input = financialAttachmentIntentSchema.parse(raw), fingerprint = commandFingerprint(input);
   const admitted = await withTenant(deps.db, ctx.organizationId, async tx => {
-    const repository = new FinancialAttachmentRepository(tx, ctx.organizationId), previous = input.supersedesId ? await repository.attachment(input.supersedesId) : null;
+    const repository = new FinancialAttachmentRepository(tx, ctx.organizationId);
+    const existing = await repository.byNonce(ctx.actorId, input.idempotencyKey);
+    if (existing) return { replayed: true as const, result: await replayAdmission(ctx, tx, existing, fingerprint) };
+    const previous = input.supersedesId ? await repository.attachment(input.supersedesId) : null;
     if (input.supersedesId && (!previous || previous.transactionId !== input.transactionId || previous.admission.kind !== input.kind)) throw new FinancialAttachmentAccessError();
     const current = await context(ctx, tx, input.transactionId, "create", previous?.rootId);
     if (!current.policy.content_types.includes(input.contentType) || input.fileSize > current.policy.max_bytes) throw new FinancialAttachmentValidationError();
     if(input.parts&&!current.policy.upload_transport)throw new FinancialAttachmentConfigurationError();
     const decision = await consumeRateLimit(tx, ctx.organizationId, { key: "finance.financial_attachment:" + ctx.actorId, limit: current.policy.rate_limit.requests,
-      windowSeconds: current.policy.rate_limit.window_seconds, now: current.now }); return { decision, source: current.native.identity, policy: current.policyIdentity };
+      windowSeconds: current.policy.rate_limit.window_seconds, now: current.now });
+    return { replayed: false as const, decision, source: current.native.identity, policy: current.policyIdentity };
   });
+  if (admitted.replayed) return admitted.result;
   if (!admitted.decision.allowed) throw new FinancialAttachmentRateLimitError(admitted.decision.resetAt);
   return withTenant(deps.db, ctx.organizationId, async tx => {
     const repository = new FinancialAttachmentRepository(tx, ctx.organizationId); await repository.lock(input.transactionId);
     const existing = await repository.byNonce(ctx.actorId, input.idempotencyKey);
-    if (existing) { if (existing.requestFingerprint !== fingerprint) throw new FinancialAttachmentConflictError(); await checkAdmission(ctx, tx, existing);
-      return { id: existing.id, expiresAt: existing.expiresAt.toISOString(), attached: Boolean(existing.attachment) }; }
+    if (existing) return replayAdmission(ctx, tx, existing, fingerprint);
     const previous = input.supersedesId ? await repository.attachment(input.supersedesId) : null;
     if (input.supersedesId && (!previous || previous.next)) throw new FinancialAttachmentConflictError();
     const current = await context(ctx, tx, input.transactionId, "create", previous?.rootId);
