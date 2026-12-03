@@ -12,27 +12,67 @@ import {OutboxRetryError} from "@/platform/events/outbox-dispatcher";
 import {verifyDigestReceipt} from "@/platform/email/digest-receipt";
 import {recordDigestReceipt} from "@/platform/notifications/digest-service";
 import * as source from "@/platform/notifications/onboarding-owner-email-source";
-import {reviewOnboardingOwnerPackage,admitOnboardingOwnerPackage,completeOnboardingOwnerPackage} from "@/modules/onboarding/application/onboarding-owner-package-service";
+import {reviewOnboardingOwnerPackage,admitOnboardingOwnerPackage,recoverOnboardingOwnerPackage} from "@/modules/onboarding/application/onboarding-owner-package-service";
 import {reviewOnboardingOwnerDelivery,admitOnboardingOwnerDelivery,recoverOnboardingOwnerDelivery} from "@/modules/onboarding/application/onboarding-owner-delivery-service";
 import {onboardingOwnerDeliveryPolicyKey} from "@/modules/onboarding/domain/onboarding-owner-delivery-policy";
 import {DocumentObjectStore} from "@/modules/documents/infrastructure/document-object-store";
+import {publishOwnerPackageDocument} from "@/platform/documents/owner-package-documents";
 import {nativeOnboardingOwnerPackageFixture} from "./support/onboarding-owner-package-fixture";
 import {nativeDocumentObjectFixture} from "./support/document-object-store-fixture";
 import {nativeLeadFinancialGuard} from "./support/lead-fixture";
 import {provisionIntegrationRole} from "./support/database-role";
 
-type Fixture=Awaited<ReturnType<typeof nativeOnboardingOwnerPackageFixture>>&{packageId:string};
+type PackageFixture=Awaited<ReturnType<typeof nativeOnboardingOwnerPackageFixture>>;
+type Fixture=PackageFixture&{packageId:string};
 type Wire={to:string[];subject:string;text:string;html:string;tags:Array<{name:string;value:string}>;attachments:Array<{filename:string;content:string}>};
 let admin:PrismaClient,db:PrismaClient,f:Fixture,storage:Awaited<ReturnType<typeof nativeDocumentObjectFixture>>,financial:Awaited<ReturnType<typeof nativeLeadFinancialGuard>>,provider:ResendEmailProvider;
+let packageFixture:PackageFixture,admittedPackage:Awaited<ReturnType<typeof admitOnboardingOwnerPackage>>;
+const archivedVersions=new Map<string,string>();
 const env:NodeJS.ProcessEnv={NODE_ENV:"test",ENCRYPTION_KEYS:"native-owner-worker:"+randomBytes(32).toString("base64"),RESEND_API_KEY:"owned_loopback_only",EMAIL_FROM:"operations@example.test"},organizations:string[]=[],requests:Array<{key:string;body:string;wire:Wire}>=[],accepted=new Map<string,{id:string;body:string}>();
 let dropAcknowledgement=false;
 const server=createServer((request,response)=>{void(async()=>{
  if(request.method!=="POST"||request.url!=="/emails"){response.writeHead(404).end();return;}
  const chunks:Buffer[]=[];for await(const chunk of request as AsyncIterable<Uint8Array>)chunks.push(Buffer.from(chunk));const body=Buffer.concat(chunks).toString("utf8"),key=String(request.headers["idempotency-key"]??"");if(!key){response.writeHead(400).end();return;}requests.push({key,body,wire:JSON.parse(body)as Wire});let original=accepted.get(key);if(original&&original.body!==body){response.writeHead(409,{"content-type":"application/json"}).end(JSON.stringify({name:"invalid_idempotent_request"}));return;}if(!original){original={id:randomUUID(),body};accepted.set(key,original);}if(dropAcknowledgement){dropAcknowledgement=false;response.destroy();return;}response.writeHead(200,{"content-type":"application/json"}).end(JSON.stringify({id:original.id}));
  })().catch(()=>response.destroy());});
-beforeAll(async()=>{
+beforeAll(async function prepareNativeReview(){
  const value=process.env.TEST_DATABASE_URL,url=value?new URL(value):null;if(!url||!["localhost","127.0.0.1"].includes(url.hostname)||!(url.pathname==="/alvillas_automation_onb240_email_worker_20261112"||process.env.GITHUB_ACTIONS==="true"&&url.pathname==="/alvillas_os"))throw Error("Owned migrated240 canonical owner email worker database required");admin=new PrismaClient({datasourceUrl:value});expect((await admin.$queryRaw<Array<{count:number}>>`SELECT count(*)::int AS count FROM _prisma_migrations WHERE migration_name='20261112120000_native_owner_package_delivery' AND finished_at IS NOT NULL AND rolled_back_at IS NULL`)[0].count).toBe(1);await provisionIntegrationRole(admin,"alvillas_ops_tests");url.username=url.password="alvillas_ops_tests";db=new PrismaClient({datasourceUrl:url.toString()});financial=await nativeLeadFinancialGuard(admin,db);storage=await nativeDocumentObjectFixture(env);
- const original=await nativeOnboardingOwnerPackageFixture(admin,db,env,storage);organizations.push(original.organizationId);const draft={sessionId:original.review.sessionId,reviewRevisionId:original.review.id},review=await reviewOnboardingOwnerPackage(original.ctx,draft,original.deps),pending=await admitOnboardingOwnerPackage(original.ctx,{...draft,idempotencyKey:randomUUID(),reviewFingerprint:review.reviewFingerprint,reason:"Complete genuine bilingual original for canonical email worker verification"},original.deps),complete=await completeOnboardingOwnerPackage(original.ctx,{packageId:pending.packageId},{...original.deps,objects:storage.objects});expect(complete.state).toBe("COMPLETE");f={...original,packageId:complete.packageId};
+ packageFixture=await nativeOnboardingOwnerPackageFixture(admin,db,env,storage);
+ organizations.push(packageFixture.organizationId);
+},120000);
+beforeAll(async function admitBilingualPackage(){
+ const {review:reviewedRevision,ctx,deps}=packageFixture;
+ const draft={sessionId:reviewedRevision.sessionId,reviewRevisionId:reviewedRevision.id};
+ const review=await reviewOnboardingOwnerPackage(ctx,draft,deps);
+ admittedPackage=await admitOnboardingOwnerPackage(ctx,{
+  ...draft,idempotencyKey:randomUUID(),reviewFingerprint:review.reviewFingerprint,
+  reason:"Complete genuine bilingual original for canonical email worker verification",
+ },deps);
+ expect(admittedPackage).toMatchObject({state:"PENDING"});
+ expect(admittedPackage.documents.map(document=>document.locale).sort()).toEqual(["en","fr"]);
+},120000);
+for(const locale of ["en","fr"] as const){
+ beforeAll(async function publishPackageOriginal(){
+  const original=admittedPackage.documents.find(document=>document.locale===locale);
+  if(!original||original.state!=="PENDING"||original.versionId)throw Error(`Expected the admitted ${locale} original`);
+  const {ctx,deps}=packageFixture;
+  const published=await publishOwnerPackageDocument(ctx,{instanceId:original.instanceId},{...deps,objects:storage.objects});
+  expect(published).toMatchObject({state:"COMPLETE",id:original.instanceId,documentId:original.documentId});
+  if(!published.versionId)throw Error(`Expected the archived ${locale} PDF version`);
+  archivedVersions.set(locale,published.versionId);
+ },120000);
+}
+beforeAll(async function recoverCompleteBilingualPackage(){
+ const {ctx,deps}=packageFixture;
+ const recovered=await recoverOnboardingOwnerPackage(ctx,{
+  sessionId:admittedPackage.sessionId,idempotencyKey:admittedPackage.idempotencyKey,
+ },deps);
+ expect(recovered).toMatchObject({recorded:true,package:{
+  packageId:admittedPackage.packageId,state:"COMPLETE",
+  documents:admittedPackage.documents.map(document=>({...document,state:"COMPLETE",versionId:archivedVersions.get(document.locale)})),
+ }});
+ f={...packageFixture,packageId:admittedPackage.packageId};
+},120000);
+beforeAll(async function configureOwnedDelivery(){
  await withTenant(db,f.organizationId,async tx=>{const rules=new ConfigRuleRepository(tx,f.organizationId);await rules.createVersion({key:onboardingOwnerDeliveryPolicyKey,scopeType:"property",scopeId:f.review.propertyId!,createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),value:{source:"NATIVE_COMPLETED_OWNER_PACKAGE",channel:"EMAIL",template:"NATIVE_OWNER_PACKAGE_EMAIL_V1",locales:["en","fr"]},reason:"Actual approved bilingual owner delivery policy"});await rules.createVersion({key:"notification.email.delivery_policy",scopeType:"organization",scopeId:null,createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),value:{maxAttempts:3,backoffSeconds:1,maxBackoffSeconds:1,retryWindowHours:23},reason:"Explicit native fixture canonical email retry policy"});});
  await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));const address=server.address();if(!address||typeof address==="string")throw Error("Owned provider listener required");const transport:HttpTransport=(url,init)=>{expect(url).toBe("https://api.resend.com/emails");return fetch("http://127.0.0.1:"+address.port+"/emails",init);};provider=new ResendEmailProvider(env,transport);
 },120000);
