@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { taxRuleSchema } from "@/platform/config/rule-registry";
 import { taxHookPolicySchema, type taxHookContextPolicySchema, type taxCategoryPolicySchema } from "@/platform/config/tax-hook-policy";
-import { configSlugSchema } from "@/platform/config/identifiers";
 import { commandFingerprint } from "@/platform/http/command-fingerprint";
 import { taxHookInputSchema, type TaxHookContext } from "./tax-hook-read";
 

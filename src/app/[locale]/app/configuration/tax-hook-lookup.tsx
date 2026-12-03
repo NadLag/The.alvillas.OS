@@ -68,7 +68,8 @@ export function TaxHookLookup({ locale, properties }: { locale: AppLocale; prope
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const at = String(form.get("occurredAt") ?? "");
+    const dateField = form.get("occurredAt");
+    const at = typeof dateField === "string" ? dateField : "";
     const occurredAt = `${at}${at.length === 16 ? ":00" : ""}Z`;
     const propertyId = form.get("propertyId") || null;
     const key = form.get("selector");
