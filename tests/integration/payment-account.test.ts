@@ -93,6 +93,35 @@ describe("native payment accounts on real PostgreSQL", () => {
     await expect(listPaymentAccounts(f.actor, {}, { db })).rejects.toBeInstanceOf(PaymentAccountAccessError);
   });
 
+  it("keeps an in-flight chart request within the authority captured at admission", async () => {
+    const f = await fixture({ permissions: ["financial_transaction:view"] });
+    await withTenant(db, f.org, async tx => {
+      const configure = await tx.permission.findFirstOrThrow({ where: { organizationId: f.org, key: "financial_transaction:configure" } });
+      await tx.rolePermission.create({ data: { organizationId: f.org, roleId: f.grant.roleId, permissionId: configure.id } });
+    });
+    expect((await listPaymentAccounts(f.actor, {}, { db })).canConfigure).toBe(false);
+    await expect(createPaymentAccount(f.actor, f.input, { db })).rejects.toBeInstanceOf(PaymentAccountAccessError);
+    const refreshed = { ...f.actor, authContext: await authContextForAccount(f.org, f.actor.actorId, { db }) };
+    expect((await listPaymentAccounts(refreshed, {}, { db })).canConfigure).toBe(true);
+    const created = await createPaymentAccount(refreshed, f.input, { db });
+    expect(created.id).toMatch(/^[a-f0-9-]{36}$/u);
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.account.created" } }))).toBe(1);
+  });
+
+  it("requires unconditional access to the complete historical account chart", async () => {
+    const f = await fixture();
+    await createPaymentAccount(f.actor, f.input, { db });
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.grant.id }, data: {
+      conditions: { timeWindow: { startsAt: "2020-01-01", endsAt: "2099-01-01" } }
+    } }));
+    const conditional = { ...f.actor, authContext: await authContextForAccount(f.org, f.actor.actorId, { db }) };
+    await expect(listPaymentAccounts(f.actor, {}, { db })).rejects.toBeInstanceOf(PaymentAccountAccessError);
+    await expect(createPaymentAccount(conditional, f.input, { db })).rejects.toBeInstanceOf(PaymentAccountAccessError);
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.grant.id }, data: { conditions: {} } }));
+    await expect(listPaymentAccounts(conditional, {}, { db })).rejects.toBeInstanceOf(PaymentAccountAccessError);
+    expect((await listPaymentAccounts(f.actor, {}, { db })).accounts).toHaveLength(1);
+  });
+
   it("preserves ownership accounts and pages the actual chart without crossing tenants", async () => {
     const f = await fixture(), other = await fixture();
     const claim = await withTenant(db, f.org, tx => tx.ledgerAccount.create({ data: { organizationId: f.org, code: "OWNER_PAYABLE", name: "Owner ownership claim",
