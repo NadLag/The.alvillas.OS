@@ -207,6 +207,46 @@ describe("native complete accountant posting exports", () => {
     }, { db });
     expect(report.currency).toBe("MAD"); expect(report.rows).toHaveLength(4); expect(await snapshot(f)).toEqual(before);
   });
+  it("withholds stale accountant editor currencies and their success audit when the ledger currency catalog changes", async () => {
+    const f = await fixture(), before = await snapshot(f), original = auditWriter.writeAuditEvent;
+    const spy = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementation(async (tx, event) => {
+      const result = await original(tx, event);
+      if (event.action === "finance.accountant_export.editor_read") {
+        await withTenant(db, f.org, other => other.currency.create({ data: { code: "XTP", name: "Registered fixture currency", minorUnit: 2 } }));
+      }
+      return result;
+    });
+    try {
+      await expect(readAccountantExportEditor(f.ctx, { locale: "fr", currency: "MAD" }, { db })).rejects.toThrow(AccountantExportChangedError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.accountant_export.editor_read" } }))).toBe(0);
+    const refreshed = await readAccountantExportEditor(f.ctx, { locale: "fr", currency: "MAD" }, { db });
+    expect(refreshed.currencies).toContain("XTP");
+    expect(refreshed.currency).toBe("MAD");
+    expect(await snapshot(f)).toEqual(before);
+  });
+  it("withholds the stale accountant editor default after the organization base currency changes", async () => {
+    const f = await fixture(), before = await snapshot(f), original = auditWriter.writeAuditEvent;
+    await withTenant(db, f.org, tx => tx.currency.upsert({ where: { code: "EUR" }, update: {}, create: { code: "EUR", name: "Euro", minorUnit: 2 } }));
+    const spy = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementation(async (tx, event) => {
+      const result = await original(tx, event);
+      if (event.action === "finance.accountant_export.editor_read") {
+        await withTenant(db, f.org, other => other.organization.update({ where: { id: f.org }, data: { baseCurrency: "EUR" } }));
+      }
+      return result;
+    });
+    try {
+      await expect(readAccountantExportEditor(f.ctx, { locale: "fr" }, { db })).rejects.toThrow(AccountantExportChangedError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.accountant_export.editor_read" } }))).toBe(0);
+    expect((await readAccountantExportEditor(f.ctx, { locale: "fr" }, { db })).currency).toBe("EUR");
+    expect((await readAccountantExportEditor(f.ctx, { locale: "fr", currency: "MAD" }, { db })).currency).toBe("MAD");
+    expect(await snapshot(f)).toEqual(before);
+  });
   it("masks exported scope, metadata and reasons from a generic audit reader missing an independent source root", async () => {
     const f = await fixture(); await prepareAccountantExport(f.ctx, input, source => source, { db });
     expect((await listAuditHistory(f.ctx, { resourceType: "accountant_export" }, { db })).rows[0].after).toMatchObject({ rowCount: 4 });
