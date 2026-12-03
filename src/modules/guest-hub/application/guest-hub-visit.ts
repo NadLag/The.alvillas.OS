@@ -34,7 +34,7 @@ import {currentGuestHubState,guestHubSettings,guestHubOriginalBinding,guestHubSo
 import {guestHubResource,guestHubLinkTarget} from "./guest-hub-access";
 import type {GuestHubDependencies} from "./guest-hub-service";
 
-export type GuestHubVisitDependencies=GuestHubDependencies&{clientKey:string;verificationOrganizationId?:string;expectedLinkId?:string;identityDocuments?:GuestHubIdentityDocumentAuthorityProvider;agreementDocuments?:GuestHubAgreementDocumentAuthorityProvider};
+export type GuestHubVisitDependencies=GuestHubDependencies&{clientKey:string;verificationOrganizationId?:string;expectedLinkId?:string;identityDocuments?:GuestHubIdentityDocumentAuthorityProvider;agreementDocuments?:Pick<GuestHubAgreementDocumentAuthorityProvider,"capture">};
 const clientKeySchema=z.string().min(1).max(200);
 async function consumeVerificationBudget(deps:GuestHubVisitDependencies){
  const organizationId=deps.verificationOrganizationId??bootstrapOrganizationId,client=clientKeySchema.parse(deps.clientKey);
@@ -97,7 +97,7 @@ export async function withGuestHubCapability<T>(raw:unknown,deps:GuestHubVisitDe
  catch(error){if(error instanceof GuestHubRateLimitError)throw error;throw new GuestHubInvalidLinkError();}
 }
 
-async function formAvailability(context:GuestHubCapabilityContext,env?:NodeJS.ProcessEnv,documents?:GuestHubIdentityDocumentAuthorityProvider,agreements?:GuestHubAgreementDocumentAuthorityProvider){
+async function formAvailability(context:GuestHubCapabilityContext,env?:NodeJS.ProcessEnv,documents?:GuestHubIdentityDocumentAuthorityProvider,agreements?:GuestHubVisitDependencies["agreementDocuments"]){
  const heads=await new GuestHubFormGrantRepository(context.tx,context.actual.row.organizationId,"PROFILE").headsForLink(context.actual.row.id),selected=new Map(heads.map(row=>[row.formKey,row]));
  const available=async(work:()=>Promise<{fingerprint:string}>)=>{try{return(await work()).fingerprint;}catch(error){if(error instanceof GuestHubProfileAccessError||error instanceof GuestHubStayDetailsAccessError||error instanceof GuestHubIdentityDocumentAccessError||error instanceof GuestHubHouseRulesAccessError||error instanceof GuestHubAgreementAccessError||error instanceof GuestHubServiceOrderAccessError||error instanceof ServiceCatalogAccessError||error instanceof ServiceCatalogConfigurationError||error instanceof ServiceCatalogConflictError||error instanceof ZodError)return null;throw error;}};
  return{serviceOrders:selected.has("SERVICE_ORDERS")?await available(()=>activeGuestHubServiceOrder(context,env,selected.get("SERVICE_ORDERS")??null)):null,agreement:agreements?await available(()=>activeGuestHubAgreement(context,agreements,env)):null,houseRules:await available(()=>activeGuestHubHouseRules(context,env,selected.get("HOUSE_RULES")??null)),profile:await available(()=>activeGuestHubProfile(context,env,selected.get("PROFILE")??null)),stayDetails:await available(()=>activeGuestHubStayDetails(context,env,selected.get("STAY_DETAILS")??null)),identityDocuments:documents?await available(()=>activeGuestHubIdentityDocuments(context,documents,env,selected.get("IDENTITY_DOCUMENTS")??null)):null};
