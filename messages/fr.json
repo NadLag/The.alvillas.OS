@@ -6409,6 +6409,10 @@
     }
   },
   "GuestServiceOrders": {
+    "viewStatus": "Mes demandes de service",
+    "refreshStatus": "Actualiser le statut des demandes",
+    "noRequests": "Vous n’avez aucune demande de service pour ce séjour.",
+    "olderRequests": "Demandes précédentes",
     "category": { "CLEANING": "Ménage", "EXPERIENCE": "Expériences" },
     "pickupDate": "Date de prise en charge",
     "chefMenu": {

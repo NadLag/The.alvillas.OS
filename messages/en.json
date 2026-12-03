@@ -6409,6 +6409,10 @@
     }
   },
   "GuestServiceOrders": {
+    "viewStatus": "My service requests",
+    "refreshStatus": "Refresh request status",
+    "noRequests": "You have no service requests for this stay.",
+    "olderRequests": "Older requests",
     "category": { "CLEANING": "Cleaning", "EXPERIENCE": "Experiences" },
     "pickupDate": "Pickup date",
     "chefMenu": {

@@ -25,6 +25,12 @@ export const guestServiceOrderRecoverySchema=z.object({idempotencyKey:identity})
 export const guestServiceOrderPublicReviewSchema=z.object({selection:guestServiceOrderSelectionSchema,title:localizedTextSchema,totalAmount:serviceCatalogAmountSchema.nullable(),currency,quoteRequired:z.boolean(),chefMenu:guestChefMenuSchema.optional(),category:guestHubServiceCategorySchema.optional(),notice:guestHubRenderedFormNoticeSchema,reviewFingerprint:guestServiceOrderReviewTokenSchema}).strict().refine(value=>(value.totalAmount===null)===value.quoteRequired);
 export const guestServiceOrderReceiptSchema=z.object({id:identity,orderId:identity,idempotencyKey:identity,state:serviceOrderStateSchema,version:z.number().int().positive(),totalAmount:serviceCatalogAmountSchema.nullable(),currency,createdAt:z.iso.datetime(),replayed:z.boolean()}).strict();
 export const guestServiceOrderRecoveryResponseSchema=z.discriminatedUnion("recorded",[guestServiceOrderReceiptSchema.extend({recorded:z.literal(true)}),z.object({recorded:z.literal(false),idempotencyKey:identity}).strict()]);
+export const guestServiceOrderStatusPageSize = 20;
+export const guestServiceOrderStatusPageSchema = z.object({
+  items: z.array(z.object({ id: identity, title: localizedTextSchema, serviceDate: fields.serviceDate, state: serviceOrderStateSchema }).strict())
+    .max(guestServiceOrderStatusPageSize),
+  next: identity.nullable()
+}).strict();
 export class GuestServiceOfferUnavailableError extends Error{constructor(){super("guest_service_offer_unavailable");}}
 
 /** Serialize only an already authorized, explicitly released canonical offer. */

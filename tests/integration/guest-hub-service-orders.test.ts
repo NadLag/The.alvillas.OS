@@ -4,7 +4,8 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { withTenant } from "@/platform/db/tenant";
 import { visitGuestHubLink } from "@/modules/guest-hub/application/guest-hub-visit";
 import { listGuestHubServiceOffers } from "@/modules/guest-hub/application/guest-hub-service-order-offers";
-import { recoverGuestHubServiceOrder, reviewGuestHubServiceOrder, submitGuestHubServiceOrder } from "@/modules/guest-hub/application/guest-hub-service-orders";
+import { listGuestHubServiceOrderStatus, recoverGuestHubServiceOrder, reviewGuestHubServiceOrder, submitGuestHubServiceOrder }
+  from "@/modules/guest-hub/application/guest-hub-service-orders";
 import { GuestHubInvalidLinkError } from "@/modules/guest-hub/domain/guest-hub-policy";
 import { GuestHubServiceOrderConflictError } from "@/modules/guest-hub/domain/guest-hub-service-order-policy";
 import { previewServiceOrderTransition, transitionServiceOrder } from "@/modules/services/application/service-order-transition";
@@ -32,6 +33,33 @@ beforeAll(async () => {
 });
 
 afterAll(async () => { await db?.$disconnect(); await admin?.$disconnect(); });
+
+it("shows the current staff-confirmed request to its originating guest without a browser command nonce", async () => {
+  const { fixture, deps, capability, decide } = await nativeGuestServiceOrderFixture(admin, db, env);
+  await decide("GRANTED");
+  const draft = { serviceKey: fixture.request.serviceKey, serviceDate: fixture.request.serviceDate,
+    lastServiceDate: fixture.request.lastServiceDate, quantity: 1, guests: fixture.request.guests, locale: "fr", idempotencyKey: randomUUID() };
+  const original = await reviewGuestHubServiceOrder(capability, draft, deps);
+  const receipt = await submitGuestHubServiceOrder(capability, { ...draft, acknowledged: true, reviewFingerprint: original.reviewFingerprint }, deps);
+  const confirmation = { orderId: receipt.orderId, expectedVersion: receipt.version, state: "CONFIRMED",
+    taskPlan: { type: "TRANSFER", priority: "NORMAL", checklistTemplateKey: "owned_service" }, reason: "Private synthetic dispatch review" };
+  const preview = await previewServiceOrderTransition(fixture.ctx, confirmation, fixture.deps);
+  await transitionServiceOrder(fixture.ctx, { ...confirmation, idempotencyKey: randomUUID(), reviewFingerprint: preview.reviewFingerprint }, fixture.deps);
+  const afterReview = () => withTenant(db, fixture.organizationId, async tx => ({
+    request: await tx.guestHubServiceOrderRequest.findUniqueOrThrow({ where: { id: receipt.id } }),
+    events: await tx.serviceOrderEvent.count({ where: { orderId: receipt.orderId } }),
+    finance: await tx.$queryRaw`SELECT id::text,xmin::text,to_jsonb(t) AS row FROM financial_transaction t ORDER BY id`
+  }));
+  const before = await afterReview();
+  expect(await listGuestHubServiceOrderStatus(capability, {}, deps)).toEqual({
+    items: [{ id: receipt.id, title: original.title, serviceDate: draft.serviceDate, state: "CONFIRMED" }], next: null
+  });
+  expect(await listGuestHubServiceOrderStatus(capability, { after: receipt.id }, deps)).toEqual({ items: [], next: null });
+  await expect(listGuestHubServiceOrderStatus(capability, { after: randomUUID() }, deps)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);
+  expect(await afterReview()).toEqual(before);
+  await decide("WITHDRAWN");
+  await expect(listGuestHubServiceOrderStatus(capability, {}, deps)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);
+});
 
 it("requests released cleaning and experiences for the same authorized stay while excluding the unreleased catalog", async () => {
   const { fixture, deps, capability, decide } = await nativeGuestCategorizedOrdersFixture(admin, db, env);

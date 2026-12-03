@@ -5,11 +5,12 @@ import { signBytes, verifyBytes } from "@/platform/auth/secret-encryption";
 import { catalogFieldPolicy, present } from "@/platform/authz/present";
 import { OutboxRepository } from "@/platform/events/outbox-repository";
 import { jsonbFingerprint } from "@/platform/http/command-fingerprint";
-import { createServiceOrder, inspectNewServiceOrder, serviceOrderAuthority, ServiceOrderConflictError, ServiceOrderValidationError }
+import { createServiceOrder, inspectNewServiceOrder, serviceOrderAuthority, serviceOrderMetadataAuthority, ServiceOrderConflictError, ServiceOrderValidationError }
   from "@/platform/services/guest-order-authority";
 import { bindGuestServiceOrderSelection, guestServiceOrderDraftSchema, guestServiceOrderPublicReviewSchema,
   guestServiceOrderReceiptSchema, guestServiceOrderRecoveryResponseSchema, guestServiceOrderRecoverySchema,
-  guestServiceOrderSelectionSchema, guestServiceOrderSubmitSchema } from "@/platform/services/guest-service-order-contracts";
+  guestServiceOrderSelectionSchema, guestServiceOrderStatusPageSchema, guestServiceOrderStatusPageSize,
+  guestServiceOrderSubmitSchema } from "@/platform/services/guest-service-order-contracts";
 import { renderGuestHubFormNotice } from "../domain/guest-hub-form-policy";
 import { GuestHubServiceOrderAccessError, GuestHubServiceOrderConflictError } from "../domain/guest-hub-service-order-policy";
 import { GuestHubServiceOrderRepository } from "../infrastructure/guest-hub-service-order-repository";
@@ -26,6 +27,7 @@ const commandPurpose = "alvillas.guest-hub.service-order-command.v1";
 const receiptPurpose = "alvillas.guest-hub.service-order-receipt.v1";
 const reviewPrefix = "guest-service-order-review-v1";
 const reviewMetadata = z.object({ version: z.string().min(1).max(120), issued: z.number().int().positive() }).strict();
+const statusInputSchema = z.object({ after: z.uuid().optional() }).strict();
 const proof = (input: unknown) => Buffer.from(jsonbFingerprint(input), "hex");
 
 function withOrders<T>(capability: unknown, deps: GuestHubVisitDependencies, work: (context: Context) => Promise<T>, submission = false) {
@@ -82,13 +84,38 @@ function receiptBinding(row: ReceiptFields) {
     reviewExpiresAt: row.reviewExpiresAt.toISOString(), outboxEventId: row.outboxEventId, createdAt: row.createdAt.toISOString(), requestId: row.requestId };
 }
 
-async function receipt(context: Context, row: Receipt, replayed: boolean, env?: NodeJS.ProcessEnv) {
+function assertOriginalReceipt(context: Context, row: Receipt, env?: NodeJS.ProcessEnv) {
   if (row.grantId !== context.form.grant.id || !verifyBytes(proof(receiptBinding(row)), Buffer.from(row.signature, "hex"),
     row.signatureVersion, receiptPurpose, env)) throw new GuestHubServiceOrderAccessError();
+}
+
+async function receipt(context: Context, row: Receipt, replayed: boolean, env?: NodeJS.ProcessEnv) {
+  assertOriginalReceipt(context, row, env);
   await serviceOrderAuthority(context.form.actor, context.tx, row.order);
   return guestServiceOrderReceiptSchema.parse(presentOrder(context, { id: row.id, orderId: row.orderId, idempotencyKey: row.commandKey,
     state: row.order.state, version: row.order.version, totalAmount: row.totalAmount?.toFixed(2) ?? null,
     currency: row.currency, createdAt: row.createdAt.toISOString(), replayed }));
+}
+
+export async function listGuestHubServiceOrderStatus(capability: unknown, raw: unknown, deps: GuestHubVisitDependencies) {
+  const { after } = statusInputSchema.parse(raw);
+  return withOrders(capability, deps, async context => {
+    const { actor, grant, repository } = context.form;
+    const rows = await repository.listStatusReceipts(context.actual.row.id, grant.id, guestServiceOrderStatusPageSize, after);
+    if (!rows) throw new GuestHubServiceOrderAccessError();
+    const page = rows.slice(0, guestServiceOrderStatusPageSize);
+    const [first] = page;
+    const native = first ? await serviceOrderAuthority(actor, context.tx, first.order) : null;
+    const items = native ? page.map(row => {
+      assertOriginalReceipt(context, row, deps.env);
+      serviceOrderMetadataAuthority(actor, row.order, native);
+      const { serviceDate } = guestServiceOrderSelectionSchema.parse(row.selectionSnapshot);
+      return { id: row.id, title: row.order.titleTranslations, serviceDate, state: row.order.state };
+    }) : [];
+    return guestServiceOrderStatusPageSchema.parse(presentOrder(context, {
+      items, next: rows.length > page.length ? page.at(-1)?.id : null
+    }));
+  });
 }
 
 export async function reviewGuestHubServiceOrder(capability: unknown, raw: unknown, deps: GuestHubVisitDependencies) {

@@ -4,13 +4,14 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
 import type { z } from "zod";
 import { localizedText } from "@/i18n/content";
-import { formatCurrencyAmount, formatNumber } from "@/i18n/format";
+import { formatCurrencyAmount, formatDate, formatNumber } from "@/i18n/format";
 import type { AppLocale } from "@/i18n/routing";
 import { clearCommandNonce, readCommandNonce, writeCommandNonce } from "@/platform/http/command-nonce";
 import { GroceryItems, GroceryItemsEditor, groceryOrderItems, type GroceryItemForm } from "@/platform/services/grocery-items";
 import { emptyTransferForm, TransferDetails, TransferRequestFields } from "@/platform/services/transfer-details";
 import { guestServiceOfferPageSchema, guestServiceOrderDraftSchema, guestServiceOrderPublicReviewSchema,
-  guestServiceOrderReceiptSchema, guestServiceOrderRecoveryResponseSchema, type GuestChefMenu } from "@/platform/services/guest-service-order-contracts";
+  guestServiceOrderReceiptSchema, guestServiceOrderRecoveryResponseSchema, guestServiceOrderStatusPageSchema,
+  type GuestChefMenu } from "@/platform/services/guest-service-order-contracts";
 import { GuestHubBrowserError, guestHubRequest } from "./guest-hub-browser";
 import { guestHubServiceCategories } from "../domain/guest-hub-service-order-policy";
 
@@ -18,6 +19,7 @@ type Offers = z.infer<typeof guestServiceOfferPageSchema>;
 type Review = z.infer<typeof guestServiceOrderPublicReviewSchema>;
 type Draft = z.infer<typeof guestServiceOrderDraftSchema>;
 type Receipt = z.infer<typeof guestServiceOrderReceiptSchema>;
+type StatusPage = z.infer<typeof guestServiceOrderStatusPageSchema>;
 
 function GuestChefMenuDetails({ menu, locale }: { menu: GuestChefMenu; locale: AppLocale }) {
   const t = useTranslations("GuestServiceOrders.chefMenu");
@@ -47,6 +49,7 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
   const [editing, setEditing] = useState<Draft | null>(null);
   const [review, setReview] = useState<{ draft: Draft; quote: Review } | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
+  const [requests, setRequests] = useState<StatusPage | null>(null);
   const [error, setError] = useState<GuestHubBrowserError["state"] | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,7 +69,7 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
       const state = failure instanceof GuestHubBrowserError ? failure.state : "unavailable";
       setError(state);
       if (state === "link_unavailable" || state === "forbidden") {
-        setOffers(null); setSelectedServiceKey(""); setGroceryItems([]); setTransfer(emptyTransferForm()); setEditing(null); setReview(null); setReceipt(null);
+        setOffers(null); setSelectedServiceKey(""); setGroceryItems([]); setTransfer(emptyTransferForm()); setEditing(null); setReview(null); setReceipt(null); setRequests(null);
       }
     }).finally(() => {
       if (!request.signal.aborted) { controller.current = null; setBusy(false); }
@@ -78,6 +81,14 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
     run(async signal => {
       const page = guestServiceOfferPageSchema.parse(await guestHubRequest(`${endpoint}view`, after ? { after } : {}, signal));
       setOffers(previous => ({ items: after ? [...(previous?.items ?? []), ...page.items] : page.items, next: page.next }));
+    });
+  }
+
+  function loadStatus(after?: string) {
+    run(async signal => {
+      const page = guestServiceOrderStatusPageSchema.parse(await guestHubRequest(`${endpoint}status`, after ? { after } : {}, signal));
+      setRequests(previous => ({ items: after ? [...(previous?.items ?? []), ...page.items] : page.items, next: page.next }));
+      setReceipt(null);
     });
   }
 
@@ -119,6 +130,7 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
       clearCommandNonce(nonceKey, nonce);
       setPending(null);
       setReceipt(result);
+      setRequests(null);
     });
   }
 
@@ -129,7 +141,10 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
       if (result.idempotencyKey !== pending) throw new GuestHubBrowserError("uncertain");
       clearCommandNonce(nonceKey, pending);
       setPending(null);
-      if (result.recorded) setReceipt(result);
+      if (result.recorded) {
+        setReceipt(result);
+        setRequests(null);
+      }
       else setNotice(t("unrecorded"));
     });
   }
@@ -146,6 +161,24 @@ export function GuestHubServiceOrderEntry({ linkId, locale, checkIn, checkOut, t
       <p>{t("received")}</p><p>{t(`orderState.${receipt.state}`)}</p>
       {receipt.totalAmount !== null && <p>{formatCurrencyAmount(locale, receipt.totalAmount, receipt.currency)}</p>}
     </div>}
+    <div className="resource-form" data-testid="guest-service-order-status">
+      <div className="form-actions">
+        <button type="button" className="secondary-button" disabled={busy} onClick={() => loadStatus()}>
+          {t(requests ? "refreshStatus" : "viewStatus")}
+        </button>
+      </div>
+      {requests && (requests.items.length === 0
+        ? <p role="status">{t("noRequests")}</p>
+        : <ul aria-label={t("viewStatus")} aria-live="polite">
+          {requests.items.map(request => <li key={request.id}>
+            <strong dir="auto">{localizedText(request.title, locale)}</strong>{" · "}
+            <time dateTime={request.serviceDate}>{formatDate(locale, new Date(request.serviceDate), { timeZone: "UTC" })}</time>{" · "}
+            <span>{t(`orderState.${request.state}`)}</span>
+          </li>)}
+        </ul>)}
+      {requests?.next && <button type="button" className="secondary-button" disabled={busy}
+        onClick={() => loadStatus(requests.next ?? undefined)}>{t("olderRequests")}</button>}
+    </div>
     {!offers && !pending && <button type="button" className="secondary-button" disabled={busy} onClick={() => load()}>{t("browse")}</button>}
     {offers && offers.items.length === 0 && <p role="status">{t("empty")}</p>}
     {offers && offers.items.length > 0 && !pending && !review && <form className="resource-form" onSubmit={quote}>

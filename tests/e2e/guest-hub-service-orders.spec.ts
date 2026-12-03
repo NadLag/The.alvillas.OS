@@ -4,6 +4,7 @@ import { z } from "zod";
 import { formatCurrencyAmount, formatRecipeQuantity } from "@/i18n/format";
 import { ownedChefMenu } from "../support/chef-menu-definition";
 import ar from "../../messages/ar.json" with { type: "json" };
+import fr from "../../messages/fr.json" with { type: "json" };
 
 async function openGuestOrders(page: Page, kind: "service" | "chef" | "grocery" | "transfer" | "categories") {
   const fixture = z.object({ token: z.string().min(1), serviceKey: z.string().min(1) }).strict().parse(JSON.parse(execFileSync(process.execPath,
@@ -61,6 +62,33 @@ test("an Arabic Guest Hub capability orders an approved native service", async (
   await expect(receipt.getByText(total, { exact: true })).toBeVisible();
   await context.setOffline(true);
   await expect(orders).toHaveCount(0);
+});
+
+test("a guest reopens a recorded service request in Arabic and French without a command nonce", async ({ page }) => {
+  test.setTimeout(150000);
+  const { orders } = await openGuestOrders(page, "service");
+  await browseGuestServices(page, orders);
+  await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
+  const review = orders.getByTestId("guest-service-order-review");
+  await review.getByRole("checkbox", { name: ar.GuestServiceOrders.acknowledge }).check();
+  await review.getByRole("button", { name: ar.GuestServiceOrders.submit }).click();
+  await expect(orders.getByTestId("guest-service-order-receipt")).toBeVisible();
+
+  const current = new URL(page.url());
+  const link = current.pathname.split("/").at(-1);
+  for (const [locale, labels] of [["ar", ar.GuestServiceOrders], ["fr", fr.GuestServiceOrders]] as const) {
+    await page.goto(`/${locale}/guest/${link}`);
+    await expect(orders.getByTestId("guest-service-order-receipt")).toHaveCount(0);
+    const response = page.waitForResponse(reply => reply.request().method() === "POST" && reply.url().endsWith("/service-orders/status"));
+    const status = orders.getByTestId("guest-service-order-status");
+    await status.getByRole("button", { name: labels.viewStatus }).click();
+    const reply = await response;
+    expect(reply.status()).toBe(200);
+    expect(reply.request().postData()).toBe("{}");
+    expect(reply.headers()["cache-control"]).toBe("private, no-store");
+    await expect(status.getByRole("listitem")).toHaveCount(1);
+    await expect(status.getByText(labels.orderState.REQUESTED, { exact: true })).toBeVisible();
+  }
 });
 
 test("an Arabic guest can review an approved Chef menu with its listed allergens", async ({ page }) => {
