@@ -13,7 +13,7 @@ import {captureLead,readLead} from "@/modules/crm/application/lead-capture-servi
 import {reviewLeadProfile,admitLeadProfile,readLeadProfileHistory} from "@/modules/crm/application/lead-profile-service";
 import {reviewLeadStage,admitLeadStage,readLeadStageHistory} from "@/modules/crm/application/lead-stage-service";
 import {listLeadWorkspace} from "@/modules/crm/application/lead-workspace-service";
-import {scheduleLeadWorkReminders} from "@/modules/crm/application/lead-work-reminders";
+import {scheduleLeadWorkReminders,tickLeadWorkReminders} from "@/modules/crm/application/lead-work-reminders";
 import {leadReminderContext,leadReminderRoutingKey} from "@/platform/notifications/lead-work-source";
 import {notificationDestination} from "@/platform/notifications/notification";
 import {NotificationRepository} from "@/platform/notifications/notification-repository";
@@ -98,6 +98,48 @@ describe("actual immutable private lead work",()=>{
  it("makes a completed reminder unavailable to the inbox and existing email or push delivery resolver",async()=>{const f=await fixture(),{saved,draft}=await dueReminder(f,{channels:["in_app","email","push"]});await withTenant(db,f.organizationId,tx=>new NotificationRepository(tx,f.organizationId).savePreferences(f.account.id,{in_app:{enabled:true,account:true,operations:true,security:true},email:{enabled:true,account:true,operations:true,security:true},push:{enabled:true,account:true,operations:true}}));expect(await scheduleLeadWorkReminders(f.organizationId,{db})).toEqual({notificationsRequested:1});const channels=await withTenant(db,f.organizationId,tx=>tx.outboxEvent.findMany({where:{type:"notification.channel.requested"}}));expect(channels).toHaveLength(2);for(const event of channels)expect((await withTenant(db,f.organizationId,tx=>resolveNotificationChannel(new NotificationRepository(tx,f.organizationId),channelPayloadSchema.parse(event.payload)))).allowed).toBe(true);await admitLeadWork(f.ctx,await command(f,{...draft,previousRevisionId:saved.id,subjectId:saved.subjectId,previousSubjectRevisionId:saved.id,state:"COMPLETED"}),deps());expect(await withTenant(db,f.organizationId,tx=>leadReminderContext(tx,f.organizationId,saved.id,f.account.id))).toBeNull();expect((await withTenant(db,f.organizationId,tx=>new NotificationRepository(tx,f.organizationId).targets([{kind:"lead_reminder",targetId:saved.id}],f.account.id))).size).toBe(0);for(const event of channels)expect((await withTenant(db,f.organizationId,tx=>resolveNotificationChannel(new NotificationRepository(tx,f.organizationId),channelPayloadSchema.parse(event.payload)))).allowed).toBe(false);expect(await scheduleLeadWorkReminders(f.organizationId,{db})).toEqual({notificationsRequested:0});});
  it("requires the original recipient and organization for every native reminder notice source",async()=>{const f=await fixture(),other=await fixture(),{saved}=await dueReminder(f);expect(await withTenant(db,f.organizationId,tx=>leadReminderContext(tx,f.organizationId,saved.id,other.account.id))).toBeNull();expect(await withTenant(db,other.organizationId,tx=>leadReminderContext(tx,other.organizationId,saved.id,other.account.id))).toBeNull();expect(await withTenant(db,other.organizationId,tx=>new NotificationRepository(tx,other.organizationId).targets([{kind:"lead_reminder",targetId:saved.id}],other.account.id))).toEqual(new Map());});
  it("rolls back notice production and its audit after original edit withdrawal at the real reminder audit boundary",async()=>{const f=await fixture();await dueReminder(f);const original=auditWriter.writeAuditEvent;let changed=false;const spy=vi.spyOn(auditWriter,"writeAuditEvent").mockImplementation(async(tx,event)=>{const result=await original(tx,event);if(!changed&&event.action==="crm.lead_work_reminded"){changed=true;await withdraw(f,"edit");}return result;});try{await expect(scheduleLeadWorkReminders(f.organizationId,{db})).rejects.toThrow("lead_work_conflict");}finally{spy.mockRestore();}expect(changed).toBe(true);expect(await withTenant(db,f.organizationId,async tx=>({inbox:await tx.notification.count(),events:await tx.outboxEvent.count({where:{type:"notification.requested"}}),audits:await tx.auditLog.count({where:{action:"crm.lead_work_reminded"}})}))).toEqual({inbox:0,events:0,audits:0});});
+ it("keeps independent due reminders moving when one recipient loses access during the scheduled tick",async()=>{
+  const f=await fixture();
+  const recipient=await withTenant(db,f.organizationId,async tx=>{
+   const person=await tx.person.create({data:{organizationId:f.organizationId,displayName:"Independent follow-up recipient"}});
+   const account=await tx.userAccount.create({data:{organizationId:f.organizationId,personId:person.id}});
+   const original=await tx.roleAssignment.findUniqueOrThrow({where:{id:f.assignments.view}});
+   const grant=await tx.roleAssignment.create({data:{organizationId:f.organizationId,personId:person.id,userAccountId:account.id,roleId:original.roleId,scopeType:"organization",validFrom:new Date("2020-01-01")}});
+   await new ConfigRuleRepository(tx,f.organizationId).createVersion({key:leadReminderRoutingKey,scopeType:"organization",createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),value:{roles:[],people:[f.person.id,person.id],assigned:false,channels:["in_app"]},reason:"Explicit recipients for independent due CRM reminders"});
+   return {account,grant};
+  });
+  async function reminder(recipientId:string,previousRevisionId:string|null){
+   const draft:LeadWorkDraft={leadId:f.lead.id,previousRevisionId,subjectId:null,previousSubjectRevisionId:null,kind:"REMINDER",state:"OPEN",dueAt:new Date(Date.now()-1000).toISOString(),recipientId,summary:"Actual due owner follow-up"};
+   return admitLeadWork(f.ctx,await command(f,draft),deps());
+  }
+  const first=await reminder(f.account.id,null),middle=await reminder(recipient.account.id,first.id),last=await reminder(f.account.id,middle.id);
+  expect([first.id,middle.id,last.id].sort()).toEqual([first.id,middle.id,last.id]);
+  expect(await withTenant(db,f.organizationId,tx=>leadReminderContext(tx,f.organizationId,middle.id,recipient.account.id))).not.toBeNull();
+  const originalAudit=auditWriter.writeAuditEvent;
+  let withdrawn=false;
+  const spy=vi.spyOn(auditWriter,"writeAuditEvent").mockImplementation(async(tx,event)=>{
+   const result=await originalAudit(tx,event),after=event.after;
+   if(event.action==="crm.lead_work_reminded"&&after&&typeof after==="object"&&"entryId" in after&&after.entryId===middle.id){
+    await withTenant(db,f.organizationId,donor=>donor.roleAssignment.update({where:{id:recipient.grant.id},data:{validTo:new Date("2020-01-02")}}));
+    withdrawn=true;
+   }
+   return result;
+  });
+  try{expect(await tickLeadWorkReminders(f.organizationId,{db})).toEqual({notificationsRequested:2,blocked:"source_changed"});}finally{spy.mockRestore();}
+  expect(withdrawn).toBe(true);
+  expect(await tickLeadWorkReminders(f.organizationId,{db})).toEqual({notificationsRequested:0,blocked:null});
+  const retained=await withTenant(db,f.organizationId,async tx=>({
+   inbox:await tx.notification.findMany({where:{kind:"lead_reminder"},orderBy:{targetId:"asc"},select:{targetId:true,recipientId:true}}),
+   outbox:await tx.outboxEvent.findMany({where:{type:"notification.requested"},orderBy:{idempotencyKey:"asc"},select:{idempotencyKey:true}}),
+   audits:await tx.auditLog.count({where:{action:"crm.lead_work_reminded"}}),
+   reminders:await tx.leadWorkEntry.count({where:{kind:"REMINDER",reminderState:"OPEN"}}),
+  }));
+  expect(retained).toEqual({
+   inbox:[first,last].map(row=>({targetId:row.id,recipientId:f.account.id})),
+   outbox:[first,last].map(row=>({idempotencyKey:"crm.lead.reminder:"+row.id})),
+   audits:2,reminders:3,
+  });
+ });
  it("uses current stored assignments throughout existing private CRM reads and reviews without adding grants",async()=>{
   const f=await fixture(),selected=await withTenant(db,f.organizationId,async tx=>{const person=await tx.person.create({data:{organizationId:f.organizationId,displayName:"Actual conditional lead representative"}}),account=await tx.userAccount.create({data:{organizationId:f.organizationId,personId:person.id}}),role=await tx.role.create({data:{organizationId:f.organizationId,key:"assigned_lead_"+randomUUID(),name:"Existing conditional acquisition grant"}}),permissions=await tx.permission.findMany({where:{organizationId:f.organizationId,key:{in:["lead:view","lead:edit"]}}});expect(permissions).toHaveLength(2);await tx.rolePermission.createMany({data:permissions.map(permission=>({organizationId:f.organizationId,roleId:role.id,permissionId:permission.id}))});await tx.roleAssignment.create({data:{organizationId:f.organizationId,roleId:role.id,userAccountId:account.id,personId:person.id,scopeType:"organization",conditions:{assignedToMe:true},validFrom:new Date("2020-01-01")}});return{person,account};}),actor={organizationId:f.organizationId,actorId:selected.account.id,authContext:{...await authContextForAccount(f.organizationId,selected.account.id,{db}),personId:selected.person.id}};
   await expect(readLead(actor,{leadId:f.lead.id},deps())).rejects.toThrow("lead_unavailable");
