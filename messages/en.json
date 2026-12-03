@@ -1914,7 +1914,7 @@
     "ownerPackage": {
       "subject": "Your property configuration documents: {property}",
       "greeting": "Hello {owner},",
-      "body": "Your property configuration documents are attached in English and French.",
+      "body": "Your property configuration is included in the attached PDFs.",
       "footer": "ALVILLAS"
     }
   },

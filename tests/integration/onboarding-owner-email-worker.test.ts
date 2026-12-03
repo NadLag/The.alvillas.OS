@@ -22,7 +22,7 @@ import {nativeLeadFinancialGuard} from "./support/lead-fixture";
 import {provisionIntegrationRole} from "./support/database-role";
 
 type Fixture=Awaited<ReturnType<typeof nativeOnboardingOwnerPackageFixture>>&{packageId:string};
-type Wire={to:string[];subject:string;tags:Array<{name:string;value:string}>;attachments:Array<{filename:string;content:string}>};
+type Wire={to:string[];subject:string;text:string;html:string;tags:Array<{name:string;value:string}>;attachments:Array<{filename:string;content:string}>};
 let admin:PrismaClient,db:PrismaClient,f:Fixture,storage:Awaited<ReturnType<typeof nativeDocumentObjectFixture>>,financial:Awaited<ReturnType<typeof nativeLeadFinancialGuard>>,provider:ResendEmailProvider;
 const env:NodeJS.ProcessEnv={NODE_ENV:"test",ENCRYPTION_KEYS:"native-owner-worker:"+randomBytes(32).toString("base64"),RESEND_API_KEY:"owned_loopback_only",EMAIL_FROM:"operations@example.test"},organizations:string[]=[],requests:Array<{key:string;body:string;wire:Wire}>=[],accepted=new Map<string,{id:string;body:string}>();
 let dropAcknowledgement=false;
@@ -48,6 +48,12 @@ async function signed(event:OutboxEvent,type:"email.delivered"|"email.bounced",t
 describe("native owner package canonical email worker with actual PostgreSQL and owned HTTP",()=>{
  it("sends both exact archived PDFs, distinguishes acceptance from signed delivery, and replays without another POST",async()=>{
   const saved=await intent(),before=requests.length;await run(saved.event);const row=await delivery(saved.event);expect(row).toMatchObject({status:"ACCEPTED",attemptCount:1,deliveredAt:null});expect(row.providerId).toBeTruthy();expect(requests).toHaveLength(before+1);const wire=requests.at(-1)!.wire;expect(wire.to).toEqual([f.original.validation.facts.owner!.email]);expect(wire.tags).toContainEqual({name:"template",value:"onboarding_owner_package"});
+  expect(saved.pending.locale).toBe("fr");
+  expect(wire.html).toContain('lang="fr"');
+  expect(wire.text).toContain("Anglais (owner-package-en.pdf)");
+  expect(wire.text).toContain("Français (owner-package-fr.pdf)");
+  expect(wire.html).toContain('<li>Français (<bdi dir="ltr">owner-package-fr.pdf</bdi>)</li>');
+  expect(wire.text).not.toContain("owner-package-ar.pdf");
   const original=await withTenant(db,f.organizationId,tx=>tx.ownerOnboardingDelivery.findUniqueOrThrow({where:{id:saved.pending.id}})),plan=original.documentPlan as Array<{locale:string;sha256:string;byteSize:number}>;expect(wire.attachments.map(item=>({filename:item.filename,sha256:createHash("sha256").update(Buffer.from(item.content,"base64")).digest("hex"),byteSize:Buffer.from(item.content,"base64").length}))).toEqual(plan.map(item=>({filename:"owner-package-"+item.locale+".pdf",sha256:item.sha256,byteSize:item.byteSize})));
   expect(await recoverOnboardingOwnerDelivery(f.ctx,{packageId:f.packageId,idempotencyKey:saved.command.idempotencyKey},f.deps)).toMatchObject({delivery:{state:"ACCEPTED",deliveryRecordId:row.id,deliveredAt:null}});expect(await signed(saved.event,"email.delivered")).toBe(true);expect(await recoverOnboardingOwnerDelivery(f.ctx,{packageId:f.packageId,idempotencyKey:saved.command.idempotencyKey},f.deps)).toMatchObject({delivery:{state:"DELIVERED",deliveryRecordId:row.id}});await run(saved.event);expect(requests).toHaveLength(before+1);
  },120000);
