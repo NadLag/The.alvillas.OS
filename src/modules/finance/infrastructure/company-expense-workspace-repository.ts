@@ -22,7 +22,8 @@ export class CompanyExpenseWorkspaceRepository extends CompanyExpenseRepository{
   const table=kind==="INVOICE"?Prisma.sql`supplier_invoice_line`:Prisma.sql`employee_compensation_cost`;
   const links=kind==="INVOICE"?Prisma.sql`company_expense_invoice_link`:Prisma.sql`company_expense_compensation_link`;
   const column=kind==="INVOICE"?Prisma.sql`invoice_line_id`:Prisma.sql`employee_cost_id`;
-  const recognized=kind==="INVOICE"?Prisma.sql`EXISTS(SELECT 1 FROM supplier_invoice_recognition_line r WHERE r.organization_id=s.organization_id AND r.invoice_line_id=s.id)`:
+  const recognized=kind==="INVOICE"?Prisma.sql`EXISTS(SELECT 1 FROM supplier_invoice_recognition_line r WHERE r.organization_id=s.organization_id AND r.invoice_line_id=s.id
+    AND NOT EXISTS(SELECT 1 FROM financial_transaction opposite WHERE opposite.organization_id=r.organization_id AND opposite.reverses_transaction_id=r.transaction_id))`:
    Prisma.sql`EXISTS(SELECT 1 FROM employee_compensation_recognition_line r WHERE r.organization_id=s.organization_id AND r.cost_id=s.id
     AND NOT EXISTS(SELECT 1 FROM financial_transaction opposite WHERE opposite.organization_id=r.organization_id AND opposite.reverses_transaction_id=r.transaction_id))`;
   // Querying labels in the native inspector avoids disclosing a person's name through an unprotected join.

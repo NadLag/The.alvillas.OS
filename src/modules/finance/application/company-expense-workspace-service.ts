@@ -80,7 +80,9 @@ export async function readCompanyExpenseWorkspace(ctx:FinanceActorContext,raw:un
    if(input.kind==="INVOICE"){
     const line=lines.get(candidate.id);if(!line)throw new CompanyExpenseAccessError();const invoiceId=line.revision.invoiceId;
     const source=invoiceSources.get(invoiceId)!;
-    if(!source.existing?.lines.some(row=>row.invoiceLineId===line.id))throw new CompanyExpenseAccessError();
+    const recognition=source.existing?.lines.find(row=>row.invoiceLineId===line.id),journal=source.journals.find(row=>row.id===recognition?.transactionId);
+    if(!recognition||!journal)throw new CompanyExpenseAccessError();
+    if(journal.reversedByTransactions.length)continue;
     items.push({id:line.id,label:line.revision.invoiceNumber,position:line.position,...Money.of(line.amount,line.currency).toJSON(),sourceVersion:latest.get(line.id)?.version??0});
    }else{
     const cost=costs.get(candidate.id);if(!cost)throw new CompanyExpenseAccessError();
