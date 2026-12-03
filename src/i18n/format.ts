@@ -2,7 +2,7 @@ import Decimal from "decimal.js";
 import type { Money } from "@/platform/money/money";
 import type { AppLocale } from "@/i18n/routing";
 
-const defaultTimeZone = "Africa/Casablanca";
+export const defaultTimeZone = "Africa/Casablanca";
 
 /** Canonical calendar date for a configured IANA zone; independent of display locale. */
 export function calendarDateAt(value: Date, timeZone: string): string {
