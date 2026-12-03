@@ -2686,6 +2686,8 @@
     "missingPolicy": "Choose the accounting timezone and reopening limit in Configuration before closing a month.",
     "close": "Close month",
     "reopen": "Reopen for correction",
+    "retryReopen": "Retry the same reopening",
+    "reopenUncertain": "The reopening could not be confirmed. Retry with the original reason and duration.",
     "month": "Month",
     "duration": "Reopening duration (seconds)",
     "durationLimit": "Up to {seconds, number} seconds. The deadline is set when the request is accepted.",

@@ -26,7 +26,9 @@ export function AccountingPeriodForm(props: Props) {
   const [month, setMonth] = useState(props.kind === "close" ? props.month ?? "" : ""), [reason, setReason] = useState("");
   const [duration, setDuration] = useState(""), [error, setError] = useState<Code | null>(null), [pending, startTransition] = useTransition();
   const [requestKey] = useState(props.requestKey);
+  const [reopenUncertain, setReopenUncertain] = useState(false);
   const reopening = props.kind === "reopen";
+  const submitLabel = reopening ? (reopenUncertain ? "retryReopen" : "reopen") : "close";
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (pending) return;
     const common = { expectedVersion: props.expectedVersion, reason, idempotencyKey: requestKey };
@@ -36,9 +38,17 @@ export function AccountingPeriodForm(props: Props) {
     startTransition(async () => {
       try {
         const result = await (props.kind === "reopen" ? reopenAccountingPeriodAction(input) : closeAccountingPeriodAction(input));
-        if (!result.ok) { setError(result.code); return; }
+        if (!result.ok) {
+          if (reopening && result.code === "error") setReopenUncertain(true);
+          else setError(result.code);
+          return;
+        }
+        setReopenUncertain(false);
         router.push(`/${props.locale}/app/finance/periods/${result.data.id}`); router.refresh();
-      } catch { setError("error"); }
+      } catch {
+        if (reopening) setReopenUncertain(true);
+        else setError("error");
+      }
     });
   }
   return <form className="resource-form accounting-period-form" onSubmit={submit} data-testid={reopening ? "accounting-period-reopen" : "accounting-period-close"} aria-busy={pending}>
@@ -47,12 +57,12 @@ export function AccountingPeriodForm(props: Props) {
       {props.kind === "close" ? <label className="field" htmlFor={`${id}-month`}><span>{t("month")}</span>
         <input id={`${id}-month`} type="month" value={month} readOnly={Boolean(props.month)} onChange={event => setMonth(event.target.value)} required data-testid="accounting-period-month" /></label> :
         <label className="field" htmlFor={`${id}-duration`}><span>{t("duration")}</span>
-          <input id={`${id}-duration`} type="number" inputMode="numeric" min={1} max={props.maxSeconds} step={1} value={duration} onChange={event => setDuration(event.target.value)} required data-testid="accounting-period-duration" />
+          <input id={`${id}-duration`} type="number" inputMode="numeric" min={1} max={props.maxSeconds} step={1} value={duration} readOnly={reopenUncertain} onChange={event => setDuration(event.target.value)} required data-testid="accounting-period-duration" />
           <small>{t("durationLimit", { seconds: props.maxSeconds })}</small></label>}
       <label className="field" htmlFor={`${id}-reason`}><span>{t("reason")}</span>
-        <textarea id={`${id}-reason`} minLength={3} maxLength={1000} rows={3} value={reason} onChange={event => setReason(event.target.value)} required data-testid="accounting-period-reason" /></label>
-      <div className="form-actions"><button className="primary-button" type="submit">{t(pending ? "saving" : reopening ? "reopen" : "close")}</button></div>
+        <textarea id={`${id}-reason`} minLength={3} maxLength={1000} rows={3} value={reason} readOnly={reopenUncertain} onChange={event => setReason(event.target.value)} required data-testid="accounting-period-reason" /></label>
+      <div className="form-actions"><button className="primary-button" type="submit">{t(pending ? "saving" : submitLabel)}</button></div>
     </fieldset>
-    {error ? <p className="form-error" role="alert">{t(`errors.${error}`)}</p> : null}
+    {error || reopenUncertain ? <p className="form-error" role="alert">{t(error ? `errors.${error}` : "reopenUncertain")}</p> : null}
   </form>;
 }
