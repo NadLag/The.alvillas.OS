@@ -8,9 +8,8 @@ import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {parseConfigRuleValue} from "@/platform/config/rule-registry";
 import {onboardingActivationCommandSchema,onboardingActivationOrderedReviewSchema,onboardingActivationReviewSchema} from "@/modules/onboarding/domain/onboarding-activation";
 import type {OnboardingActivationPolicy} from "@/modules/onboarding/domain/onboarding-activation-policy";
-import {nativeOnboardingActivationFixture} from "../integration/support/onboarding-activation-fixture";
 import {e2eEmail,ensureE2EAccount,waitForE2EAdminLoginWindow,completeE2EAdminMfa} from "./support/auth";
-import {prepareNativeActivationBrowserFixture,completeNativeActivationBrowserFixture} from "./support/onboarding-activation-fixture";
+import {prepareNativeActivationApprovalBrowserFixture,prepareNativeActivationBrowserFixture,completeNativeActivationBrowserFixture} from "./support/onboarding-activation-fixture";
 import {nativeLeadBrowserFinancial,privateNativeLeadBrowserStorage} from "./support/crm-document-fixtures";
 import {acknowledgementBarrier} from "./support/acknowledgement-barrier";
 import {forwardBrowserPostOnce,postBrowserJsonOnce} from "./support/forward-browser-post";
@@ -27,11 +26,6 @@ test("Actual activation approval shows the approved nondefault effect order",asy
  try{
   await ensureE2EAccount(email,password,{permissionKeys:["onboarding:view"],page});
   const account=await withTenant(db,bootstrapOrganizationId,tx=>tx.userAccount.findUniqueOrThrow({where:{organizationId_email:{organizationId:bootstrapOrganizationId,email}},select:{id:true}}));
-  const fixture=await nativeOnboardingActivationFixture(db,db,process.env,true,{
-   organizationId:bootstrapOrganizationId,accountId:account.id,canonicalAgreementStatus:"ACTIVE",
-   canonicalPropertyInput:{name:"Approved ordered activation "+randomUUID(),addressLine1:"Synthetic activation review address",city:"Marrakech",propertyType:"VILLA",bedrooms:3,bathrooms:2,maxGuests:6,photoUrls:["https://property-images.example.test/activation-plan.jpg"],onboardingProfile:{headline:"Synthetic ordered activation",houseRules:[]}},
-  },undefined,undefined,effectOrder);
-  const {sessionId}=fixture.review,{propertyId}=fixture.activationDraft.target;
   await page.goto("/en/login");
   await waitForE2EAdminLoginWindow(page,email);
   await page.getByTestId("login-email").fill(email);
@@ -39,15 +33,20 @@ test("Actual activation approval shows the approved nondefault effect order",asy
   await page.getByTestId("login-submit").click();
   await completeE2EAdminMfa(page,email);
   await expect(page).toHaveURL(/\/en\/app/u);
+  const origin=new URL(page.url()).origin,fixture=await prepareNativeActivationApprovalBrowserFixture({
+   organizationId:bootstrapOrganizationId,accountId:account.id,origin,effectOrder,output:info.outputPath("native-activation-approval.private.json"),
+  }),{sessionId,propertyId,reviewRevisionId}=fixture;
+  const draft={sessionId,previousRevisionId:reviewRevisionId,step:"ACTIVATE",target:{mode:"BACKGROUND",propertyId}};
+  await expect(page).toHaveURL(/\/en\/app/u);
   await page.goto(`/en/app/onboarding?session=${sessionId}&step=ACTIVATE`);
   const form=page.getByTestId("onboarding-activation-form");
   await expect(form).toBeVisible();
-  const headers={origin:new URL(page.url()).origin,"x-alvillas-onboarding-scope":bootstrapOrganizationId+"."+account.id};
-  const legacy=await postBrowserJsonOnce(page,"/api/onboarding/activation/review",{headers,data:fixture.activationDraft});
+  const headers={origin,"x-alvillas-onboarding-scope":bootstrapOrganizationId+"."+account.id};
+  const legacy=await postBrowserJsonOnce(page,"/api/onboarding/activation/review",{headers,data:draft});
   expect(legacy.status()).toBe(200);
   const reviewed=onboardingActivationReviewSchema.parse(await legacy.json());
-  expect(reviewed.draft).toEqual(fixture.activationDraft);
-  const ordered=await postBrowserJsonOnce(page,"/api/onboarding/activation/review",{headers,data:{...fixture.activationDraft,includeEffectOrder:true}});
+  expect(reviewed.draft).toEqual(draft);
+  const ordered=await postBrowserJsonOnce(page,"/api/onboarding/activation/review",{headers,data:{...draft,includeEffectOrder:true}});
   expect(ordered.status()).toBe(200);
   expect(onboardingActivationOrderedReviewSchema.parse(await ordered.json())).toEqual({...reviewed,effectOrder});
   await form.getByRole("textbox").fill("Approve the configured effect order");
@@ -61,7 +60,7 @@ test("Actual activation approval shows the approved nondefault effect order",asy
   await expect(tracking.getByRole("listitem")).toHaveCount(effectOrder.length);
   await withTenant(db,bootstrapOrganizationId,async tx=>{
    const runs=await tx.propertyOnboardingActivationRequest.findMany({where:{sessionId}});
-   expect(runs).toMatchObject([{reviewRevisionId:fixture.review.id,policySnapshot:{value:{activation:{effects:effectOrder}}}}]);
+   expect(runs).toMatchObject([{reviewRevisionId,policySnapshot:{value:{activation:{effects:effectOrder}}}}]);
    expect(await tx.propertyOnboardingRevision.count({where:{sessionId,step:"ACTIVATE"}})).toBe(0);
    expect(await tx.property.findUniqueOrThrow({where:{id:propertyId},select:{status:true}})).toEqual({status:"DRAFT"});
   });

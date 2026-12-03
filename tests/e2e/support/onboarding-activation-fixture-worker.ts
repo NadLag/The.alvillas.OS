@@ -11,7 +11,7 @@ import {withTenant} from "@/platform/db/tenant";
 import {OutboxRepository} from "@/platform/events/outbox-repository";
 import {OnboardingRepository} from "@/modules/onboarding/infrastructure/onboarding-repository";
 import {OnboardingActivationRepository} from "@/modules/onboarding/infrastructure/onboarding-activation-repository";
-import {onboardingActivationPolicySchema} from "@/modules/onboarding/domain/onboarding-activation-policy";
+import {onboardingActivationEffectOrderSchema,onboardingActivationPolicySchema} from "@/modules/onboarding/domain/onboarding-activation-policy";
 import {executeOnboardingActivationJob} from "@/modules/onboarding/application/onboarding-activation-jobs";
 import {completeActivationOwnerPackage} from "@/modules/onboarding/application/onboarding-activation-owner-effects";
 import {ResendEmailProvider,type HttpTransport} from "@/platform/providers/real";
@@ -19,9 +19,14 @@ import {deliverEmail} from "@/platform/notifications/email-delivery-service";
 import {verifyDigestReceipt} from "@/platform/email/digest-receipt";
 import {recordDigestReceipt} from "@/platform/notifications/digest-service";
 import {nativeOnboardingActivationPreparedEffectsFixture} from "../../integration/support/onboarding-activation-effects-fixture";
+import {nativeOnboardingActivationFixture} from "../../integration/support/onboarding-activation-fixture";
 import {documentFixtureObjects} from "./document-fixture-objects";
 
-const common={organizationId:z.uuid(),accountId:z.uuid(),origin:z.url(),output:z.string().min(1)},input=z.discriminatedUnion("mode",[z.object({...common,mode:z.literal("prepare")}).strict(),z.object({...common,mode:z.literal("complete"),sessionId:z.uuid(),idempotencyKey:z.uuid()}).strict()]).parse(JSON.parse(process.argv[2]??"null")),database=new URL(process.env.DATABASE_URL??"invalid:"),server=new URL(input.origin);
+const common={organizationId:z.uuid(),accountId:z.uuid(),origin:z.url(),output:z.string().min(1)},input=z.discriminatedUnion("mode",[
+ z.object({...common,mode:z.literal("prepare")}).strict(),
+ z.object({...common,mode:z.literal("prepareApproval"),effectOrder:onboardingActivationEffectOrderSchema}).strict(),
+ z.object({...common,mode:z.literal("complete"),sessionId:z.uuid(),idempotencyKey:z.uuid()}).strict(),
+]).parse(JSON.parse(process.argv[2]??"null")),database=new URL(process.env.DATABASE_URL??"invalid:"),server=new URL(input.origin);
 if(process.env.VERCEL||process.env.VERCEL_ENV||!["127.0.0.1","localhost"].includes(database.hostname)||!["127.0.0.1","localhost"].includes(server.hostname)||server.origin!==input.origin||!(database.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&database.pathname==="/alvillas_os")||!resolve(input.output).startsWith(resolve(process.cwd())+sep))throw Error("Owned native activation browser fixture process required");
 const db=new PrismaClient(),dependencies={db,env:process.env,objects:documentFixtureObjects(input.origin,{write:true}),requestId:randomUUID()};
 async function acknowledgeEmail(){
@@ -33,7 +38,14 @@ async function confirmSignedDelivery(){const accepted=await withTenant(db,input.
 let run:Awaited<ReturnType<OnboardingActivationRepository["byNonce"]>>;
 try{
  const migrations=await db.$queryRaw<Array<{count:number}>>`SELECT count(*)::int AS count FROM _prisma_migrations WHERE migration_name='20261113093000_native_onboarding_activation_job_continuations' AND finished_at IS NOT NULL AND rolled_back_at IS NULL`;assert.equal(migrations[0].count,1);
- if(input.mode==="prepare"){
+ if(input.mode==="prepareApproval"){
+  const f=await nativeOnboardingActivationFixture(db,db,process.env,true,{
+   organizationId:input.organizationId,accountId:input.accountId,canonicalAgreementStatus:"ACTIVE",
+   canonicalPropertyInput:{name:"Approved ordered activation "+randomUUID(),addressLine1:"Synthetic activation review address",city:"Marrakech",propertyType:"VILLA",bedrooms:3,bathrooms:2,maxGuests:6,photoUrls:["https://property-images.example.test/activation-plan.jpg"],onboardingProfile:{headline:"Synthetic ordered activation",houseRules:[]}},
+  },undefined,undefined,input.effectOrder);
+  const {propertyId}=f.activationDraft.target,property=await withTenant(db,f.organizationId,tx=>tx.property.findUniqueOrThrow({where:{id:propertyId},select:{name:true}}));
+  await writeFile(input.output,JSON.stringify({organizationId:f.organizationId,accountId:f.account.id,sessionId:f.review.sessionId,reviewRevisionId:f.review.id,propertyId,propertyName:property.name}),{flag:"wx"});
+ }else if(input.mode==="prepare"){
   const f=await nativeOnboardingActivationPreparedEffectsFixture(db,db,process.env,{objects:dependencies.objects},{organizationId:input.organizationId,accountId:input.accountId,canonicalAgreementStatus:"ACTIVE",canonicalPropertyInput:{name:"Actual private queued activation villa "+randomUUID(),addressLine1:"Original approved activation address",city:"Marrakech",propertyType:"VILLA",bedrooms:3,bathrooms:2,maxGuests:6,photoUrls:["https://property-images.example.test/native-activation-villa.jpg"],onboardingProfile:{headline:"Actual approved queued activation villa",houseRules:[]}}},{max_attempts:3,backoff_seconds:1});
   await writeFile(input.output,JSON.stringify({organizationId:f.organizationId,accountId:f.account.id,sessionId:f.review.sessionId,reviewRevisionId:f.review.id,propertyId:f.review.propertyId,propertyName:f.original.validation.facts.property!.name}),{flag:"wx"});
  }else{
