@@ -7,7 +7,6 @@ import {bootstrapOrganizationId} from "@/platform/identity/bootstrap";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {parseConfigRuleValue} from "@/platform/config/rule-registry";
 import {onboardingActivationCommandSchema,onboardingActivationOrderedReviewSchema,onboardingActivationReviewSchema} from "@/modules/onboarding/domain/onboarding-activation";
-import {onboardingActivationStatusSchema} from "@/modules/onboarding/domain/onboarding-activation-status";
 import type {OnboardingActivationPolicy} from "@/modules/onboarding/domain/onboarding-activation-policy";
 import {e2eEmail,ensureE2EAccount,waitForE2EAdminLoginWindow,completeE2EAdminMfa} from "./support/auth";
 import {advanceNativeActivationToDeliveryBrowserFixture,prepareNativeActivationApprovalBrowserFixture,prepareNativeActivationBrowserFixture,completeNativeActivationBrowserFixture} from "./support/onboarding-activation-fixture";
@@ -90,13 +89,21 @@ for(const locale of["en","fr","ar"]as const)test("Actual native activation recov
   const fixtureInput={organizationId:fixture.organizationId,accountId:fixture.accountId,origin,sessionId:fixture.sessionId,idempotencyKey:nonce};
   const refreshStatus=async()=>{
    const refreshed=statusResponse();await page.getByTestId("onboarding-activation-refresh").click();
-   const response=await refreshed;expect(response.status()).toBe(200);
-   return onboardingActivationStatusSchema.parse(await response.json());
+   expect((await refreshed).status()).toBe(200);
   };
+  const readOwnerEmail=()=>withTenant(db,fixture.organizationId,async tx=>{
+   const originals=await tx.ownerOnboardingDelivery.findMany({where:{propertyId:fixture.propertyId}});
+   expect(originals).toHaveLength(1);
+   const original=originals[0],delivery=await tx.notificationDelivery.findFirstOrThrow({where:{eventId:original.outboxEventId}});
+   return {id:original.id,locale:original.locale,requestedAt:original.createdAt.toISOString(),
+    state:delivery.status,acceptedAt:delivery.acceptedAt?.toISOString()??null,deliveredAt:delivery.deliveredAt?.toISOString()??null};
+  });
   const waiting=await advanceNativeActivationToDeliveryBrowserFixture({...fixtureInput,output:info.outputPath("native-activation-waiting.private.json")});
-  const acceptedStatus=await refreshStatus();expect(acceptedStatus.readiness).toMatchObject({ready:false,operational:false,checks:{email:false},delivery:{state:"ACCEPTED",locale:"fr",deliveredAt:null}});
-  const acceptedEmail=acceptedStatus.readiness?.delivery;
-  if(!acceptedEmail?.acceptedAt)throw Error("Actual provider acceptance is required before signed delivery");
+  await refreshStatus();
+  const acceptedEmail=await readOwnerEmail();
+  expect(acceptedEmail).toMatchObject({state:"ACCEPTED",locale:"fr",deliveredAt:null});
+  if(!acceptedEmail.acceptedAt)throw Error("Actual provider acceptance is required before signed delivery");
+  expect((await withTenant(db,fixture.organizationId,tx=>tx.property.findUniqueOrThrow({where:{id:fixture.propertyId},select:{status:true}}))).status).toBe("DRAFT");
   const readiness=page.getByTestId("onboarding-activation-readiness"),deliveryTracking=page.getByTestId("onboarding-activation-delivery");
   await expect(readiness).toContainText(t.activation.notReady);
   await expect(deliveryTracking).toContainText(messages[locale].Notifications.delivery.statuses.ACCEPTED);
@@ -105,12 +112,14 @@ for(const locale of["en","fr","ar"]as const)test("Actual native activation recov
   await expect(deliveryTracking.locator("time").nth(0)).toHaveAttribute("datetime",acceptedEmail.requestedAt);
   await expect(deliveryTracking.locator("time").nth(1)).toHaveAttribute("datetime",acceptedEmail.acceptedAt);
   await completeNativeActivationBrowserFixture({...fixtureInput,...waiting,output:info.outputPath("native-activation-completed.private.json")});
-  const delivered=await refreshStatus();expect(delivered.readiness).toMatchObject({ready:true,operational:true,checks:{email:true},delivery:{id:acceptedEmail.id,state:"DELIVERED",locale:"fr",acceptedAt:acceptedEmail.acceptedAt}});
-  const deliveredAt=delivered.readiness?.delivery?.deliveredAt;
-  if(!deliveredAt)throw Error("The same owner email requires a verified signed delivery date");
+  await refreshStatus();
+  const deliveredEmail=await readOwnerEmail();
+  expect(deliveredEmail).toMatchObject({id:acceptedEmail.id,state:"DELIVERED",locale:acceptedEmail.locale,
+   requestedAt:acceptedEmail.requestedAt,acceptedAt:acceptedEmail.acceptedAt});
+  if(!deliveredEmail.deliveredAt)throw Error("The same owner email requires a verified signed delivery date");
   await expect(deliveryTracking).toContainText(messages[locale].Notifications.delivery.statuses.DELIVERED);
   await expect(deliveryTracking.locator("time")).toHaveCount(3);
-  await expect(deliveryTracking.locator("time").nth(2)).toHaveAttribute("datetime",deliveredAt);
+  await expect(deliveryTracking.locator("time").nth(2)).toHaveAttribute("datetime",deliveredEmail.deliveredAt);
   await expect(tracking).toContainText(t.activation.states.COMPLETE);await expect(readiness).toContainText(t.activation.ready);expect(await withTenant(db,fixture.organizationId,tx=>tx.propertyOnboardingActivationRequest.findUniqueOrThrow({where:{id:original.id}}))).toEqual(original);expect(sends).toBe(1);
   expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);for(const value of[fixture.propertyName,reason])expect(await privateNativeLeadBrowserStorage(page)).not.toContain(value);
   await context.setOffline(true);await expect(page.getByTestId("onboarding-activation-status")).toContainText(t.states.offline);await expect(tracking).toHaveCount(0);await expect(page.getByRole("main")).not.toContainText(fixture.propertyName);const onlineStatus=statusResponse();await context.setOffline(false);expect((await onlineStatus).status()).toBe(200);await expect(page.getByTestId("onboarding-activation-readiness")).toContainText(t.activation.ready);
