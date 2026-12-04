@@ -5,7 +5,9 @@ import {
   reverseAirbnbSettlement
 } from "@/modules/finance/application/airbnb-settlement-service";
 import {
+  allocateAirbnbSettlement,
   buildActualAirbnbReceiptPostings,
+  buildAirbnbReceiptCommissionPostings,
   buildExpectedAirbnbSettlementPostings,
   parseAirbnbSettlementCsv,
   settlementVariance
@@ -168,6 +170,25 @@ HMABC123,PO-100,TX-100,MAD,5500.00,300.00,5200.00,5150.00,Bank fee,Review payout
       ["DEBIT", "VARIANCE", "50.00"],
       ["CREDIT", "OTA_SETTLEMENT", "5200.00"]
     ]);
+  });
+
+  it("allocates Airbnb owner claims and receipt commissions from the original owner snapshots", () => {
+    const gross = Money.of("5500.00", "MAD"), fee = Money.of("300.00", "MAD"), expectedPayout = gross.subtract(fee);
+    const allocations = allocateAirbnbSettlement(gross, fee, [
+      { id: "snapshot-a", ownerId: "owner-a", shareBps: 6000, configRuleId: "agreement-a", commissionRateBps: 1750, commissionBasis: "NET_OF_OTA_FEES", accrualEvent: "ON_RECEIPT" },
+      { id: "snapshot-b", ownerId: "owner-b", shareBps: 4000, configRuleId: "agreement-b", commissionRateBps: 1250, commissionBasis: "GROSS_ACCOMMODATION", accrualEvent: "ON_CHECKOUT" }
+    ]);
+    const expected = buildExpectedAirbnbSettlementPostings({ grossAmount: gross, platformFee: fee, expectedPayout, allocations,
+      otaClearingAccountId: "clearing", ownerPayableAccountId: "owners", dimensions: { reservation_id: "original" } });
+    expect(expected.filter(posting => posting.ledgerAccountId === "owners").map(posting => [posting.bucket, posting.amount.toJSON().amount, posting.dimensions.owner_id])).toEqual([
+      ["OTA_FEE", "180.00", "owner-a"], ["OWNER_REVENUE", "3300.00", "owner-a"],
+      ["OTA_FEE", "120.00", "owner-b"], ["OWNER_REVENUE", "2200.00", "owner-b"]
+    ]);
+    const commission = buildAirbnbReceiptCommissionPostings({ allocations, ownerPayableAccountId: "owners", commissionRevenueAccountId: "commission", dimensions: { reservation_id: "original" } });
+    expect(commission.map(posting => [posting.ledgerAccountId, posting.side, posting.amount.toJSON().amount, posting.dimensions.commission_snapshot_id])).toEqual([
+      ["owners", "DEBIT", "546.00", "snapshot-a"], ["commission", "CREDIT", "546.00", "snapshot-a"]
+    ]);
+    expect(() => assertFinancePostingsBalanced(commission)).not.toThrow();
   });
 });
 

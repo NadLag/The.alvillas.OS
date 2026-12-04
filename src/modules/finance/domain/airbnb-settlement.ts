@@ -2,7 +2,10 @@ import { parseCsv as parseCsvRecords } from "@/platform/imports/csv";
 import Decimal from "decimal.js";
 import { z } from "zod";
 import {
+  allocateGrossRevenueByOwnerShare,
   assertFinancePostingsBalanced,
+  calculateOwnerCommission,
+  type PropertyOwnerShare,
   type FinancePostingDraft
 } from "@/modules/finance/domain/reservation-revenue";
 import { Money } from "@/platform/money/money";
@@ -209,6 +212,43 @@ export function settlementVariance(expected: Money, actual: Money): Money {
   return Money.of(expected.amount.minus(actual.amount).abs(), expected.currency);
 }
 
+export type AirbnbCommissionSnapshot = Pick<PropertyOwnerShare, "ownerId" | "shareBps"> & {
+  id: string;
+  configRuleId: string | null;
+  commissionRateBps: number;
+  commissionBasis: string;
+  accrualEvent: string;
+};
+
+export function allocateAirbnbSettlement(gross: Money, fee: Money, snapshots: readonly AirbnbCommissionSnapshot[]) {
+  const owners = snapshots.map(snapshot => ({ ...snapshot, ownerName: snapshot.ownerId }));
+  const grossShares = allocateGrossRevenueByOwnerShare(gross, owners);
+  const feeShares = allocateGrossRevenueByOwnerShare(fee, owners);
+  return grossShares.map((share, index) => ({ ...snapshots[index], gross: share.grossAmount, fee: feeShares[index].grossAmount }));
+}
+
+export function buildAirbnbReceiptCommissionPostings(input: {
+  allocations: ReturnType<typeof allocateAirbnbSettlement>;
+  ownerPayableAccountId: string;
+  commissionRevenueAccountId: string;
+  dimensions: Record<string, unknown>;
+}): FinancePostingDraft[] {
+  return input.allocations.flatMap(allocation => {
+    if (!allocation.configRuleId || allocation.accrualEvent !== "ON_RECEIPT" || allocation.commissionRateBps === 0) return [];
+    if (allocation.commissionBasis !== "GROSS_ACCOMMODATION" && allocation.commissionBasis !== "NET_OF_OTA_FEES") return [];
+    const base = allocation.commissionBasis === "NET_OF_OTA_FEES" ? allocation.gross.subtract(allocation.fee) : allocation.gross;
+    if (!base.amount.gt(0)) return [];
+    const amount = calculateOwnerCommission({ ownerGrossAmount: base, commissionRateBps: allocation.commissionRateBps });
+    if (!amount.amount.gt(0)) return [];
+    const dimensions = { ...input.dimensions, owner_id: allocation.ownerId, commission_snapshot_id: allocation.id,
+      commission_rate_bps: allocation.commissionRateBps, commission_basis: allocation.commissionBasis };
+    return [
+      { ledgerAccountId: input.ownerPayableAccountId, side: "DEBIT", amount, bucket: "COMMISSION", dimensions: { ...dimensions, posting_kind: "owner_commission" } },
+      { ledgerAccountId: input.commissionRevenueAccountId, side: "CREDIT", amount, bucket: "COMMISSION", dimensions: { ...dimensions, posting_kind: "alvillas_commission_revenue" } }
+    ];
+  });
+}
+
 export function buildExpectedAirbnbSettlementPostings(input: {
   otaClearingAccountId: string;
   ownerPayableAccountId: string;
@@ -216,6 +256,7 @@ export function buildExpectedAirbnbSettlementPostings(input: {
   platformFee: Money;
   expectedPayout: Money;
   dimensions: Record<string, unknown>;
+  allocations?: ReturnType<typeof allocateAirbnbSettlement>;
 }): FinancePostingDraft[] {
   const postings: FinancePostingDraft[] = [
     {
@@ -227,30 +268,20 @@ export function buildExpectedAirbnbSettlementPostings(input: {
         ...input.dimensions,
         posting_kind: "airbnb_expected_payout"
       }
-    },
-    {
-      ledgerAccountId: input.ownerPayableAccountId,
-      side: "CREDIT",
-      amount: input.grossAmount,
-      bucket: "OWNER_REVENUE",
-      dimensions: {
-        ...input.dimensions,
-        posting_kind: "airbnb_owner_revenue"
-      }
     }
   ];
 
-  if (input.platformFee.amount.gt(0)) {
-    postings.splice(1, 0, {
-      ledgerAccountId: input.ownerPayableAccountId,
-      side: "DEBIT",
-      amount: input.platformFee,
-      bucket: "OTA_FEE",
-      dimensions: {
-        ...input.dimensions,
-        posting_kind: "airbnb_platform_fee"
-      }
-    });
+  const allocations = input.allocations?.length ? input.allocations : [{ ownerId: undefined, id: undefined, gross: input.grossAmount, fee: input.platformFee }];
+  for (const allocation of allocations) {
+    const dimensions = { ...input.dimensions, ...(allocation.ownerId ? { owner_id: allocation.ownerId, commission_snapshot_id: allocation.id } : {}) };
+    if (allocation.fee.amount.gt(0)) {
+      postings.push({ ledgerAccountId: input.ownerPayableAccountId, side: "DEBIT", amount: allocation.fee, bucket: "OTA_FEE",
+        dimensions: { ...dimensions, posting_kind: "airbnb_platform_fee" } });
+    }
+    if (allocation.gross.amount.gt(0)) {
+      postings.push({ ledgerAccountId: input.ownerPayableAccountId, side: "CREDIT", amount: allocation.gross, bucket: "OWNER_REVENUE",
+        dimensions: { ...dimensions, posting_kind: "airbnb_owner_revenue" } });
+    }
   }
 
   assertFinancePostingsBalanced(postings);

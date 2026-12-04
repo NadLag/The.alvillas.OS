@@ -1,7 +1,9 @@
 import { headers } from "next/headers";
 import type { Prisma } from "@prisma/client";
 import {
+  allocateAirbnbSettlement,
   buildActualAirbnbReceiptPostings,
+  buildAirbnbReceiptCommissionPostings,
   buildExpectedAirbnbSettlementPostings,
   parseAirbnbSettlementCsv,
   parseImportAirbnbSettlementCsvInput,
@@ -441,13 +443,16 @@ export async function importAirbnbSettlementCsv(
         importedBy: ctx.actorId
       });
       const postingDimensions = dimensions({ settlementId: settlement.id, reservation, row });
+      const allocations = reservation.commissionSnapshots.length ?
+        allocateAirbnbSettlement(amounts.grossAmount, amounts.platformFee, reservation.commissionSnapshots) : [];
       const expectedPostings = buildExpectedAirbnbSettlementPostings({
         otaClearingAccountId: otaClearing.id,
         ownerPayableAccountId: ownerPayable.id,
         grossAmount: amounts.grossAmount,
         platformFee: amounts.platformFee,
         expectedPayout: amounts.expectedPayout,
-        dimensions: postingDimensions
+        dimensions: postingDimensions,
+        allocations
       });
       const financeTarget = { type: "financial_transaction" as const, organizationId: ctx.organizationId,
         propertyId: reservation.propertyId, reservationId: reservation.id, dataClass: "financial" as const };
@@ -472,6 +477,14 @@ export async function importAirbnbSettlementCsv(
         actualReceipt: amounts.actualReceipt,
         dimensions: postingDimensions
       });
+      if (amounts.actualReceipt.amount.gt(0) && allocations.some(allocation => allocation.configRuleId && allocation.commissionRateBps > 0 &&
+        allocation.accrualEvent === "ON_RECEIPT" && ["GROSS_ACCOMMODATION", "NET_OF_OTA_FEES"].includes(allocation.commissionBasis))) {
+        const commissionRevenue = await repository.ensureLedgerAccount({ code: "ALVILLAS_COMMISSION_REVENUE", name: "ALVILLAS commission revenue",
+          accountType: "ALVILLAS_OWN", normalSide: "CREDIT" });
+        assertLedgerAccount(commissionRevenue, { accountType: "ALVILLAS_OWN", normalSide: "CREDIT" });
+        receiptPostings.push(...buildAirbnbReceiptCommissionPostings({ allocations, ownerPayableAccountId: ownerPayable.id,
+          commissionRevenueAccountId: commissionRevenue.id, dimensions: postingDimensions }));
+      }
       const receiptTransaction = await repository.createFinancialTransaction({
         reference: `${reservation.reference}:AIRBNB_RECEIPT:${row.sourceTransactionId}`,
         occurredAt: new Date(),
