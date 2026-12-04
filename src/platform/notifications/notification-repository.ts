@@ -1,3 +1,7 @@
+import { SupplierAlertRepository } from "@/modules/finance/infrastructure/supplier-alert-repository";
+import { canReadSupplierAlert, supplierAlertResource } from "@/modules/finance/domain/supplier-alert";
+import { AssetRepository } from "@/modules/assets/infrastructure/asset-repository";
+import { canReadAssetWarrantyAlert } from "@/modules/assets/domain/warranty-alerts";
 import {leadReminderContext} from "./lead-work-source";
 import type { Notification, OutboxEvent } from "@prisma/client";
 import type { TenantTransaction } from "@/platform/db/tenant";
@@ -110,7 +114,8 @@ export class NotificationRepository {
     const approval = input.kind === "approval_requested" ? await this.tx.approvalRequest.findFirst({ where: { organizationId: this.organizationId, id: input.targetId },
       include: { recipients: true, financialStages: { orderBy: { position: "asc" }, include: { recipients: true } } } }) : null;
     const stage = approval?.financialStages.find(stage => stage.state === "PENDING");
-    if ((approval?.expenseId||approval?.invoiceSubmissionId||approval?.employeeSubmissionId||approval?.payoutId) && (!stage || approval.state !== "PENDING")) return this.finish(event.id, batch);
+    if ((approval?.expenseId || approval?.invoiceSubmissionId || approval?.employeeSubmissionId || approval?.maintenanceEstimateId || approval?.payoutId) &&
+        (!stage || approval.state !== "PENDING")) return this.finish(event.id, batch);
     const approvalRecipients = stage?.recipients ?? approval?.recipients;
     const routingKey = JSON.stringify([input.kind, target.propertyId, event.occurredAt]);
     let routing:NotificationRouting;
@@ -146,6 +151,9 @@ export class NotificationRepository {
       if(input.kind==="receivable_reminder"&&!canReadReceivableReminder(ctx,target,current!.now))continue;
       if(input.kind==="ledger_integrity_failed"&&!canReadLedgerIntegrityFailure(ctx,target,current!.now))continue;
       if (!identity && !current&&securityEnrollment({ ...candidate, roleAssignments: assignments }, observation!.now).setupRequired) continue;
+      if ((input.kind === "supplier_prices_changed" || input.kind === "supplier_performance_alert") &&
+        !canReadSupplierAlert(ctx, input.kind, target, observation?.now)) continue;
+      if (input.kind === "asset_warranty_expiring" && !canReadAssetWarrantyAlert(ctx, target, observation?.now)) continue;
       if (!identity && !authorizeApprovalResource(ctx, "view", target,current?.now ?? observation?.now)) continue;
       if (approval && !authorizeApprovalResource(ctx, "approve", target, current?.now ?? observation?.now) && !authorizeApprovalResource(ctx, "reject", target, current?.now ?? observation?.now)) continue;
       for (const channel of ["email", "push"] as const) {
@@ -433,7 +441,7 @@ export class NotificationRepository {
     ] });
     // A financial failure audience is configured explicitly. Reading its form
     // must not persist an invalid empty rule or invent recipients/channels.
-    if (kind === "ledger_integrity_failed" || kind === "lead_reminder") return resolved ? (kind === "ledger_integrity_failed" ? ledgerIntegrityRoutingSchema : explicitNotificationRoutingSchema).parse(resolved.parsedValue) : { roles: [], people: [], assigned: false, channels: [] };
+    if (kind === "ledger_integrity_failed" || kind === "lead_reminder" || kind === "asset_warranty_expiring" || kind === "supplier_prices_changed" || kind === "supplier_performance_alert") return resolved ? (kind === "ledger_integrity_failed" ? ledgerIntegrityRoutingSchema : explicitNotificationRoutingSchema).parse(resolved.parsedValue) : { roles: [], people: [], assigned: false, channels: [] };
     if (!resolved) {
       // A single tenant lock makes concurrent first-use initialization retry-safe.
       await this.tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId + key}, 0))::text`);
@@ -543,6 +551,20 @@ export class NotificationRepository {
       propertyId: task.propertyId, region: task.property.regionId, city: task.property.cityId,
       status: task.state, assignedUserAccountId: task.assignedToUserAccountId
     }]));
+    const alerts = new SupplierAlertRepository(this.tx, this.organizationId);
+    const [prices, contractors] = await Promise.all([
+      alerts.prices(new Date(), undefined, rows.filter(row => row.kind === "supplier_prices_changed").map(row => row.targetId)),
+      alerts.contractors(new Date(), undefined, rows.filter(row => row.kind === "supplier_performance_alert").map(row => row.targetId))
+    ]);
+    for (const row of [...prices, ...contractors]) targets.set(row.id, {
+      ...supplierAlertResource(this.organizationId, row), notificationEventId: row.id
+    });
+    const warrantyIds = rows.filter(row => row.kind === "asset_warranty_expiring").map(row => row.targetId);
+    for (const row of await new AssetRepository(this.tx, this.organizationId).warrantyTargets(warrantyIds)) {
+      targets.set(row.referenceId, { type: "asset", id: row.assetId, organizationId: this.organizationId,
+        notificationEventId: row.referenceId,
+        propertyId: row.propertyId, city: row.cityId, region: row.regionId, dataClass: "operational" });
+    }
     for (const row of rows) if (row.kind === "language_updated" || row.kind === "security_session_revoked") targets.set(row.targetId, { type: "identity", organizationId: this.organizationId, id: row.targetId });
     if(readerId)for(const row of rows)if(row.kind==="lead_reminder"){const source=await leadReminderContext(this.tx,this.organizationId,row.targetId,readerId);if(source)targets.set(row.targetId,source.target);}
     if (readerId) for (const row of rows) if (row.kind === "document_expiring") {
@@ -561,7 +583,7 @@ export class NotificationRepository {
       include:approvalInclude }) : [];
     const approvalReader = readerId && approvals.some(row => row.invoiceSubmissionId||row.employeeSubmissionId||row.payoutId) ? await authContextForAccountInTransaction(this.tx, this.organizationId, readerId) : null;
     for (const row of approvals) {
-      if(row.employeeSubmission?.withdrawal)continue;
+      if (row.employeeSubmission?.withdrawal || row.maintenanceEstimate?.workOrder.task.archivedAt) continue;
       const lineSource=Boolean(row.invoiceSubmissionId||row.employeeSubmissionId),active = row.financialStages.find(stage => stage.state === "PENDING");
       const owned = readerId ? row.financialStages.filter(stage => stage.recipients.some(recipient => recipient.userAccountId === readerId) &&
         (!lineSource || approvalReader && authorizeApprovalResource(approvalReader, "view", approvalResource(row, stage.ownerId, stage)))) : [];
@@ -617,7 +639,9 @@ export class NotificationRepository {
     const row = await this.tx.approvalRequest.findFirst({ where: { organizationId: this.organizationId, id: approvalId },
       include: { employeeSubmission:{select:{withdrawal:true}},recipients: true, financialStages: { orderBy: { position: "asc" }, include: { recipients: true } } } });
     if (!row || row.state !== "PENDING"||row.employeeSubmission?.withdrawal) return false;
-    if (!row.expenseId && !row.invoiceSubmissionId&&!row.employeeSubmissionId&&!row.payoutId) return row.recipients.some(recipient => recipient.userAccountId === recipientId);
+    if (!row.expenseId && !row.invoiceSubmissionId && !row.employeeSubmissionId && !row.maintenanceEstimateId && !row.payoutId) {
+      return row.recipients.some(recipient => recipient.userAccountId === recipientId);
+    }
     const stage = row.financialStages.find(stage => stage.state === "PENDING");
     if (!stage || !sourceEventId || !stage.recipients.some(recipient => recipient.userAccountId === recipientId)) return false;
     const event = await this.tx.outboxEvent.findFirst({ where: { organizationId: this.organizationId, id: sourceEventId, type: notificationEventType } });

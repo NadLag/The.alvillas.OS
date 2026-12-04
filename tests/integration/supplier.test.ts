@@ -1,3 +1,4 @@
+import { readSupplierPriceLists, saveSupplierPriceList } from "@/modules/finance/application/supplier-price-list";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { Prisma, PrismaClient } from "@prisma/client";
@@ -12,7 +13,7 @@ import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repo
 import { SupplierPayableRepository } from "@/modules/finance/infrastructure/supplier-payable-repository";
 import { postSupplierPayment, voidSupplierPayment } from "@/modules/finance/application/supplier-payment-service";
 import { SupplierInvoiceConflictError } from "@/modules/finance/application/supplier-invoice-access";
-import { createSupplierInvoice, getSupplierInvoice } from "@/modules/finance/application/supplier-invoice-service";
+import { createSupplierInvoice, getSupplierInvoice, listSupplierInvoices } from "@/modules/finance/application/supplier-invoice-service";
 import { submitSupplierInvoice } from "@/modules/finance/application/supplier-invoice-submission";
 import { recognizeSupplierInvoice } from "@/modules/finance/application/supplier-invoice-recognition";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
@@ -48,6 +49,27 @@ describe("canonical supplier source on real PostgreSQL", () => {
   });
   afterAll(async () => { await db?.$disconnect(); await admin?.$disconnect(); });
 
+  it("retains supplier price versions without granting invoice or ledger access", async () => {
+    const f = await fixture(["supplier:view", "supplier:create", "supplier:edit", "supplier_invoice:view", "config_rule:configure"]);
+    const unrelated = await fixture();
+    const supplier = await createSupplier(f.ctx, creation(), { db });
+    const foreign = await createSupplier(unrelated.ctx, creation(), { db });
+    const command = { supplierId: supplier.id, expectedVersion: 0, effectiveOn: "2024-02-29", reason: "Retain the supplier signed rate card",
+      priceList: { currency: "MAD", items: [{ code: "pool", name: "Pool inspection", unit: "visit", amount: "9999999999999999.99" }] } };
+    await expect(saveSupplierPriceList(f.ctx, { ...command, supplierId: foreign.id }, { db })).rejects.toBeInstanceOf(SupplierAccessError);
+    await expect(saveSupplierPriceList(f.ctx, command, { db })).resolves.toEqual({ version: 1 });
+    const second = { ...command, expectedVersion: 1, effectiveOn: "9999-01-01", reason: "Record the later signed rates without overwriting",
+      priceList: { currency: "MAD", items: [{ code: "pool", name: "Pool inspection", unit: "visit", amount: "165.05" }] } };
+    await expect(saveSupplierPriceList(f.ctx, second, { db })).resolves.toEqual({ version: 2 });
+    await expect(saveSupplierPriceList(f.ctx, second, { db })).rejects.toBeInstanceOf(SupplierConflictError);
+    expect(await readSupplierPriceLists(f.ctx, supplier.id, undefined, { db })).toMatchObject({
+      activeVersion: 1, version: 2, active: { items: [{ code: "POOL", amount: "9999999999999999.99" }] },
+      history: [{ version: 2 }, { version: 1 }]
+    });
+    expect(await readSupplierPriceLists(unrelated.ctx, supplier.id, undefined, { db })).toBeNull();
+    expect(await withTenant(db, f.org, tx => tx.financialTransaction.count({ where: { organizationId: f.org } }))).toBe(0);
+  });
+
   it("recognizes an actual supplier claim and serializes partial settlements without duplicating the expense", async () => {
     const f = await fixture(["supplier:view", "supplier:create", "supplier:edit", "supplier_invoice:view", "supplier_invoice:create", "supplier_invoice:edit", "supplier_invoice:pay",
       "supplier_invoice:void", "property:view", "financial_transaction:view", "financial_transaction:create", "financial_transaction:pay", "financial_transaction:void"]), supplier = await createSupplier(f.ctx, creation(), { db });
@@ -73,6 +95,8 @@ describe("canonical supplier source on real PostgreSQL", () => {
     const submitted = await submitSupplierInvoice(f.ctx, { id: invoice.id, expectedVersion: 0, occurredOn, emergency: false, idempotencyKey: randomUUID(),
       reason: "Freeze actual supplier claim policy", lineNotes: { [draft.lines[0].id]: "Actual owner charge source for settlement acceptance" } }, { db });
     const recognized = await recognizeSupplierInvoice(f.ctx, { id: invoice.id, expectedVersion: submitted.version, idempotencyKey: randomUUID(), reason: "Dedicated supplier claim kernel acceptance" }, { db });
+    expect((await listSupplierInvoices(f.ctx, { supplierId: supplier.id }, { db })).invoices.map(invoice => invoice.id)).toEqual([invoiceId]);
+    expect((await listSupplierInvoices(f.ctx, { supplierId: randomUUID() }, { db })).invoices).toEqual([]);
     const journal = await withTenant(db, f.org, tx => tx.financialTransaction.findUniqueOrThrow({ where: { id: recognized.transactionIds[0] }, include: { postings: true, reversedByTransactions: true } }));
     const source = { ...funding, journal };
     const settle = async (value: string) => {
