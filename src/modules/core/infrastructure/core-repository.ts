@@ -700,6 +700,22 @@ export class CoreRepository {
     };
   }
 
+  async updatePropertyOnboardingHeadline(propertyId: string, headline: string, actorId: string) {
+    await this.tx.property.update({
+      where: { id: propertyId, organizationId: this.organizationId, archivedAt: null },
+      data: {
+        // Touch the parent so an already reviewed onboarding source must be reviewed again.
+        updatedAt: new Date(),
+        onboardingProfile: {
+          upsert: {
+            create: { organizationId: this.organizationId, headline, createdBy: actorId },
+            update: { headline }
+          }
+        }
+      }
+    });
+  }
+
   async listPropertyLifecycleEvents(propertyId: string): Promise<PropertyLifecycleEventSummary[]> {
     const events = await this.tx.auditLog.findMany({
       where: {

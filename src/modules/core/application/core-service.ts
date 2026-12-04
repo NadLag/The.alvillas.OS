@@ -16,6 +16,7 @@ import {
   managementAgreementAmendmentInputSchema,
   ownerInputSchema,
   propertyLifecycleTransitionInputSchema,
+  propertyOnboardingHeadlineUpdateSchema,
   propertyOperatingProfileInputSchema,
   propertyInputSchema,
   propertyOwnershipInputSchema,
@@ -41,7 +42,7 @@ import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
 import {CoreAuthorizationError,CoreNotFoundError,CoreValidationError,type CoreActorContext} from "@/modules/core/application/core-access";
 export {CoreAuthorizationError,CoreNotFoundError,CoreValidationError} from "@/modules/core/application/core-access";
 import {financialRuleAccess,financialRuleSourceChecks,protectedFinancialRuleKey,recheckFinancialRuleAccess} from "@/platform/config/financial-rule-authority";
-import {assertAccountAuthorization,type CurrentAuthorityCheck} from "@/platform/authz/current-authority";
+import {assertAccountAuthorization,recheckAccountAuthorization,type CurrentAuthorityCheck} from "@/platform/authz/current-authority";
 import {authContextForAccountInTransaction} from "@/platform/authz/account-context";
 
 type CoreServiceDeps = {
@@ -500,6 +501,54 @@ export async function transitionPropertyLifecycle(
       ...property,
       lifecycleEvents: await repository.listPropertyLifecycleEvents(property.id)
     };
+  });
+}
+
+export async function updatePropertyOnboardingHeadline(ctx: CoreActorContext, raw: unknown, deps: CoreServiceDeps = {}) {
+  if (!ctx.authContext.permissions.has("property:edit")) throw new CoreAuthorizationError();
+  const input = propertyOnboardingHeadlineUpdateSchema.parse(raw);
+  const meta = await auditMeta(deps);
+
+  await withTenant(db(deps), ctx.organizationId, async (tx) => {
+    const repository = new CoreRepository(tx, ctx.organizationId);
+    await repository.lockOnboardingProperty(input.propertyId);
+    const property = await repository.findProperty(input.propertyId);
+    if (!property) throw new CoreNotFoundError();
+
+    const checks: CurrentAuthorityCheck[] = [{
+      action: "edit",
+      resource: {
+        type: "property",
+        organizationId: ctx.organizationId,
+        id: property.id,
+        propertyId: property.id,
+        city: property.cityId ?? undefined,
+        region: property.regionId ?? undefined,
+        status: property.status,
+        occurredAt: property.createdAt
+      }
+    }];
+    const checkAccess = async () => recheckAccountAuthorization(ctx, tx, await repository.clock(), checks, new CoreAuthorizationError());
+    await checkAccess();
+    const before = property.onboardingProfile?.headline ?? null;
+    if (before === input.headline) return;
+
+    await repository.updatePropertyOnboardingHeadline(property.id, input.headline, ctx.actorId);
+    await writeAuditEvent(tx, {
+      organizationId: ctx.organizationId,
+      actorId: ctx.actorId,
+      action: "property.onboarding_headline.update",
+      resourceType: "property",
+      resourceId: property.id,
+      ipAddress: meta.ipAddress,
+      propertyScopeId: property.id,
+      before: { headline: before },
+      after: { headline: input.headline },
+      reason: input.reason,
+      requestId: meta.requestId,
+      occurredAt: await repository.clock()
+    });
+    await checkAccess();
   });
 }
 

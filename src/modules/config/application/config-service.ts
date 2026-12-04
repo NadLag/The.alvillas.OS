@@ -3,6 +3,7 @@ import {protectedLaundryPricingKey} from "@/platform/config/laundry-pricing-poli
 import { headers } from "next/headers";
 import type { Prisma } from "@prisma/client";
 import { z } from "zod";
+import { utcEffectiveDateSchema } from "@/platform/time/utc-effective-date";
 import {
   ConfigRuleRepository,
   type ConfigPropertyScopeOption,
@@ -64,11 +65,7 @@ type AuditMeta = {
 };
 
 const uuidSchema = z.string().uuid();
-export const configEffectiveDateSchema = z.preprocess(
-  value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?$/u.test(value)
-    ? `${value}Z` : value,
-  z.coerce.date().refine((date) => !Number.isNaN(date.getTime()))
-);
+export const configEffectiveDateSchema = utcEffectiveDateSchema;
 
 export const configRuleInputSchema = z.object({
   key: configRuleKeyInputSchema,

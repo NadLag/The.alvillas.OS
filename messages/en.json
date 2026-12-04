@@ -604,6 +604,8 @@
       "statusLabel": "Status",
       "onboardingProfile": "Onboarding profile",
       "noOnboardingProfile": "No onboarding profile recorded.",
+      "headlineSave": "Save headline",
+      "headlineSaved": "Property headline saved.",
       "photoCount": "Photos",
       "lifecycle": {
         "title": "Property lifecycle",
@@ -5696,7 +5698,8 @@
         "hasGarden": "Garden",
         "timezone": "Time zone",
         "amenities": "Amenities",
-        "photoUrls": "Photo links"
+        "photoUrls": "Photo links",
+        "headline": "Property headline"
       },
       "statuses": {
         "DRAFT": "Draft",
