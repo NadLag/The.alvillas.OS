@@ -2,8 +2,7 @@
 import {useState,type FormEvent} from "react";
 import {useTranslations} from "next-intl";
 import type {z} from "zod";
-import {propertyOnboardingHeadlineMaxLength} from "@/modules/core/domain/owner-property";
-import {onboardingPhysicalPropertyDefaults} from "@/platform/onboarding/contracts";
+import {onboardingPhysicalPropertyDefaults,propertyOnboardingHeadlineMaxLength} from "@/platform/onboarding/contracts";
 import {canonicalOnboardingPropertyDraft,type OnboardingPropertyDraft,type onboardingPropertyChoicesSchema} from "../domain/onboarding-property";
 import {onboardingMaximumRequestBytes} from "../domain/onboarding-wizard";
 

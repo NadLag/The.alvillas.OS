@@ -20,7 +20,7 @@ import {payoutScheduleConfigSchema,approvalThresholdsConfigSchema,commissionBasi
 import {Money} from "@/platform/money/money";
 import {serviceCatalogMaximumItems,serviceCatalogRuleKey} from "@/platform/config/service-catalog-policy";
 import {teamAssignmentDraftSchema,teamAssignmentSchema} from "@/modules/identity/domain/team";
-export {propertyStatusSchema as onboardingPropertyStatusSchema} from "@/modules/core/domain/owner-property";
+export {propertyStatusSchema as onboardingPropertyStatusSchema,propertyOnboardingHeadlineMaxLength} from "@/modules/core/domain/owner-property";
 export {serviceCatalogMaximumItems as onboardingServicesMaximumItems,serviceCatalogRuleKey as onboardingServicesRuleKey} from "@/platform/config/service-catalog-policy";
 export const onboardingServicesCanonicalValueSchema=servicePricingSchema;
 const serviceEntry=servicePricingSchema.shape.services.element;
