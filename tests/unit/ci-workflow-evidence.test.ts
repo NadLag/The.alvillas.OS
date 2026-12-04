@@ -6,8 +6,14 @@ import { describe, expect, it } from "vitest";
 const runId = 1234;
 const sourceHead = "a".repeat(40);
 const reference = { job: "checks", stage: "start", sourceHead, expectedHead: sourceHead, runId: String(runId), runAttempt: "2" };
-const names = { static: "static", "restore-build": "restore-build", "playwright-chromium": "playwright (chromium)",
-  "playwright-field-mobile": "playwright (field-mobile)" };
+const names = {
+  static: "static",
+  "restore-build": "restore-build",
+  "playwright-chromium-1": "playwright (chromium)",
+  "playwright-chromium-2": "playwright (chromium, shard 2)",
+  "playwright-field-mobile-1": "playwright (field-mobile)",
+  "playwright-field-mobile-2": "playwright (field-mobile, shard 2)"
+};
 const original = Object.entries(names).map(([manifest, name], index) => ({ manifest, name, id: index + 10,
   run_id: runId, run_attempt: 1, workflow_name: "CI", head_sha: sourceHead, status: "completed", conclusion: "success",
   runner_id: index + 100, started_at: "2026-12-02T01:00:00Z", completed_at: "2026-12-02T02:00:00Z" }));
@@ -24,11 +30,41 @@ function select(jobs = [...original, ...carried], retained = artifacts) {
     { encoding: "utf8", windowsHide: true })) as { error?: string; selected?: Record<string, { runAttempt: string; artifactId: number }> };
 }
 
+function verifyBrowserShards(change?: "duplicate" | "missing" | "retry" | "wrong-shard" | "partial-discovery") {
+  const project = "chromium";
+  const spec = (line: number, retry = 0) => ({
+    file: "journey.spec.ts", line, column: 1, title: `Journey ${line}`,
+    tests: [{ projectName: project, expectedStatus: "passed", status: "expected", results: [{ status: "passed", retry }] }]
+  });
+  const full = { config: {}, suites: [{ title: "journey.spec.ts", specs: [spec(1), spec(2), spec(3)] }] };
+  const reports = [
+    { shard: 1, expected: full, specs: [spec(1)] },
+    {
+      shard: 2,
+      expected: change === "partial-discovery" ? { ...full, suites: [{ title: "journey.spec.ts", specs: [spec(2)] }] } : full,
+      specs: change === "missing" ? [spec(2)] : [spec(2, change === "retry" ? 1 : 0), spec(change === "duplicate" ? 1 : 3)]
+    }
+  ].map(({ shard, expected, specs }) => ({
+    shard, expected, runAttempt: "1",
+    report: {
+      config: { workers: 1, projects: [{ name: project, retries: 0 }], shard: { current: change === "wrong-shard" ? 1 : shard, total: 2 } },
+      suites: [{ title: "journey.spec.ts", specs }],
+      stats: { expected: specs.length, skipped: 0, unexpected: 0, flaky: 0 }
+    }
+  }));
+  const module = pathToFileURL(resolve("scripts/ci/check-browser-coverage.mjs")).href;
+  const code = `import { verifyBrowserProject } from ${JSON.stringify(module)};
+    try { console.log(JSON.stringify(verifyBrowserProject(...JSON.parse(process.argv[1])))); }
+    catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
+  return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", code, JSON.stringify([project, reports])],
+    { encoding: "utf8", windowsHide: true })) as { error?: string; cases?: number; browserRetries?: number };
+}
+
 describe("same-run evidence for targeted CI retries", () => {
   it("retains original successful coverage when another gate is retried", () => {
     const result = select();
     expect(result.error).toBeUndefined();
-    expect(Object.values(result.selected ?? {}).map(value => value.runAttempt)).toEqual(["1", "1", "1", "1"]);
+    expect(Object.values(result.selected ?? {}).map(value => value.runAttempt)).toEqual(["1", "1", "1", "1", "1", "1"]);
   });
 
   it("requires the new artifact when a coverage producer actually runs again", () => {
@@ -54,4 +90,21 @@ describe("same-run evidence for targeted CI retries", () => {
       [...original, { ...carried[0], head_sha: "b".repeat(40) }, ...carried.slice(1)]];
     for (const jobs of malformed) expect(select(jobs).error).toBeDefined();
   });
+
+  it("rejects an otherwise complete run missing one browser shard", () => {
+    const jobName = names["playwright-field-mobile-2"];
+    expect(select([...original, ...carried].filter(job => job.name !== jobName)).error).toContain(jobName);
+  });
+});
+
+describe("complete browser coverage across isolated shards", () => {
+  it("accepts each discovered case passing exactly once across the two shards", () => {
+    expect(verifyBrowserShards()).toMatchObject({ cases: 3, browserRetries: 0 });
+  });
+
+  it.each(["duplicate", "missing", "retry", "wrong-shard", "partial-discovery"] as const)(
+    "rejects %s evidence", change => {
+      expect(verifyBrowserShards(change).error).toBeDefined();
+    }
+  );
 });
