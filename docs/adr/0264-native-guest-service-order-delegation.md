@@ -10,4 +10,6 @@ Canonical order creation uses the explicit retained release authority through th
 
 Recovery authenticates the same live guest source and matches the original link/release/nonce before returning a recorded receipt. A lost reply never causes an automatic repeat of a mutation. Public presentation uses explicit field projection and the existing presenter; private configuration never becomes a guest availability probe. Historical native rows remain append-only and tenant-scoped.
 
+Guests can reopen their service requests under the live link and release. A bounded read checks each original signed receipt and the retained and current order authority. It shows only the original title and service date alongside the current canonical status. The view remains available without a browser command nonce.
+
 Business limits and release/review lifetimes require configuration. Production identity collection, provider activation, billing, deployment settings and production changes remain outside this work.

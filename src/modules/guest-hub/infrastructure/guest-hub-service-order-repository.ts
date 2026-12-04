@@ -1,6 +1,11 @@
 import { Prisma } from "@prisma/client";
 import type { TenantTransaction } from "@/platform/db/tenant";
 
+const receiptSource = {
+  order: { select: { id: true, propertyId: true, reservationId: true, serviceKey: true,
+    state: true, version: true, createdAt: true, titleTranslations: true } }
+} satisfies Prisma.GuestHubServiceOrderRequestInclude;
+
 export class GuestHubServiceOrderRepository {
   constructor(private readonly tx: TenantTransaction, private readonly organizationId: string) {}
 
@@ -19,7 +24,16 @@ export class GuestHubServiceOrderRepository {
   receiptByNonce(linkId: string, commandKey: string) {
     return this.tx.guestHubServiceOrderRequest.findUnique({
       where: { organizationId_linkId_commandKey: { organizationId: this.organizationId, linkId, commandKey } },
-      include: { order: { select: { id: true, propertyId: true, reservationId: true, serviceKey: true, state: true, version: true, createdAt: true } } }
+      include: receiptSource
+    });
+  }
+
+  async listStatusReceipts(linkId: string, grantId: string, limit: number, after?: string) {
+    const where = { organizationId: this.organizationId, linkId, grantId };
+    if (after && !await this.tx.guestHubServiceOrderRequest.findFirst({ where: { ...where, id: after }, select: { id: true } })) return null;
+    return this.tx.guestHubServiceOrderRequest.findMany({
+      where, include: receiptSource, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: limit + 1,
+      ...(after ? { cursor: { id: after }, skip: 1 } : {})
     });
   }
 
