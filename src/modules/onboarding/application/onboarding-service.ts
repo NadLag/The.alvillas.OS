@@ -345,8 +345,13 @@ export async function readOnboardingRecord(actor:AccountActorContext,raw:unknown
 async function readRecordInternal(actor:AccountActorContext,raw:unknown,deps:OnboardingDependencies,expectedStep?:"OWNER"|"PROPERTY"|"OPERATING_PROFILE"|"MANAGEMENT_AGREEMENT"|"TEAM"|"BOOKING_CHANNELS"|"INVENTORY"|"SERVICES"|"WORKFLOWS"|"REVIEW"){
  const ctx=actorContext(actor),input=onboardingReadInputSchema.parse(raw);await spendRead(ctx,deps,input.sessionId);
  return withTenant(deps.db,ctx.organizationId,async tx=>{
-  const base=await sessionContext(ctx,tx,input.sessionId,"view",true),selected=input.revisionId?await base.repository.byId(input.revisionId):base.row;
+  const base=await sessionContext(ctx,tx,input.sessionId,"view",true);
+  const resumeCompleted=!input.revisionId&&!expectedStep&&base.row.step==="ACTIVATE";
+  const revisionId=input.revisionId??(resumeCompleted?base.row.previousId:null);
+  const selected=revisionId?await base.repository.byId(revisionId):base.row;
   if(!selected||selected.sessionId!==input.sessionId||expectedStep&&selected.step!==expectedStep)throw new OnboardingAccessError();
+  if(resumeCompleted&&(selected.step!=="REVIEW"||selected.ownerId!==base.row.ownerId||selected.propertyId!==base.row.propertyId))throw new OnboardingConfigurationError();
+  if(selected.step==="ACTIVATE")throw new OnboardingAccessError();
   if(selected.step==="REVIEW")return readConfigurationRecordInside(ctx,tx,input,deps,base,selected);
   if(selected.step==="MANAGEMENT_AGREEMENT")return readManagementRecordInside(ctx,tx,input,deps,base,selected);
   if(selected.step==="TEAM")return readTeamRecordInside(ctx,tx,input,deps,base,selected);

@@ -21,6 +21,7 @@ import {
   parsePropertyInput,
   parsePropertyOwnershipInput,
   transitionPropertyLifecycle,
+  updatePropertyOnboardingHeadline,
   updatePropertyOperatingProfile,
   updatePropertyOwnership,
   upsertPropertyBookingChannel
@@ -30,7 +31,8 @@ import {
   normalizeAgreementTextList,
   normalizeHouseRules,
   normalizeOtherServices,
-  normalizePhotoUrls
+  normalizePhotoUrls,
+  propertyOnboardingHeadlineUpdateSchema
 } from "@/modules/core/domain/owner-property";
 import { auth } from "@/platform/auth/session";
 import { routing, type AppLocale } from "@/i18n/routing";
@@ -344,6 +346,32 @@ export async function createPropertyAction(
 
   revalidatePath(`/${appLocale}/app/properties`);
   redirect(`/${appLocale}/app/properties/${propertyId}`);
+}
+
+export async function updatePropertyOnboardingHeadlineAction(
+  locale: string,
+  propertyId: string,
+  _state: CoreFormState,
+  formData: FormData
+): Promise<CoreFormState> {
+  const ctx = await coreActorContextFromSession(await auth());
+  if (!ctx) return { status: "error", messageKey: "unauthorized" };
+
+  const parsed = propertyOnboardingHeadlineUpdateSchema.safeParse({
+    propertyId,
+    headline: formValue(formData, "headline"),
+    reason: formValue(formData, "reason")
+  });
+  if (!parsed.success) return flattenZodError(parsed.error);
+
+  try {
+    await updatePropertyOnboardingHeadline(ctx, parsed.data);
+  } catch (error) {
+    return actionErrorState(error);
+  }
+
+  revalidatePath(`/${safeLocale(locale)}/app/properties/${propertyId}`);
+  return { status: "success" };
 }
 
 export async function updatePropertyOperatingProfileAction(

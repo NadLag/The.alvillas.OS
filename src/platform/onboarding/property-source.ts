@@ -27,8 +27,10 @@ export async function configuredNativeOnboardingPropertyProfile(tx:TenantTransac
  return{ruleId:rule.id,version:rule.version,key:reference.key,entry:reference.entry,pin:{id:rule.id,version:rule.version,key:reference.key,entry:reference.entry,xmin:witness.xmin,tuple:witness.tuple},profile:parseConfiguredOnboardingPropertyProfile(value.rules[reference.entry])};
 }
 export async function createNativeOnboardingProperty(actor:AccountActorContext,tx:TenantTransaction,raw:unknown,requestId:string,configuredProfile:unknown){
- const input=propertyInputSchema.parse({...onboardingPropertyInputSchema.parse(raw),operatingProfile:parseConfiguredOnboardingPropertyProfile(configuredProfile)}),{createProperty}=await import("@/modules/core/application/core-service");
+ const {headline,...physical}=onboardingPropertyInputSchema.parse(raw);
+ const input=propertyInputSchema.parse({...physical,onboardingProfile:{headline},operatingProfile:parseConfiguredOnboardingPropertyProfile(configuredProfile)}),{createProperty}=await import("@/modules/core/application/core-service");
  const created=await createProperty(actor,input,{db:{$transaction:work=>work(tx)},requestId}),profile=await new CoreRepository(tx,actor.organizationId).onboardingPropertyOperatingProfile(created.id);
+ if((created.onboardingProfile?.headline??undefined)!==headline)throw new Error("native_onboarding_property_source_changed");
  if(!profile||commandFingerprint(parseConfiguredOnboardingPropertyProfile({...profile,midStayCleaningRuleKey:profile.midStayCleaningRuleKey??undefined,automationNotes:profile.automationNotes??undefined}))!==commandFingerprint(input.operatingProfile))throw new Error("native_onboarding_property_source_changed");
  return created;
 }
