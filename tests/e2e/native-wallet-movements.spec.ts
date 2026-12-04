@@ -10,6 +10,7 @@ import { fieldWalletSnapshotSchema } from "@/modules/identity/domain/field-walle
 import { Money } from "@/platform/money/money";
 import en from "../../messages/en.json" with {type:"json"};
 import { openFieldFixture } from "./support/field-fixture";
+import { selectInvitationJob } from "./support/auth";
 import { storedFieldData } from "./support/field-storage";
 
 test.use({serviceWorkers:"allow",timezoneId:"America/Denver",actionTimeout:30000,navigationTimeout:60000});
@@ -22,7 +23,7 @@ for(const locale of ["en","fr","ar"] as const)test(`Native advances, approved ex
   try{
     await admin.goto("/en/app/identity");await admin.getByTestId("invite-display-name").fill(`Dedicated native wallet employee ${suffix}`);
     await admin.getByTestId("invite-phone").fill(phone);await admin.getByTestId("invite-role").selectOption("field_staff");
-    await admin.getByTestId("invite-scope-type").selectOption("job");await admin.getByTestId("invite-scope-id").fill(f.taskId);await admin.getByTestId("invite-preferred-locale").selectOption(locale);await admin.getByTestId("invite-submit").click();
+    await selectInvitationJob(admin, f.taskId);await admin.getByTestId("invite-preferred-locale").selectOption(locale);await admin.getByTestId("invite-submit").click();
     const invitation=(await admin.getByTestId("invitation-code").innerText()).split(":").at(-1)?.trim();expect(invitation).toBeTruthy();
     await page.goto(`/${locale}/activate/${invitation}`);await page.getByTestId("activation-phone").fill(phone);await page.getByTestId("activation-pin").fill(pin);await page.getByTestId("activation-submit").click();await expect(page).toHaveURL(new RegExp(`/${locale}/login$`,"u"));
     await page.goto(`/${locale}/login?surface=field`);await page.getByTestId("login-phone").fill(phone);await page.getByTestId("login-pin").fill(pin);await page.getByTestId("login-submit").click();await expect(page).toHaveURL(new RegExp(`/${locale}/app/field$`,"u"));

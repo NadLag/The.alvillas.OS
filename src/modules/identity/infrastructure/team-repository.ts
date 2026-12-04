@@ -175,6 +175,18 @@ export class TeamRepository {
     return(await this.tx.region.findMany({...page,select:{id:true,name:true}})).map(row=>({...row,cityId:null,regionId:row.id}));
   }
   async scopeChoiceExists(type:"property"|"region"|"city",id:string):Promise<{id:string}|null>{const where={id,organizationId:this.organizationId,archivedAt:null};return type==="property"?this.tx.property.findFirst({where,select:{id:true}}):type==="city"?this.tx.city.findFirst({where,select:{id:true}}):this.tx.region.findFirst({where,select:{id:true}});}
+  invitationJobs(visibility: Prisma.OperationTaskWhereInput, query: string) {
+    const search = query ? [
+      ...(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(query) ? [{ id: query }] : []),
+      ...["en", "fr", "ar"].map(locale => ({ titleTranslations: { path: [locale], string_contains: query, mode: "insensitive" as const } }))
+    ] : undefined;
+    return this.tx.operationTask.findMany({
+      where: { organizationId: this.organizationId, archivedAt: null, property: { archivedAt: null }, AND: [visibility], OR: search },
+      select: { id: true, propertyId: true, reservationId: true, state: true, titleTranslations: true,
+        assignedToPersonId: true, assignedToUserAccountId: true, property: { select: { city: true, cityId: true, region: true, regionId: true } } },
+      orderBy: { id: "desc" }, take: 25
+    });
+  }
   organization() {
     return this.tx.organization.findUniqueOrThrow({
       where: { id: this.organizationId },

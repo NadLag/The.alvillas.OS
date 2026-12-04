@@ -4,6 +4,7 @@ import { expect, test } from "@playwright/test";
 import { z } from "zod";
 import { withTenant } from "@/platform/db/tenant";
 import { openFieldFixture } from "./support/field-fixture";
+import { selectInvitationJob } from "./support/auth";
 import { storedFieldData } from "./support/field-storage";
 
 test.use({ serviceWorkers: "allow", actionTimeout: 30000, navigationTimeout: 60000 });
@@ -18,7 +19,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Assigned employee collec
   try {
     await admin.goto("/en/app/identity"); await admin.getByTestId("invite-display-name").fill(`Dedicated cash driver ${locale}`);
     await admin.getByTestId("invite-phone").fill(phone); await admin.getByTestId("invite-role").selectOption("driver");
-    await admin.getByTestId("invite-scope-type").selectOption("job"); await admin.getByTestId("invite-scope-id").fill(f.taskId);
+    await selectInvitationJob(admin, f.taskId);
     await admin.getByTestId("invite-preferred-locale").selectOption(locale); await admin.getByTestId("invite-submit").click();
     const code = (await admin.getByTestId("invitation-code").innerText()).split(":").at(-1)?.trim(); expect(code).toBeTruthy();
     await page.goto(`/${locale}/activate/${code}`); await page.getByTestId("activation-phone").fill(phone); await page.getByTestId("activation-pin").fill(pin);
