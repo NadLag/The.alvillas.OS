@@ -312,6 +312,13 @@
     }
   },
   "Audit": {
+    "exportFeedback": {
+      "loading": "Préparation de l’export…",
+      "rateLimited": "La limite d’export a été atteinte. Réessayez plus tard.",
+      "forbidden": "Vous n’avez plus accès à l’export du journal d’audit.",
+      "offline": "Reconnectez-vous pour exporter le journal d’audit.",
+      "unavailable": "Impossible de télécharger l’export. Réessayez."
+    },
     "eyebrow": "Journal d'audit",
     "title": "Historique d'audit",
     "subtitle": "Consultez les actions sensibles avec filtres par organisation, donnees masquees et export de preuve.",
@@ -7759,6 +7766,7 @@
     }
   },
   "InventoryProcurement": {
+    "exportRateLimited": "La limite d’export a été atteinte. Réessayez plus tard.",
     "eyebrow": "Stock",
     "title": "Liste d’approvisionnement",
     "subtitle": "Vérifiez les manques actuels d’un emplacement avant d’acheter.",

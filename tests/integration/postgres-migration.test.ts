@@ -2,7 +2,8 @@ import { provisionIntegrationRole } from "./support/database-role";
 import {financialRuleSourceChecks} from "@/platform/config/financial-rule-authority";
 import { connectReservationFeed, syncReservationFeed, importReservationCsv, changeReservation, getReservationDetail, getReservationWorkspace, reviewMissingFeedEntry, createCalendarBlock, releaseCalendarBlock, mergeReservationGuests, scheduleReservationSyncs } from "@/modules/reservations/application/reservation-management-service";
 import type { FeedTransport } from "@/modules/reservations/infrastructure/ical-transport";
-import { listAuditHistory, exportAuditHistoryCsv } from "@/modules/audit/application/audit-service";
+import { AuditAuthorizationError, AuditExportRateLimitError, listAuditHistory, exportAuditHistoryCsv } from "@/modules/audit/application/audit-service";
+import { auditExportRateLimitKey } from "@/platform/rate-limit/export-policy";
 import { offboardTeamMember } from "@/modules/identity/application/team-service";
 import type { EmailProvider } from "@/platform/providers";
 import { EmailRequestError } from "@/platform/providers/real";
@@ -3893,6 +3894,59 @@ describe("PostgreSQL baseline", () => {
         })
       )
     ).rejects.toThrow(/archived, not deleted|business rows/u);
+  });
+
+  it("limits concurrent audit exports per authorized actor and tenant before generating the CSV", async () => {
+    const organization = await prisma.organization.create({ data: { name: "Audit export rate limit integration" } });
+    const foreignOrganization = await prisma.organization.create({ data: { name: "Other audit export organization" } });
+    async function exporter(organizationId: string) {
+      await ensureStandardIdentitySetup(organizationId, { db: prisma });
+      const identities = await withTenant(prisma, organizationId, async (tx) => {
+        const permission = await tx.permission.findUniqueOrThrow({
+          where: { organizationId_key: { organizationId, key: "audit_log:export" } }
+        });
+        const role = await tx.role.create({
+          data: { organizationId, key: `audit_export_${randomUUID()}`, name: "Authorized audit exporter",
+            rolePermissions: { create: { organizationId, permissionId: permission.id } } }
+        });
+        const person = await tx.person.create({ data: { organizationId, displayName: "Audit exporter" } });
+        const account = await tx.userAccount.create({ data: { organizationId, personId: person.id } });
+        await tx.roleAssignment.create({
+          data: { organizationId, personId: person.id, userAccountId: account.id, roleId: role.id,
+            scopeType: "organization", validFrom: new Date(0) }
+        });
+        return { person, account };
+      });
+      return { organizationId, actorId: identities.account.id, personId: identities.person.id,
+        authContext: await authContextForAccount(organizationId, identities.account.id, { db: prisma }) };
+    }
+    const first = await exporter(organization.id);
+    const colleague = await exporter(organization.id);
+    const foreign = await exporter(foreignOrganization.id);
+    await withTenant(prisma, organization.id, (tx) => new ConfigRuleRepository(tx, organization.id).createVersion({
+      key: auditExportRateLimitKey, scopeType: "organization", value: { requests: 1, window_seconds: 86_400 },
+      reason: "Audit export admission regression", effectiveFrom: new Date(0)
+    }));
+
+    await expect(exportAuditHistoryCsv({ ...first, organizationId: foreign.organizationId }, {}, { db: prisma }))
+      .rejects.toBeInstanceOf(AuditAuthorizationError);
+    const attempts = await Promise.allSettled(Array.from({ length: 3 }, () =>
+      exportAuditHistoryCsv(first, {}, { db: prisma })));
+    const success = attempts.filter((attempt) => attempt.status === "fulfilled");
+    expect(success).toHaveLength(1);
+    expect(success[0].value).toContain("occurred_at,actor_id,action");
+    for (const denied of attempts.filter((attempt) => attempt.status === "rejected")) {
+      expect(denied.reason as unknown).toBeInstanceOf(AuditExportRateLimitError);
+    }
+    expect(await exportAuditHistoryCsv(colleague, {}, { db: prisma })).toContain("occurred_at,actor_id,action");
+    expect(await exportAuditHistoryCsv(foreign, {}, { db: prisma })).toContain("occurred_at,actor_id,action");
+    const exports = await withTenant(prisma, organization.id, (tx) => tx.auditLog.findMany({
+      where: { organizationId: organization.id, action: "audit.export.generated" }, select: { actorId: true }
+    }));
+    expect(exports.map((row) => row.actorId).sort()).toEqual([first.actorId, colleague.actorId].sort());
+    const foreignPolicy = await withTenant(prisma, foreign.organizationId, (tx) =>
+      new ConfigRuleRepository(tx, foreign.organizationId).latestScopeMetadata(auditExportRateLimitKey, "organization", null));
+    expect(foreignPolicy).toMatchObject({ version: 1, lifecycle: "ACTIVE" });
   });
 
   it("moves properties through lifecycle states with activation prerequisites and audit history", async () => {
