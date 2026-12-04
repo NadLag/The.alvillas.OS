@@ -1,3 +1,6 @@
+import { supplierPriceListPolicySchema, supplierPriceListSupplierId } from "./supplier-price-list-policy";
+import { assetWarrantyPolicyKey, assetWarrantyPolicySchema } from "@/modules/assets/domain/warranty-alerts";
+import { maintenanceSlaPolicyKey, maintenanceSlaPolicySchema } from "./maintenance-sla-policy";
 import {taskTypeSchema} from "./task-type";
 import {laundryPricingPolicyKey,legacyLaundryPricingSchema,laundrySupplierPricePolicySchema,laundryPricingSupplierId} from "./laundry-pricing-policy";
 export {taskTypeSchema} from "./task-type";
@@ -330,6 +333,9 @@ export const configRuleSchemas = {
   "notification.routing.staff_document_expiring": notificationRoutingSchema,
   "notification.routing.task_assigned": notificationRoutingSchema,
   "notification.routing.task_completed": notificationRoutingSchema,
+  "notification.routing.supplier_performance_alert": explicitNotificationRoutingSchema,
+  "notification.routing.supplier_prices_changed": explicitNotificationRoutingSchema,
+  "notification.routing.asset_warranty_expiring": explicitNotificationRoutingSchema,
   "notification.routing.task_overdue": notificationRoutingSchema,
   "notification.routing.reservation_created": notificationRoutingSchema,
   "notification.routing.security_session_revoked": notificationRoutingSchema,
@@ -394,18 +400,20 @@ export const configRuleSchemas = {
   "inventory.minimums": inventoryMinimumsSchema,
   "ops.workflows": workflowCatalogSchema,
   "ops.task_policy": operationPolicySchema,
+  [assetWarrantyPolicyKey]: assetWarrantyPolicySchema,
   "ops.recurring_tasks": recurringTasksSchema,
   "ops.checklists": checklistCatalogSchema,
   "services.pricing": servicePricingSchema,
   [serviceOrderPolicyKey]:serviceOrderPolicySchema,
   "finance.tax": taxRuleSchema,
   "ops.operating_rules": operatingRulesSchema,
+  [maintenanceSlaPolicyKey]: maintenanceSlaPolicySchema,
   "ops.mid_stay_threshold": midStayThresholdSchema,
   [reservationTaskTemplatesConfigKey]: reservationTaskConfigSchema,
   "feature_flag": featureFlagConfigSchema
 } as const satisfies Record<string, z.ZodType>;
 
-export type ConfigRuleKey = keyof typeof configRuleSchemas | `feature_flag.${string}` | `automation.rule.${string}` | `operations.laundry_pricing.supplier.${string}`;
+export type ConfigRuleKey = keyof typeof configRuleSchemas | `feature_flag.${string}` | `automation.rule.${string}` | `operations.laundry_pricing.supplier.${string}` | `finance.supplier_price_list.${string}`;
 export type CommissionRuleValue = z.infer<typeof commissionRuleValueSchema>;
 export type AgreementNoticeConfig = z.infer<typeof agreementNoticeConfigSchema>;
 export type AgreementResponsibilitiesConfig = z.infer<typeof agreementResponsibilitiesConfigSchema>;
@@ -416,6 +424,7 @@ export type FeatureFlagConfig = z.infer<typeof featureFlagConfigSchema>;
 export type PayoutScheduleConfig = z.infer<typeof payoutScheduleConfigSchema>;
 
 export function schemaForConfigKey(key: string): z.ZodType | null {
+  if (supplierPriceListSupplierId(key)) return supplierPriceListPolicySchema;
   if(laundryPricingSupplierId(key))return laundrySupplierPricePolicySchema;
   if (/^automation\.rule\.[a-z][a-z0-9_.-]{0,99}$/u.test(key)) return automationRuleSchema;
   if (key.startsWith("feature_flag.")) {
