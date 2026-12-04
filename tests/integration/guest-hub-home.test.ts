@@ -3,7 +3,7 @@ import {PrismaClient} from "@prisma/client";
 import {beforeAll,afterAll,describe,it,expect} from "vitest";
 import {withTenant,type TenantTransactionRunner,type TenantTransaction} from "@/platform/db/tenant";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
-import { createConfigRuleVersion } from "@/modules/config/application/config-service";
+import { activateConfigRuleVersion, createConfigRuleVersion, retireConfigRuleVersion } from "@/modules/config/application/config-service";
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { guestHubHome } from "@/modules/guest-hub/application/guest-hub-home";
 import { GuestHubRepository } from "@/modules/guest-hub/infrastructure/guest-hub-repository";
@@ -77,6 +77,14 @@ describe("actual scoped multilingual Guest Hub home source",()=>{
    expect(arrival.data.propertyInformation).toEqual(information);
    expect(after.data.propertyInformation).toBeUndefined();
   });
+  const effectiveFrom = new Date("2031-06-01T00:00:00Z");
+  const active = await activateConfigRuleVersion(actor, { ruleId: version.id, effectiveFrom,
+    reason: "Activate the scoped property information revision" }, action);
+  expect(active).toMatchObject({ lifecycle: "ACTIVE", scopeId: f.property.id });
+  const retired = await retireConfigRuleVersion(actor, { ruleId: active.id, effectiveFrom: new Date("2031-07-01T00:00:00Z"),
+    reason: "Retire the scoped property information revision" }, action);
+  expect(retired).toMatchObject({ lifecycle: "RETIRED", scopeId: f.property.id });
+  expect(JSON.stringify({ active, retired })).not.toContain(information.wifi.password);
  });
  it("withholds the entire home after actual final native revocation and retains the original immutable row",async()=>{const before=await withTenant(db,f.organizationId,tx=>tx.guestHubLink.findUniqueOrThrow({where:{id:issued.id}})),review=await reviewGuestHubRevocation(f.ctx,{linkId:issued.id},{db,env});await revokeGuestHubLink(f.ctx,{linkId:issued.id,idempotencyKey:randomUUID(),reviewFingerprint:review.reviewFingerprint,reason:"Final owned stay-home revocation"},{db,env});await expect(visit()).rejects.toBeInstanceOf(GuestHubInvalidLinkError);expect(await withTenant(db,f.organizationId,tx=>tx.guestHubLink.findUniqueOrThrow({where:{id:issued.id}}))).toEqual(before);});
 });
