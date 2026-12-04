@@ -16,8 +16,12 @@ import {guestHubStayDetailsPolicyKey,guestHubStayDetailsPolicySchema} from "@/mo
 import {guestHubIdentityDocumentPolicyKey,guestHubIdentityDocumentPolicySchema} from "@/modules/guest-hub/domain/guest-hub-identity-document-policy";
 import {guestHubHouseRulesPolicyKey,guestHubHouseRulesPolicySchema} from "@/modules/guest-hub/domain/guest-hub-house-rules-policy";
 import {guestHubAgreementPolicyKey,guestHubAgreementPolicySchema} from "@/modules/guest-hub/domain/guest-hub-agreement-policy";
+import {guestHubServiceOrderPolicyKey,guestHubServiceOrderPolicySchema} from "@/modules/guest-hub/domain/guest-hub-service-order-policy";
 import {guestHubProfilePolicyKey,guestHubProfilePolicySchema} from "@/modules/guest-hub/domain/guest-hub-profile-policy";
 import {guestHubPresentationPolicyKey,guestHubPresentationPolicySchema} from "@/modules/guest-hub/domain/guest-hub-presentation";
+import { guestHubPropertyInformationKey, guestHubStoredPropertyInformationSchema } from "./guest-hub-property-information";
+import { guestHubCheckInPolicyKey, guestHubCheckInPolicySchema } from "./guest-hub-check-in-policy";
+import { guestHubLinkDeliveryPolicyKey, guestHubLinkDeliveryPolicySchema } from "./guest-hub-link-delivery-policy";
 import {guestHubLinkPolicyKey,guestHubLinkPolicySchema,guestHubVerificationPolicyKey,guestHubVerificationPolicySchema} from "@/modules/guest-hub/domain/guest-hub-policy";
 import {leadPipelinePolicyKey,leadPipelinePolicySchema} from "@/modules/crm/domain/lead-pipeline";
 import {leadProfilePolicyKey,leadProfilePolicySchema} from "@/modules/crm/domain/lead-profile";
@@ -353,11 +357,15 @@ export const configRuleSchemas = {
   [onboardingOwnerDeliveryPolicyKey]:onboardingOwnerDeliveryPolicySchema,
   [guestHubLinkPolicyKey]:guestHubLinkPolicySchema,
   [guestHubPresentationPolicyKey]:guestHubPresentationPolicySchema,
+  [guestHubPropertyInformationKey]: guestHubStoredPropertyInformationSchema,
   [guestHubProfilePolicyKey]:guestHubProfilePolicySchema,
   [guestHubStayDetailsPolicyKey]:guestHubStayDetailsPolicySchema,
   [guestHubIdentityDocumentPolicyKey]:guestHubIdentityDocumentPolicySchema,
   [guestHubHouseRulesPolicyKey]:guestHubHouseRulesPolicySchema,
   [guestHubAgreementPolicyKey]:guestHubAgreementPolicySchema,
+  [guestHubServiceOrderPolicyKey]:guestHubServiceOrderPolicySchema,
+  [guestHubCheckInPolicyKey]: guestHubCheckInPolicySchema,
+  [guestHubLinkDeliveryPolicyKey]:guestHubLinkDeliveryPolicySchema,
   [guestHubVerificationPolicyKey]:guestHubVerificationPolicySchema,
   [onboardingOwnerPackageContentKey]:onboardingOwnerPackageContentSchema,
   [leadPipelinePolicyKey]:leadPipelinePolicySchema,

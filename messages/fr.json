@@ -2170,7 +2170,8 @@
       "notFound": "Cet enregistrement n’est pas disponible dans votre espace.",
       "conflict": "La réservation a changé ou son état empêche cette action. Actualisez et vérifiez.",
       "generic": "Impossible de mettre à jour les réservations. Vos saisies sont conservées ; réessayez.",
-      "syncFailed": "Impossible de synchroniser le flux. Vérifiez l’URL privée et son état."
+      "syncFailed": "Impossible de synchroniser le flux. Vérifiez l’URL privée et son état.",
+      "guestCheckInPending": "Les formulaires obligatoires du voyageur doivent être remplis avant l’enregistrement."
     },
     "blockKinds": {
       "OWNER": "Séjour propriétaire",
@@ -6318,6 +6319,22 @@
     }
   },
   "GuestLinkManagement": {
+    "progress": {
+      "refresh": "Actualiser le statut du voyageur",
+      "pending": "Des formulaires obligatoires restent à compléter.",
+      "ready": "Les formulaires obligatoires sont complets.",
+      "lastOpened": "Dernière ouverture du lien par le voyageur le {date} UTC",
+      "neverOpened": "Le voyageur n’a pas encore ouvert ce lien.",
+      "email": {
+        "QUEUED": "E-mail en attente d’envoi",
+        "ACCEPTED": "E-mail accepté par le prestataire",
+        "DELIVERED": "E-mail distribué",
+        "FAILED": "Échec de l’envoi de l’e-mail",
+        "SUPPRESSED": "Envoi de l’e-mail bloqué",
+        "BOUNCED": "E-mail rejeté par le serveur destinataire",
+        "COMPLAINED": "E-mail signalé par le destinataire"
+      }
+    },
     "eyebrow": "Expérience voyageur",
     "title": "Accès voyageur",
     "guidance": "Gérez les liens privés de ce séjour. La création d’un lien ne l’envoie pas au voyageur.",
@@ -6380,7 +6397,118 @@
       "storage_unavailable": "Ce navigateur ne peut pas enregistrer votre demande en attente. Autorisez le stockage de session ou utilisez un autre navigateur avant de confirmer."
     }
   },
+  "GuestLinkDelivery": {
+    "title": "Partager le lien privé du voyageur",
+    "email": "E-mail",
+    "whatsapp": "WhatsApp",
+    "recipient": "Partager avec {recipient}",
+    "sendEmail": "Demander l’envoi par e-mail",
+    "prepareWhatsapp": "Préparer le message WhatsApp",
+    "openWhatsapp": "Ouvrir WhatsApp",
+    "queued": "L’envoi par e-mail a été demandé.",
+    "failed": "Le lien privé n’a pas pu être partagé. Actualisez cet espace et réessayez.",
+    "close": "Fermer",
+    "message": {
+      "subject": "Votre lien privé ALVILLAS",
+      "intro": "Ouvrez l’espace voyageur pour préparer votre séjour ALVILLAS.",
+      "open": "Ouvrir l’espace voyageur",
+      "private": "Ce lien est réservé à votre séjour. Gardez-le privé."
+    }
+  },
+  "GuestServiceOrders": {
+    "category": { "CLEANING": "Ménage", "EXPERIENCE": "Expériences" },
+    "pickupDate": "Date de prise en charge",
+    "chefMenu": {
+      "title": "Menu du chef",
+      "servingsPerUnit": "Portions par unité",
+      "ingredients": "Ingrédients",
+      "allergens": "Allergènes indiqués"
+    },
+    "title": "Services de la villa",
+    "loading": "Chargement des services…",
+    "pending": "Cette demande a peut-être déjà été reçue.",
+    "recover": "Vérifier la demande initiale",
+    "unrecorded": "Aucune demande n’a été enregistrée. Vous pouvez préparer une nouvelle demande.",
+    "received": "Votre demande de service a été reçue.",
+    "browse": "Voir les services",
+    "empty": "Aucun service n’est disponible pour ce séjour.",
+    "service": "Service",
+    "serviceDate": "Premier jour du service",
+    "lastServiceDate": "Dernier jour du service",
+    "quantity": "Quantité",
+    "guests": "Voyageurs",
+    "review": "Vérifier la demande",
+    "more": "Autres services",
+    "quoteRequired": "L’équipe confirmera le prix.",
+    "acknowledge": "J’ai lu les informations sur le service.",
+    "submit": "Envoyer la demande",
+    "edit": "Modifier la sélection",
+    "orderState": {
+      "REQUESTED": "Demandé",
+      "QUOTED": "Devis établi",
+      "CONFIRMED": "Confirmé",
+      "IN_PROGRESS": "En cours",
+      "FULFILLED": "Terminé",
+      "REJECTED": "Refusé",
+      "CANCELLED": "Annulé"
+    }
+  },
+  "GuestServiceOrderManagement": {
+    "title": "Accès aux services voyageurs",
+    "guidance": "Ouvrez l’accès aux services approuvés pour ce séjour ou retirez cet accès.",
+    "loading": "Vérification de l’accès aux services…",
+    "loaded": "L’accès aux services est prêt.",
+    "lastDecision": "Dernière décision",
+    "decisions": {
+      "GRANTED": "Ouvert",
+      "WITHDRAWN": "Retiré",
+      "NONE": "Aucune décision enregistrée"
+    },
+    "decision": "Accès",
+    "grant": "Ouvrir l’accès",
+    "withdraw": "Retirer l’accès",
+    "reason": "Motif",
+    "review": "Vérifier l’accès",
+    "confirmTitle": "Vérifiez la décision d’accès",
+    "expiresAt": "Le lien voyageur expire le {date}.",
+    "confirm": "Confirmer la décision",
+    "edit": "Modifier la décision",
+    "saved": "La décision d’accès a été enregistrée.",
+    "recovered": "La décision initiale a été retrouvée.",
+    "unrecorded": "Aucune décision n’a été enregistrée.",
+    "uncertain": "Vérifiez si la décision initiale a été enregistrée.",
+    "recover": "Vérifier la décision",
+    "unavailable": "Aucune action sur l’accès aux services n’est disponible.",
+    "refresh": "Actualiser",
+    "close": "Fermer"
+  },
   "GuestStay": {
+    "checkIn": {
+      "title": "Conditions d’enregistrement",
+      "ready": "Vos formulaires obligatoires sont remplis.",
+      "pending": "Remplissez les formulaires obligatoires avant l’enregistrement.",
+      "complete": "Terminé",
+      "required": "Obligatoire",
+      "forms": {
+        "PROFILE": "Profil du voyageur",
+        "ARRIVAL_DETAILS": "Informations d’arrivée",
+        "DEPARTURE_DETAILS": "Informations de départ",
+        "HOUSE_RULES": "Règlement intérieur",
+        "IDENTITY_DOCUMENTS": "Pièces d’identité",
+        "SIGNED_AGREEMENT": "Convention de séjour signée"
+      }
+    },
+    "propertyInformation": {
+      "title": "Informations sur la villa",
+      "wifi": "Réseau Wi-Fi",
+      "wifiPassword": "Mot de passe Wi-Fi",
+      "supportPhone": "Assistance voyageurs",
+      "emergencyPhone": "Contact en cas d’urgence",
+      "instructionsEn": "Consignes pour les voyageurs en anglais",
+      "instructionsFr": "Consignes pour les voyageurs en français",
+      "instructionsAr": "Consignes pour les voyageurs en arabe",
+      "authoringHelp": "Publiez les informations utiles aux voyageurs de cette villa. Si vous ajoutez des consignes, saisissez-les dans les trois langues. Le Wi-Fi est affiché du jour d’arrivée au jour de départ."
+    },
     "photo": "Photo de {property}",
     "photoUnavailable": "Photo indisponible pour {property}",
     "dates": "Les dates de votre séjour",

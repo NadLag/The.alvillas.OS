@@ -5,6 +5,7 @@ import {useTranslations} from "next-intl";
 import type {z} from "zod";
 import type {AppLocale} from "@/i18n/routing";
 import type {guestHubPublicViewSchema} from "../domain/guest-hub-contract";
+import {GuestHubServiceOrderEntry} from "./guest-hub-service-order-entry";
 import {GuestHubProfileEntry} from "./guest-hub-profile-entry";
 import {GuestHubStayDetailsEntry} from "./guest-hub-stay-details-entry";
 import {GuestHubHouseRulesEntry} from "./guest-hub-house-rules-entry";
@@ -27,11 +28,41 @@ export function GuestHubStay({view,locale,onRefresh}:{view:View;locale:AppLocale
   <section aria-labelledby="guest-stay-dates-title"><h3 id="guest-stay-dates-title">{t("dates")}</h3><ol className="guest-stay-itinerary" data-testid="guest-stay-itinerary">{(["arrival","departure"]as const).map(kind=><li key={kind} aria-current={current===kind?"step":undefined}><p>{access(kind)}</p><time dateTime={kind==="arrival"?view.checkIn:view.checkOut}>{day(kind==="arrival"?view.checkIn:view.checkOut)}</time></li>)}</ol><p className="guest-stay-timezone">{t("timezone",{timezone:view.timezone})}</p></section>
   <p>{access("accessUntil",{date:new Intl.DateTimeFormat(locale,{dateStyle:"medium",timeStyle:"short",timeZone:view.timezone}).format(new Date(view.expiresAt))})}</p>
   <p className="guest-stay-checked" data-testid="guest-stay-checked">{t("checkedAt",{date:new Intl.DateTimeFormat(locale,{timeStyle:"short",timeZone:view.timezone}).format(new Date(home.checkedAt))})}</p>
+  {home.checkInReadiness && <section aria-labelledby="guest-check-in-title" data-testid="guest-check-in-readiness">
+    <h3 id="guest-check-in-title">{t("checkIn.title")}</h3>
+    <p role="status">{t(home.checkInReadiness.ready ? "checkIn.ready" : "checkIn.pending")}</p>
+    <dl className="detail-grid">{home.checkInReadiness.requirements.map(requirement => <div key={requirement.form}>
+      <dt>{t(`checkIn.forms.${requirement.form}`)}</dt>
+      <dd>{t(requirement.complete ? "checkIn.complete" : "checkIn.required")}</dd>
+    </div>)}</dl>
+  </section>}
   {home.profileAvailable&&<GuestHubProfileEntry key={view.id} locale={locale} linkId={view.id}/>}
   {home.stayDetailsAvailable&&<GuestHubStayDetailsEntry key={view.id} locale={locale} linkId={view.id}/>}
   {home.identityDocumentsAvailable&&<GuestHubIdentityDocumentsEntry key={view.id} locale={locale} linkId={view.id}/>}
   {home.houseRulesAvailable&&<GuestHubHouseRulesEntry key={view.id} locale={locale} linkId={view.id}/>}
   {home.agreementAvailable&&<GuestHubAgreementEntry key={view.id} locale={locale} linkId={view.id}/>}
+  {home.serviceOrdersAvailable&&<GuestHubServiceOrderEntry key={view.id} linkId={view.id} locale={locale} checkIn={view.checkIn} checkOut={view.checkOut} timezone={view.timezone}/>}
+  {home.propertyInformation && <section aria-labelledby="guest-property-information-title" data-testid="guest-property-information">
+    <h3 id="guest-property-information-title">{t("propertyInformation.title")}</h3>
+    {home.propertyInformation.instructions && <p dir="auto">{home.propertyInformation.instructions[locale]}</p>}
+    <dl className="guest-property-information">
+      {home.propertyInformation.wifi && <div>
+        <dt>{t("propertyInformation.wifi")}</dt>
+        <dd><bdi>{home.propertyInformation.wifi.network}</bdi></dd>
+      </div>}
+      {home.propertyInformation.wifi?.password && <div>
+        <dt>{t("propertyInformation.wifiPassword")}</dt>
+        <dd><bdi>{home.propertyInformation.wifi.password}</bdi></dd>
+      </div>}
+      {(["supportPhone", "emergencyPhone"] as const).map(kind => {
+        const phone = home.propertyInformation?.[kind];
+        return phone && <div key={kind}>
+          <dt>{t("propertyInformation." + kind)}</dt>
+          <dd><a href={`tel:${phone}`} dir="ltr">{phone}</a></dd>
+        </div>;
+      })}
+    </dl>
+  </section>}
   <div className="guest-stay-tools"><nav aria-label={access("language")}>{(["en","fr","ar"]as const).map(language=><a key={language} className="secondary-button" href={"/"+language+"/guest/"+view.id} hrefLang={language} lang={language} aria-current={locale===language?"page":undefined}>{access("languages."+language)}</a>)}</nav><button type="button" className="primary-button" onClick={onRefresh} data-testid="guest-access-refresh">{access("refresh")}</button></div>
  </section>;
 }
