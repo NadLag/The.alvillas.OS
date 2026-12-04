@@ -37,15 +37,21 @@ export const reservationSyncPolicySchema = z.object({
 }).strict();
 export const feedInputSchema = z.object({ propertyId: z.uuid(), source: z.enum(["AIRBNB", "BOOKING", "VRBO"]), name: z.string().trim().min(1).max(120), url: z.url().max(2000), idempotencyKey: z.uuid() });
 export const reservationImportSchema = z.object({ propertyId: z.uuid(), source: reservationSourceSchema, csv: z.string().min(1).max(2_000_000), dateFormat: z.enum(["ISO", "MDY", "DMY"]).default("ISO"), idempotencyKey: z.uuid() });
+const editedPartyCount = z.union([z.number(), z.string().regex(/^\d+$/u).transform(Number)]).pipe(z.number().int().min(0).max(1000)).optional();
 export const changeReservationSchema = z.object({
   reservationId: z.uuid(), expectedVersion: z.coerce.number().int().min(1), idempotencyKey: z.string().min(1).max(1000),
   reason: z.string().trim().min(3).max(1000), operation: z.enum(["MODIFY", "TRANSITION", "EARLY_CHECKOUT", "REFUND"]),
   status: reservationStateSchema.optional(), checkIn: stayDateSchema.optional(), checkOut: stayDateSchema.optional(),
+  adultCount: editedPartyCount,
+  childCount: editedPartyCount,
   guestName: z.string().trim().min(1).max(160).optional(), guestEmail: z.email().max(320).optional(),
   quote: quoteSchema.optional()
 }).superRefine((value, ctx) => {
   if (value.operation === "TRANSITION" && !value.status) ctx.addIssue({ code: "custom", path: ["status"], message: "required" });
   if (value.operation === "EARLY_CHECKOUT" && !value.checkOut) ctx.addIssue({ code: "custom", path: ["checkOut"], message: "required" });
+  if (value.operation !== "MODIFY" && (value.adultCount !== undefined || value.childCount !== undefined)) {
+    ctx.addIssue({ code: "custom", path: ["operation"], message: "guest_counts_require_modification" });
+  }
 });
 export const blockInputSchema = z.object({ propertyId: z.uuid(), kind: z.enum(["OWNER", "MAINTENANCE"]), checkIn: stayDateSchema, checkOut: stayDateSchema, reason: z.string().trim().min(3).max(500), idempotencyKey: z.uuid() }).refine(value => value.checkOut > value.checkIn);
 export const calendarQuerySchema = z.object({ start: stayDateSchema, end: stayDateSchema, propertyId: z.uuid().optional(), page: z.coerce.number().int().min(1).default(1), feedPage: z.coerce.number().int().min(1).default(1) }).refine(v => v.end > v.start && (Date.parse(v.end) - Date.parse(v.start)) / 86400000 <= 93);
@@ -58,6 +64,6 @@ export function localDate(now: Date, timezone: string): string {
 export function reservationFormValues(data: FormData): Record<string, unknown> {
   const values: Record<string, unknown> = Object.fromEntries(data);
   if (values.amount) values.quote = { amount: values.amount, currency: values.currency };
-  for (const key of ["checkIn", "checkOut", "guestName", "guestEmail", "status"]) if (values[key] === "") delete values[key];
+  for (const key of ["checkIn", "checkOut", "guestName", "guestEmail", "status", "adultCount", "childCount"]) if (values[key] === "") delete values[key];
   return values;
 }

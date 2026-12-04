@@ -7947,6 +7947,52 @@ describe("PostgreSQL baseline", () => {
     return { organization, ctx, ...setup, deps, manual, feed, ical, event };
   }
 
+  it("attributes an Airbnb receipt and commission to the original confirmed owner after an agreement change", async () => {
+    const f = await reservationManagementFixture(), organizationId = f.organization.id;
+    const rule = { organizationId, key: "finance.commission", scopeType: "property", scopeId: f.property.id };
+    const original = await withTenant(prisma, organizationId, tx => tx.configRule.create({ data: { ...rule,
+      effectiveFrom: new Date("2020-01-01"), version: 1, reason: "Original net Airbnb commission",
+      value: { rate_bps: 1750, basis: "NET_OF_OTA_FEES", accrual_event: "ON_RECEIPT" }
+    } }));
+    const externalId = `OTA-RECEIPT-${randomUUID()}`;
+    const confirmed = await f.manual({ source: "AIRBNB", externalId });
+    const bank = await withTenant(prisma, organizationId, async tx => {
+      await tx.configRule.create({ data: { ...rule, effectiveFrom: new Date("2020-01-02"), version: 2,
+        value: { rate_bps: 3000, basis: "NET_OF_OTA_FEES", accrual_event: "ON_RECEIPT" }, reason: "New terms apply to later confirmations" } });
+      return tx.ledgerAccount.create({ data: { organizationId, code: "BANK_ORIGINAL_OTA_CLAIM", name: "Private bank for original OTA receipts",
+        accountType: "ASSET_LOCATION", normalSide: "DEBIT" } });
+    });
+    const sourceId = `OTA-TX-${randomUUID()}`;
+    const command = { csv: ["source_reservation_id,source_payout_id,source_transaction_id,currency,gross_amount,platform_fee,expected_payout,actual_receipt,reason,action",
+      `${externalId},PAYOUT-OTA,${sourceId},MAD,5500.00,300.00,5200.00,5150.00,Bank fee,Review payout`].join("\n"), receivedAccountId: bank.id, idempotencyKey: randomUUID() };
+    const received = (await importAirbnbSettlementCsv(f.ctx, command, f.deps)).imported[0];
+    expect((await importAirbnbSettlementCsv(f.ctx, { ...command, idempotencyKey: randomUUID() }, f.deps)).imported[0]).toMatchObject({
+      settlementId: received.settlementId, idempotent: true
+    });
+    const journals = await withTenant(prisma, organizationId, async tx => {
+      const snapshot = await tx.commissionSnapshot.findFirstOrThrow({ where: { reservationId: confirmed.reservation.id, ownerId: f.owner.id } });
+      expect(snapshot.configRuleId).toBe(original.id);
+      const posted = await tx.posting.findMany({ where: { transactionId: { in: [received.expectedTransactionId, received.receiptTransactionId] } }, include: { ledgerAccount: true } });
+      const lines = posted.filter(line => ["OWNER_PAYABLE", "ALVILLAS_COMMISSION_REVENUE"].includes(line.ledgerAccount.code));
+      expect(lines.map(line => [line.bucket, line.side, line.amount.toFixed(2)])).toEqual(expect.arrayContaining([
+        ["OWNER_REVENUE", "CREDIT", "5500.00"], ["OTA_FEE", "DEBIT", "300.00"], ["COMMISSION", "DEBIT", "910.00"], ["COMMISSION", "CREDIT", "910.00"]
+      ]));
+      expect(lines).toHaveLength(4);
+      for (const line of lines) expect(line.dimensions).toMatchObject({ owner_id: f.owner.id, commission_snapshot_id: snapshot.id });
+      expect(received.varianceAmount.toJSON().amount).toBe("50.00");
+      return tx.financialTransaction.findMany({ where: { organizationId }, orderBy: { id: "asc" }, include: { postings: { orderBy: { id: "asc" } } } });
+    });
+    expect(journals).toHaveLength(2);
+    const reversal = await reverseAirbnbSettlement(f.ctx, { settlementId: received.settlementId, idempotencyKey: randomUUID(), reason: "Reverse both exact original settlements" }, f.deps);
+    expect(reversal.reversalTransactionIds).toHaveLength(2);
+    await withTenant(prisma, organizationId, async tx => {
+      expect(await tx.financialTransaction.findMany({ where: { id: { in: journals.map(journal => journal.id) } }, orderBy: { id: "asc" }, include: { postings: { orderBy: { id: "asc" } } } })).toEqual(journals);
+      const reversed = await tx.posting.findMany({ where: { transactionId: { in: reversal.reversalTransactionIds }, bucket: "COMMISSION" } });
+      expect(reversed.map(line => [line.side, line.amount.toFixed(2)])).toEqual(expect.arrayContaining([["DEBIT", "910.00"], ["CREDIT", "910.00"]]));
+      expect(reversed).toHaveLength(2);
+    });
+  });
+
   it("native finance session denies an operational employee before any financial mutation", async () => {
     const f = await reservationManagementFixture(), stay = await f.manual();
     const worker = await withTenant(prisma, f.organization.id, async tx => {
@@ -8053,6 +8099,24 @@ describe("PostgreSQL baseline", () => {
     const after = await withTenant(prisma, f.organization.id, async tx => ({ owners: await tx.owner.count(), properties: await tx.property.count() }));
     expect({ ownerDenied: ownerFailure instanceof CoreAuthorizationError, propertyDenied: propertyFailure instanceof CoreAuthorizationError,
       ownerDelta: after.owners - before.owners, propertyDelta: after.properties - before.properties }).toEqual({ ownerDenied: true, propertyDenied: true, ownerDelta: 0, propertyDelta: 0 });
+  });
+
+  it("F-RES-11 records an imported booking party size without replacing its original financial snapshot", async () => {
+    const f = await reservationManagementFixture(), feed = await f.feed();
+    await syncReservationFeed(f.ctx, feed.id, { ...f.deps, transport: () => Promise.resolve({ status: 200, content: f.ical([f.event]), etag: null, lastModified: null }) });
+    const before = await withTenant(prisma, f.organization.id, tx => tx.reservation.findFirstOrThrow({ where: { externalId: "stable-ota" } }));
+    expect(before).toMatchObject({ adultCount: 0, childCount: 0 });
+    const snapshots = () => withTenant(prisma, f.organization.id, tx => tx.reservationFinancialSnapshot.findMany({ where: { reservationId: before.id }, orderBy: { version: "asc" } }));
+    const retained = await snapshots();
+    expect(retained).toHaveLength(1);
+
+    const command = { reservationId: before.id, expectedVersion: before.version, operation: "MODIFY", adultCount: 2, childCount: 1, idempotencyKey: randomUUID(), reason: "Record the confirmed booking party size" };
+    await expect(changeReservation(f.ctx, { ...command, adultCount: f.property.maxGuests + 1 }, f.deps)).rejects.toThrow("party_exceeds_property_capacity");
+    const after = await changeReservation(f.ctx, command, f.deps);
+    expect(after).toMatchObject({ adultCount: 2, childCount: 1, version: before.version + 1, status: before.status });
+    expect(await changeReservation(f.ctx, command, f.deps)).toMatchObject({ id: after.id, version: after.version });
+    await expect(changeReservation(f.ctx, { ...command, childCount: 0 }, f.deps)).rejects.toBeInstanceOf(ReservationConflictError);
+    expect(await snapshots()).toEqual(retained);
   });
 
   it("F-RES scheduled-feed persistence: idempotent resync, conditional 304, missing UIDs, changed dates and reviewed cancellations", async () => {

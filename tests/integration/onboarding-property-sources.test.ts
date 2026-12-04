@@ -1,4 +1,5 @@
 import {randomBytes,randomUUID} from "node:crypto";
+import {getProperty,propertyLifecycleReadiness,updatePropertyOnboardingHeadline} from "@/modules/core/application/core-service";
 import {PrismaClient} from "@prisma/client";
 import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
 import {withTenant,type TenantTransaction} from "@/platform/db/tenant";
@@ -23,6 +24,40 @@ async function property(f:NativeOnboardingFixture,ownerId:string,name="Actual na
 function actualCoreTransaction(value:unknown):TenantTransaction{if(!value||typeof value!=="object"||!Reflect.has(value,"propertyOperatingProfile")||!Reflect.has(value,"$queryRaw"))throw Error("Actual native Core transaction required");return value as TenantTransaction;}
 
 describe("actual canonical onboarding Property sources",()=>{
+ it("repairs a legacy draft headline through Core with its original configuration and history intact",async()=>{
+  const f=await fixture();
+  const owner=await existingNativeOnboardingOwner(f,db);
+  await configuration(f);
+  const legacy=await property(f,owner.id);
+  const snapshot=()=>withTenant(db,f.organizationId,async tx=>{
+   const [head]=await nativeOnboardingPropertyHeads(tx,f.organizationId,[legacy.id]);
+   const profile=await tx.propertyOnboardingProfile.findUniqueOrThrow({where:{propertyId:legacy.id}});
+   const audits=await tx.auditLog.findMany({where:{action:"property.onboarding_headline.update",resourceId:legacy.id},select:{before:true,after:true,reason:true,actorId:true}});
+   return {head,profile,audits};
+  });
+  const original=await snapshot();
+  expect(original.profile.headline).toBeNull();
+  const reason="Record the previously omitted owner-approved headline";
+  const input={propertyId:legacy.id,headline:"Villa with a private courtyard",reason};
+  const denied={...f.ctx,authContext:{...f.ctx.authContext,permissions:new Set(["property:view"])}};
+  await expect(updatePropertyOnboardingHeadline(denied,input,{db,requestId:randomUUID()})).rejects.toMatchObject({name:"CoreAuthorizationError"});
+  expect(await snapshot()).toEqual(original);
+  await updatePropertyOnboardingHeadline(f.ctx,input,{db,requestId:randomUUID()});
+  const repaired=await snapshot();
+  expect(repaired.head.status).toBe("DRAFT");
+  expect(repaired.head.tuple).not.toBe(original.head.tuple);
+  expect(repaired.head.ownership).toEqual(original.head.ownership);
+  expect(repaired.head.operatingProfile).toEqual(original.head.operatingProfile);
+  const {headline,updatedAt,...unchanged}=repaired.profile;
+  expect({ ...unchanged, headline:null, updatedAt:original.profile.updatedAt }).toEqual(original.profile);
+  expect(updatedAt.getTime()).toBeGreaterThanOrEqual(original.profile.updatedAt.getTime());
+  expect(headline).toBe(input.headline);
+  expect(repaired.audits).toEqual([{before:{headline:null},after:{headline:input.headline},reason,actorId:f.account.id}]);
+  const current=await getProperty(f.ctx,legacy.id,{db});
+  expect(propertyLifecycleReadiness(current,[])).toContainEqual({key:"onboarding_profile",passed:true});
+  await updatePropertyOnboardingHeadline(f.ctx,input,{db,requestId:randomUUID()});
+  expect(await snapshot()).toEqual(repaired);
+ });
  it("accepts actual approved operating metadata without depending on PostgreSQL JSON object key order",async()=>{const f=await fixture(),owner=await existingNativeOnboardingOwner(f,db);await withTenant(db,f.organizationId,tx=>new ConfigRuleRepository(tx,f.organizationId).createVersion({key:reference.key,scopeType:"organization",createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),value:{note:"Actual approved operating metadata",rules:{[reference.entry]:configuredProfile()}},reason:"Actual approved configuration with native metadata"}));const saved=await property(f,owner.id);expect(saved.operatingProfile).toMatchObject(configuredProfile());});
  it("rejects an operating profile changed inside the canonical creation audit and rolls back the whole owned command",async()=>{const f=await fixture(),owner=await existingNativeOnboardingOwner(f,db);await configuration(f);const original=auditWriter.writeAuditEvent;let changed=false;const spy=vi.spyOn(auditWriter,"writeAuditEvent").mockImplementation(async(client,event)=>{const tx=actualCoreTransaction(client),result=await original(tx,event);if(!changed&&event.action==="property.create"){if(!event.resourceId)throw Error("Actual created canonical Property required");changed=true;await tx.propertyOperatingProfile.updateMany({where:{organizationId:f.organizationId,propertyId:event.resourceId},data:{chefAvailable:false}});}return result;});try{await expect(property(f,owner.id)).rejects.toThrow("native_onboarding_property_source_changed");}finally{spy.mockRestore();}expect(changed).toBe(true);await withTenant(db,f.organizationId,async tx=>{expect(await tx.property.count()).toBe(0);expect(await tx.auditLog.count({where:{action:"property.create"}})).toBe(0);expect(await tx.owner.count()).toBe(1);});});
  it("uses actual Core Property creation and configured operating values without inventing a completed wizard step",async()=>{const f=await fixture(),owner=await nativeOnboardingAdmission(f,db),rule=await configuration(f),saved=await property(f,owner.receipt.ownerId);await withTenant(db,f.organizationId,async tx=>{const [head]=await nativeOnboardingPropertyHeads(tx,f.organizationId,[saved.id]),[row]=await nativeOnboardingPropertyRows(tx,f.organizationId,[saved.id]),profile=await tx.propertyOperatingProfile.findFirstOrThrow({where:{organizationId:f.organizationId,propertyId:saved.id}});expect(head).toMatchObject({id:saved.id,organizationId:f.organizationId,status:"DRAFT",createdBy:f.account.id,ownership:[{ownerId:owner.receipt.ownerId,isPrimary:true}]});expect(head.xmin).toMatch(/^\d+$/);expect(head.tuple).toMatch(/^\(\d+,\d+\)$/);expect(nativeOnboardingPropertyProjection(row)).toMatchObject({id:saved.id,name:saved.name,addressLine1:"Actual recorded physical address",parkingSpaces:2,hasPool:true,amenities:["Original physical amenity"],status:"DRAFT"});expect(profile).toMatchObject(configuredProfile());expect((await configuredNativeOnboardingPropertyProfile(tx,f.organizationId,reference,new Date())).ruleId).toBe(rule.id);expect(await tx.auditLog.count({where:{action:"property.create",resourceId:saved.id,propertyScopeId:saved.id}})).toBe(1);expect(await tx.propertyOnboardingRevision.findMany()).toMatchObject([{id:owner.receipt.id,step:"OWNER",propertyId:null}]);expect(await tx.owner.count()).toBe(1);expect(await tx.managementAgreement.count()).toBe(0);expect(await tx.ownerPayoutMethod.count()).toBe(0);expect(await tx.ownerPortalAccess.count()).toBe(0);});});

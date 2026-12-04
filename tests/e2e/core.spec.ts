@@ -161,6 +161,12 @@ test.describe("owners and properties journey", () => {
     await expect(page.getByTestId("property-lifecycle-current")).toContainText("Draft");
     await expect(page.getByTestId("property-lifecycle-requirement-ownership")).toContainText("Ready");
     await expect(page.getByTestId("property-lifecycle-requirement-management_agreement")).toContainText("Ready");
+    const headline = page.getByTestId("property-headline-form");
+    await headline.locator('[name="headline"]').fill("Quiet family villa near the Palmeraie");
+    await headline.locator('[name="reason"]').fill("Reviewed owner description before activation");
+    await headline.getByRole("button", { name: "Save headline", exact: true }).click();
+    await expect(headline.getByRole("status")).toHaveText("Property headline saved.");
+    await expect(page.getByTestId("property-onboarding-profile")).toContainText("Quiet family villa near the Palmeraie");
     await page.getByTestId("property-lifecycle-status").selectOption("ONBOARDING");
     await page.getByTestId("property-lifecycle-reason").fill("Owner onboarding checklist started");
     await page.getByTestId("property-lifecycle-submit").click();
@@ -198,7 +204,7 @@ test.describe("owners and properties journey", () => {
     await expect(page.getByTestId("property-lifecycle-history")).toContainText("Paused");
     await expect(page.getByTestId("property-lifecycle-history")).toContainText("Offboarded");
     await expect(page.getByTestId("property-lifecycle-no-transitions")).toBeVisible();
-    await expect(page.getByTestId("property-onboarding-profile")).toContainText("Calm family villa near the Palmeraie");
+    await expect(page.getByTestId("property-onboarding-profile")).toContainText("Quiet family villa near the Palmeraie");
     await expect(page.getByTestId("property-onboarding-profile")).toContainText("No parties");
     await expect(page.getByTestId("property-onboarding-profile")).toContainText("1");
   });
