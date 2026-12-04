@@ -1651,7 +1651,7 @@ export async function recoverPassword(input: RecoveryInput, deps: IdentityServic
 
   await withTenant(db(deps), bootstrapOrganizationId, async (tx) => {
     if (!await new IdentityRepository(tx, bootstrapOrganizationId).lockRecoverableAccount(parsed.email)) {
-      throw new IdentityNotFoundError();
+      throw new IdentityConflictError("Recovery code is invalid");
     }
     const account = await tx.userAccount.findFirst({
       where: {
@@ -1670,7 +1670,7 @@ export async function recoverPassword(input: RecoveryInput, deps: IdentityServic
     });
 
     if (!account || account.status === "DEACTIVATED") {
-      throw new IdentityNotFoundError();
+      throw new IdentityConflictError("Recovery code is invalid");
     }
 
     let matchedCredentialId: string | null = null;
