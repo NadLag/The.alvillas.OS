@@ -2,8 +2,7 @@ import { z } from "zod";
 import {ExpensePurchaseRepository} from "../infrastructure/expense-purchase-repository";
 import {EmployeePayableRepository} from "../infrastructure/employee-payable-repository";
 import {inspectExpensePurchase} from "./expense-purchase-access";
-import { authorize, type Action, type Resource } from "@/platform/authz/authorize";
-import { authContextForAccountInTransaction } from "@/platform/authz/account-context";
+import type { Action, Resource } from "@/platform/authz/authorize";
 import { prisma } from "@/platform/db/client";
 import { withTenant,type TenantTransactionRunner } from "@/platform/db/tenant";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
@@ -151,19 +150,26 @@ export async function voidExpense(ctx:FinanceActorContext,raw:unknown,deps:Deps=
     const financialTarget={...target,type:"financial_transaction" as const,id:row.transactionId??row.id,financialRecordId:row.transactionId??row.id,occurredAt:row.transaction?.occurredAt??occurredAt};
     const sourceFunding=await new FinanceRepository(tx,ctx.organizationId).findLedgerAccountById(row.fundingAccountId);
     if(sourceFunding?.teamWallet)await lockWalletHolders(tx,ctx.organizationId,[sourceFunding.teamWallet.personId]);
-    const clock=await expenses.clock(),auth=await authContextForAccountInTransaction(tx,ctx.organizationId,ctx.actorId);
+    const clock=await expenses.clock();
     const wallet=sourceFunding&&expenseFundingWalletResource(ctx.organizationId,sourceFunding,row.amount.toString(),occurredAt);
-    const walletChecks:ReadonlyArray<{action:Action;resource:Resource}>=wallet?[{action:"view",resource:wallet},{action:"void",resource:wallet}]:[];
-    if(!authorize(auth,"view",target,clock.now)||!authorize(auth,"void",target,clock.now)||
-      !authorize(auth,"void",financialTarget,clock.now)||walletChecks.some(({action,resource})=>[auth,ctx.authContext].some(authority=>!authorize(authority,action,resource,clock.now))))throw new ExpenseAccessError();
+    const checks:ReadonlyArray<{action:Action;resource:Resource}>=[
+      {action:"view",resource:target},{action:"void",resource:target},{action:"void",resource:financialTarget},
+      ...(wallet?[{action:"view" as const,resource:wallet},{action:"void" as const,resource:wallet}]:[])
+    ];
+    await recheckFinanceAuthorization(ctx,tx,clock.now,checks,new ExpenseAccessError());
     const purchase=await new ExpensePurchaseRepository(tx,ctx.organizationId).find(row.id);
     const payable=new EmployeePayableRepository(tx,ctx.organizationId);if(purchase?.fundingKind==="PERSONAL")await payable.lockKey(purchase.rootExpenseId);
     const recheckPurchase=async()=>{if(purchase)await inspectExpensePurchase(ctx,tx,{...purchase,propertyId:row.propertyId,reservationId:row.reservationId,fundingAccountId:row.fundingAccountId,amount:row.amount.toString()},target,"void",true);};await recheckPurchase();
+    async function recheckAuthorization(at:Date){
+      await recheckPurchase();
+      await recheckFinanceAuthorization(ctx,tx,at,checks,new ExpenseAccessError());
+    }
     const finance=new FinanceRepository(tx,ctx.organizationId),journals=await finance.findTransactionsByIdempotencyKeys([`expense:${row.id}:posted`,`expense:${row.id}:voided`]);
     const original=journals.find(journal=>journal.id===row.transactionId),reversal=journals.find(journal=>journal.reversesTransactionId===row.transactionId);
     if(!original)throw new ExpenseConflictError();
     if(row.state==="VOIDED"){
       const audit=await expenses.lifecycleAudit(row.id,"expense.voided"),before=z.object({version:z.number()}).safeParse(audit?.before);
+      await recheckAuthorization(await finance.clock());
       if(!reversal||!audit||audit.actorId!==ctx.actorId||audit.reason!==input.reason||!before.success||before.data.version!==input.expectedVersion)throw new ExpenseConflictError();
       return{id:row.id,version:row.version,transactionId:original.id,reversalTransactionId:reversal.id,idempotent:true};
     }
@@ -173,15 +179,12 @@ export async function voidExpense(ctx:FinanceActorContext,raw:unknown,deps:Deps=
       idempotencyKey:`expense:${row.id}:voided`,reversesTransactionId:original.id,createdBy:ctx.actorId,postings:original.postings.map(posting=>({
         ledgerAccountId:posting.ledgerAccountId,side:posting.side==="DEBIT"?"CREDIT" as const:"DEBIT" as const,
         amount:Money.of(posting.amount.toString(),posting.currency),bucket:z.string().parse(posting.bucket),dimensions:z.record(z.string(),z.unknown()).parse(posting.dimensions)
-      })), recheckAuthorization: async at => {await recheckPurchase();await recheckFinanceAuthorization(ctx, tx, at, [
-        { action: "view", resource: target }, { action: "void", resource: target },
-        ...walletChecks,
-        { action: "void", resource: { ...financialTarget, id: original.id, financialRecordId: original.id, occurredAt: original.occurredAt } }
-      ], new ExpenseAccessError());} });
+      })), recheckAuthorization });
     if((await expenses.transition(row.id,row.version,"POSTED","VOIDED",ctx.actorId)).count!==1)throw new ExpenseConflictError();
     await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"expense.voided",resourceType:"expense",resourceId:row.id,propertyScopeId:row.propertyId,
       before:{state:row.state,version:row.version},after:{state:"VOIDED",version:row.version+1,transactionId:original.id,reversalTransactionId:reverse.id},
       reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:clock.now});
+    await recheckAuthorization(await finance.clock());
     return{id:row.id,version:row.version+1,transactionId:original.id,reversalTransactionId:reverse.id,idempotent:false};
   });
 }
