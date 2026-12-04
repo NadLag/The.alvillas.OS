@@ -40,9 +40,9 @@ describe("actual canonical onboarding Property sources",()=>{
   const reason="Record the previously omitted owner-approved headline";
   const input={propertyId:legacy.id,headline:"Villa with a private courtyard",reason};
   const denied={...f.ctx,authContext:{...f.ctx.authContext,permissions:new Set(["property:view"])}};
-  await expect(updatePropertyOnboardingHeadline(denied,input,{db})).rejects.toMatchObject({name:"CoreAuthorizationError"});
+  await expect(updatePropertyOnboardingHeadline(denied,input,{db,requestId:randomUUID()})).rejects.toMatchObject({name:"CoreAuthorizationError"});
   expect(await snapshot()).toEqual(original);
-  await updatePropertyOnboardingHeadline(f.ctx,input,{db});
+  await updatePropertyOnboardingHeadline(f.ctx,input,{db,requestId:randomUUID()});
   const repaired=await snapshot();
   expect(repaired.head.status).toBe("DRAFT");
   expect(repaired.head.tuple).not.toBe(original.head.tuple);
@@ -55,7 +55,7 @@ describe("actual canonical onboarding Property sources",()=>{
   expect(repaired.audits).toEqual([{before:{headline:null},after:{headline:input.headline},reason,actorId:f.account.id}]);
   const current=await getProperty(f.ctx,legacy.id,{db});
   expect(propertyLifecycleReadiness(current,[])).toContainEqual({key:"onboarding_profile",passed:true});
-  await updatePropertyOnboardingHeadline(f.ctx,input,{db});
+  await updatePropertyOnboardingHeadline(f.ctx,input,{db,requestId:randomUUID()});
   expect(await snapshot()).toEqual(repaired);
  });
  it("accepts actual approved operating metadata without depending on PostgreSQL JSON object key order",async()=>{const f=await fixture(),owner=await existingNativeOnboardingOwner(f,db);await withTenant(db,f.organizationId,tx=>new ConfigRuleRepository(tx,f.organizationId).createVersion({key:reference.key,scopeType:"organization",createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),value:{note:"Actual approved operating metadata",rules:{[reference.entry]:configuredProfile()}},reason:"Actual approved configuration with native metadata"}));const saved=await property(f,owner.id);expect(saved.operatingProfile).toMatchObject(configuredProfile());});
