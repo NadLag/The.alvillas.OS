@@ -10,6 +10,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   disabled:
@@ -23,31 +24,73 @@ jobs:
     if: ${{ vars.PRODUCTION_PROMOTION_ENABLED == 'true' }}
     runs-on: ubuntu-latest
     environment: production
+    concurrency:
+      group: alvillas-production-promotion
+      cancel-in-progress: false
     env:
       VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
       VERCEL_CLI_VERSION: "63.1.2"
+      STAGING_ORIGIN: https://the-alvillas-os-staging.vercel.app
     steps:
+      - name: Require approved main dispatch
+        run: |
+          test "$GITHUB_REPOSITORY" = NadLag/The.alvillas.OS
+          test "$GITHUB_REF" = refs/heads/main
+          test -n "${OWNER_APPROVAL_REFERENCE//[[:space:]]/}"
+        env:
+          OWNER_APPROVAL_REFERENCE: ${{ inputs.owner_approval_reference }}
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
-          node-version: 22
+          node-version-file: .nvmrc
           cache: npm
+      - name: Verify exact main and mandatory CI
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          runs="$(gh run list --workflow ci.yml --event push --branch main --commit "$GITHUB_SHA" --limit 2 --json databaseId)"
+          run_id="$(jq -er 'select(length == 1) | .[0].databaseId' <<< "$runs")"
+          gh run view "$run_id" --json headSha,headBranch,event,name,status,conclusion,jobs > "$RUNNER_TEMP/production-main-ci.json"
+          node scripts/ci/production-qualification.mjs main-ci "$RUNNER_TEMP/production-main-ci.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: npm ci
       - name: Install Vercel CLI
         run: npm install -g "vercel@${VERCEL_CLI_VERSION:?set VERCEL_CLI_VERSION}"
+      - name: Verify healthy exact staging
+        run: |
+          for endpoint in health readiness version; do
+            vercel curl --scope "$VERCEL_ORG_ID" "/api/$endpoint" --deployment "$STAGING_ORIGIN" -- \
+              --fail --silent --show-error --max-time 30 -H 'Cache-Control: no-cache' > "$RUNNER_TEMP/staging-$endpoint.json"
+          done
+          node scripts/ci/production-qualification.mjs deployment preview \
+            "$RUNNER_TEMP/staging-health.json" "$RUNNER_TEMP/staging-readiness.json" "$RUNNER_TEMP/staging-version.json"
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       - name: Pull production environment
-        run: vercel pull --yes --environment=production
+        run: |
+          test -n "$VERCEL_ORG_ID"
+          test -n "$VERCEL_PROJECT_ID"
+          vercel pull --yes --environment=production --scope "$VERCEL_ORG_ID"
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const link = JSON.parse(readFileSync(".vercel/project.json", "utf8"));
+            if (link.orgId !== process.env.VERCEL_ORG_ID || link.projectId !== process.env.VERCEL_PROJECT_ID) {
+              throw new Error("Production link does not match the protected project settings");
+            }
+          '
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       - name: Build production
-        run: vercel build --prod
+        run: VERCEL_GIT_COMMIT_SHA="$GITHUB_SHA" VERCEL_GIT_COMMIT_REF=main vercel build --prod
       - name: Stage production deployment
         id: stage
         run: |
-          deployment_url="$(vercel deploy --prebuilt --prod --skip-domain)"
+          deployment_url="$(vercel deploy --prebuilt --prod --skip-domain --scope "$VERCEL_ORG_ID" \
+            --meta "githubCommitSha=$GITHUB_SHA" --meta githubCommitRef=main \
+            --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main)"
           DEPLOYMENT_URL="$deployment_url" node --input-type=module -e '
             const value = process.env.DEPLOYMENT_URL;
             const url = new URL(value);
@@ -58,8 +101,22 @@ jobs:
           printf 'url=%s\n' "$deployment_url" >> "$GITHUB_OUTPUT"
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-      - name: Promote approved deployment
-        run: vercel promote "$DEPLOYMENT_URL"
+      - name: Verify healthy unpromoted production candidate
+        run: |
+          for endpoint in health readiness version; do
+            vercel curl --scope "$VERCEL_ORG_ID" "/api/$endpoint" --deployment "$DEPLOYMENT_URL" -- \
+              --fail --silent --show-error --max-time 30 -H 'Cache-Control: no-cache' > "$RUNNER_TEMP/production-$endpoint.json"
+          done
+          node scripts/ci/production-qualification.mjs deployment production \
+            "$RUNNER_TEMP/production-health.json" "$RUNNER_TEMP/production-readiness.json" "$RUNNER_TEMP/production-version.json"
         env:
           DEPLOYMENT_URL: ${{ steps.stage.outputs.url }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      - name: Promote approved deployment
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          vercel promote --scope "$VERCEL_ORG_ID" "$DEPLOYMENT_URL"
+        env:
+          DEPLOYMENT_URL: ${{ steps.stage.outputs.url }}
+          GH_TOKEN: ${{ github.token }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
