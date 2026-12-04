@@ -27,6 +27,8 @@ This creates disposable PostgreSQL databases, applies migrations, writes rehears
 6. Run ledger integrity checks before exposing staging to users.
 7. Record the backup timestamp, restored database id, migration state, and verification output in the PR or incident ticket.
 
+Rehearse the corresponding private object capture using [Object Storage Recovery](object-storage-recovery.md). Check signed and authorized reads against the restored application before recording an end-to-end recovery.
+
 ## Production Restore
 
 1. Put the application in maintenance mode or block writes at the edge.
