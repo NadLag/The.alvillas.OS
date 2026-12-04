@@ -923,8 +923,8 @@
       "externalId": "Source ID",
       "checkIn": "Check-in",
       "checkOut": "Check-out",
-      "adultCount": "Adults",
-      "childCount": "Children",
+      "adultCount": "البالغون",
+      "childCount": "الأطفال",
       "notes": "Notes",
       "saveReservation": "Create reservation",
       "saving": "Saving..."
