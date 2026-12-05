@@ -19,7 +19,8 @@ export const companyExpenseListSchema=z.object({items:z.array(companyExpensePlan
 export const companyExpenseDetailSchema=z.object({current:companyExpensePlanViewSchema,history:z.array(companyExpensePlanViewSchema),next:z.number().int().positive().nullable()}).strict();
 export const companyExpenseWorkspaceSettingsSchema=z.object({
  timezone:z.string().nullable(),today:z.iso.date().nullable(),currencies:z.array(z.object({code:z.string(),minorUnit:z.number().int().nonnegative()})),
- categories:companyExpensePolicySchema.shape.categories,costCenters:companyExpensePolicySchema.shape.cost_centers,
+ categories:companyExpensePolicySchema.shape.categories.or(z.tuple([])),
+ costCenters:companyExpensePolicySchema.shape.cost_centers.or(z.tuple([])),
  capabilities:z.object({create:z.boolean(),edit:z.boolean(),void:z.boolean(),staff:z.boolean(),invoice:z.boolean(),employee:z.boolean(),configure:z.boolean()})
 }).strict();
 const money=z.object({amount:z.string(),currency:z.string()}).strict();
