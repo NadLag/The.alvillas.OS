@@ -41,6 +41,7 @@ import { automationRuleSchema, ruleConditionSchema } from "@/platform/automation
 import { operationPolicySchema, recurringTasksSchema } from "./operation-policy";
 import { teamPolicyKey, teamPolicySchema } from "@/modules/identity/domain/team";
 import { pinLockoutConfigKey, pinLockoutPolicySchema } from "@/modules/identity/domain/pin-lockout";
+import { auditExportRateLimitKey, exportRateLimitSchema, inventoryProcurementExportRateLimitKey } from "@/platform/rate-limit/export-policy";
 import { localizedTextSchema } from "@/i18n/content";
 import { notificationRoutingSchema, explicitNotificationRoutingSchema } from "@/platform/notifications/notification-routing";
 import { pushPolicyKey, pushPolicySchema } from "@/platform/notifications/web-push";
@@ -320,6 +321,8 @@ export const configRuleSchemas = {
   "notification.routing.security_session_revoked": notificationRoutingSchema,
   [receivableReminderRoutingKey]: notificationRoutingSchema.extend({assigned:z.literal(false)}),
   [pinLockoutConfigKey]: pinLockoutPolicySchema,
+  [auditExportRateLimitKey]: exportRateLimitSchema,
+  [inventoryProcurementExportRateLimitKey]: exportRateLimitSchema,
   [commissionConfigKey]: commissionRuleValueSchema,
   "finance.ota_fee": feeRuleSchema,
   "finance.expense_treatment": expenseTreatmentConfigSchema,

@@ -13,9 +13,15 @@ import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
 import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import { Money } from "@/platform/money/money";
+import { auditExportRateLimitKey } from "@/platform/rate-limit/export-policy";
+import { exhaustExportAllowance } from "./support/exhaust-export-allowance";
+import en from "../../messages/en.json" with { type: "json" };
+import fr from "../../messages/fr.json" with { type: "json" };
+import ar from "../../messages/ar.json" with { type: "json" };
 
 const adminPassword = process.env.ADMIN_PASSWORD ?? "correct horse battery staple";
 const hasDatabase = Boolean(process.env.DATABASE_URL);
+const messages = { en, fr, ar };
 
 async function login(page: Page, email: string, password = adminPassword) {
   await page.goto("/en/login");
@@ -267,14 +273,15 @@ test.describe("audit history", () => {
     expect(response.status()).toBe(403);
   });
 
-  for (const locale of ["en", "fr", "ar"]) {
+  for (const locale of ["en", "fr", "ar"] as const) {
     test(`financial payloads stay private for an authenticated audit-only reader ${locale}`, async ({ page }, testInfo) => {
       test.setTimeout(120000);
       const label = `audit-private-${locale}-${Date.now()}-${testInfo.project.name}`;
       const email = e2eEmail(label, testInfo.project.name);
       const password = "dedicated local audit privacy fixture";
       await ensureE2EUserWithRole({ email, password, roleKey: `audit_private_${randomUUID()}`, permissionKeys: ["audit_log:view", "audit_log:export"] });
-      const resourceId = await seedAuditEvents(await userAccountId(email), label);
+      const accountId = await userAccountId(email);
+      const resourceId = await seedAuditEvents(accountId, label);
       await login(page, email, password);
       await page.goto(`/${locale}/app/audit?resourceId=${resourceId}`);
       if (locale === "ar") {
@@ -298,6 +305,21 @@ test.describe("audit history", () => {
       expect(csv).toContain(maskedValue);
       expect(csv).not.toContain("8000.00");
       expect(csv).not.toContain("E2E audit fixture");
+      const allowance = await exhaustExportAllowance({
+        organizationId: bootstrapOrganizationId, ruleKey: auditExportRateLimitKey, actorBucket: `audit.export:${accountId}`
+      });
+      const auditUrl = page.url();
+      const throttled = page.waitForResponse(response => new URL(response.url()).pathname === "/api/audit/export");
+      await page.getByTestId("audit-export-link").press("Enter");
+      const reply = await throttled;
+      expect(reply.status()).toBe(429);
+      expect(await reply.json()).toEqual({ error: "rate_limited" });
+      expect(Number(reply.headers()["retry-after"])).toBeGreaterThan(0);
+      expect(Number(reply.headers()["retry-after"])).toBeLessThanOrEqual(allowance);
+      expect(reply.headers()["cache-control"]).toContain("private, no-store");
+      await expect(page.getByTestId("audit-export-feedback")).toHaveText(messages[locale].Audit.exportFeedback.rateLimited);
+      await expect(page).toHaveURL(auditUrl);
+      await expect(row).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
       expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     });

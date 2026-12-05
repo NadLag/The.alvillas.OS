@@ -4,6 +4,7 @@ import {mkdirSync,readFileSync,writeFileSync} from "node:fs";
 import {join} from "node:path";
 import process from "node:process";
 import {compilerProjectNames} from "../typecheck-projects.mjs";
+import {browserProjects,browserShards} from "./workflow-evidence.mjs";
 
 // Compatibility export for the original minimum; actual plans include every derived test group.
 export const compilerProjects=Object.freeze(["application","unit","browser-and-tools","postgres-1","postgres-2"]);
@@ -20,6 +21,7 @@ export function selectBuildTypechecks(plan,env,reference,actualHead){
  validateReference(reference);
  assert.equal(reference?.stage,"start");assert.equal(reference.job,env.GITHUB_JOB);assert.equal(reference.sourceHead,actualHead);assert.equal(reference.expectedHead,actualHead);
  assert.equal(reference.browserProject,env.GITHUB_JOB==="playwright"?env.CI_BROWSER_PROJECT:null);
+ assert.equal(reference.browserShard,env.GITHUB_JOB==="playwright"?Number(env.CI_BROWSER_SHARD):null);
  return{mode,projects:[],reference,nativeRootCount:plan.nativeRootCount,unitRootCount:plan.unitRootCount};
 }
 export function readTypecheckGate(root,env=process.env){
@@ -42,13 +44,13 @@ export function writeTypecheckEvidence(root,name,proof){mkdirSync(join(root,"ci-
 export function requireCompleteTypecheckCoverage(reference,staticReport,builds,attempts){
  const names=compilerProjectNames(staticReport.nativeRootCount,staticReport.unitRootCount);
  validateReference(reference);
- const expected=["restore-build","playwright:chromium","playwright:field-mobile"],observed=[];
+ const expected=["restore-build",...browserProjects.flatMap(project=>browserShards.map(shard=>`playwright:${project}:${shard}`))],observed=[];
  if(attempts){assert.deepEqual(Object.keys(attempts).sort(),[...expected,"static"].sort());assert(Object.values(attempts).every(attempt=>/^\d+$/u.test(attempt)&&Number(attempt)>0&&Number(attempt)<=Number(reference.runAttempt)));}
  sameSource(staticReport,reference,attempts?.static);assert.equal(staticReport.job,"static");assert.equal(staticReport.stage,"typecheck-complete");assert.equal(staticReport.status,"success");assert.equal(staticReport.allOriginalInputs,true);assert(staticReport.originalRoots>0);assert(staticReport.sharedContextFiles>0);
  assert(staticReport.nativeRootCount+staticReport.unitRootCount<=staticReport.originalRoots,"Native and unit roots must belong to the complete source input set");
  assert.deepEqual([...staticReport.checkedProjects].sort(),[...names].sort(),"Static must independently check all original compiler partitions");
  assert.deepEqual(staticReport.compilerResults.map(result=>result.name).sort(),[...names].sort());assert(staticReport.compilerResults.every(result=>result.exitCode===0&&result.roots>0),"Every original compiler must actually succeed");
- for(const build of builds){const source=build.job+(build.browserProject?":"+build.browserProject:"");sameSource(build,reference,attempts?.[source]);assert.equal(build.stage,"build-typecheck");assert.equal(build.status,"success");assert.equal(build.mode,"application");assert.equal(build.applicationChecked,true);
+ for(const build of builds){const source=build.job+(build.browserProject?`:${build.browserProject}:${build.browserShard}`:"");sameSource(build,reference,attempts?.[source]);assert.equal(build.stage,"build-typecheck");assert.equal(build.status,"success");assert.equal(build.mode,"application");assert.equal(build.applicationChecked,true);
   assert.equal(build.nativeRootCount,staticReport.nativeRootCount,"Every exact-source build must discover the same native inputs");assert.equal(build.unitRootCount,staticReport.unitRootCount,"Every exact-source build must discover the same unit inputs");assert.deepEqual([...build.independentlyCheckedProjects].sort(),names.filter(name=>name!=="application").sort());observed.push(source);}
  assert.deepEqual(observed.sort(),expected.sort(),"Every independent production build must retain application checking");
  return{...reference,stage:"typecheck-coverage",status:"success",checkedProjects:names,nativeRootCount:staticReport.nativeRootCount,unitRootCount:staticReport.unitRootCount,applicationBuilds:observed,...(attempts?{executionAttempts:attempts}:{}),allOriginalInputs:true};
