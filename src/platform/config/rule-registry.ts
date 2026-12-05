@@ -35,6 +35,7 @@ import {guestDepositPolicyKey,guestDepositPolicySchema} from "./guest-deposit-po
 import {bankStatementPolicyKey,bankStatementPolicySchema} from "./bank-statement-policy";
 import {companyExpensePolicyKey,companyExpensePolicySchema,recurringCompanyExpensePolicyKey,recurringCompanyExpensePolicySchema} from "@/modules/finance/domain/company-expense";
 import {recurringExpensePolicyKey,recurringExpensePolicySchema} from "@/modules/finance/domain/recurring-expense";
+import {recurringPayoutPolicyKey,recurringPayoutPolicySchema} from "@/modules/finance/domain/recurring-payout";
 import { automationRuleSchema, ruleConditionSchema } from "@/platform/automation/rule";
 import { operationPolicySchema, recurringTasksSchema } from "./operation-policy";
 import { teamPolicyKey, teamPolicySchema } from "@/modules/identity/domain/team";
@@ -348,6 +349,7 @@ export const configRuleSchemas = {
   [guestDepositPolicyKey]:guestDepositPolicySchema,
   [paymentMethodPolicyKey]:paymentMethodPolicySchema,
   [bankStatementPolicyKey]:bankStatementPolicySchema,
+  [recurringPayoutPolicyKey]:recurringPayoutPolicySchema,
   [accountingPeriodPolicyKey]: accountingPeriodPolicySchema,
   [agreementResponsibilitiesConfigKey]: agreementResponsibilitiesConfigSchema,
   [agreementNoticeConfigKey]: agreementNoticeConfigSchema,
