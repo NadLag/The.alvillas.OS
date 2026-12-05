@@ -30,6 +30,15 @@ function select(jobs = [...original, ...carried], retained = artifacts) {
     { encoding: "utf8", windowsHide: true })) as { error?: string; selected?: Record<string, { runAttempt: string; artifactId: number }> };
 }
 
+function verifyBrowserReports(project: string, reports: unknown) {
+  const module = pathToFileURL(resolve("scripts/ci/check-browser-coverage.mjs")).href;
+  const code = `import { verifyBrowserProject } from ${JSON.stringify(module)};
+    try { console.log(JSON.stringify(verifyBrowserProject(...JSON.parse(process.argv[1])))); }
+    catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
+  return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", code, JSON.stringify([project, reports])],
+    { encoding: "utf8", windowsHide: true })) as { error?: string; cases?: number; browserRetries?: number };
+}
+
 function verifyBrowserShards(change?: "duplicate" | "missing" | "retry" | "wrong-shard" | "partial-discovery") {
   const project = "chromium";
   const spec = (line: number, retry = 0) => ({
@@ -52,12 +61,7 @@ function verifyBrowserShards(change?: "duplicate" | "missing" | "retry" | "wrong
       stats: { expected: specs.length, skipped: 0, unexpected: 0, flaky: 0 }
     }
   }));
-  const module = pathToFileURL(resolve("scripts/ci/check-browser-coverage.mjs")).href;
-  const code = `import { verifyBrowserProject } from ${JSON.stringify(module)};
-    try { console.log(JSON.stringify(verifyBrowserProject(...JSON.parse(process.argv[1])))); }
-    catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
-  return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", code, JSON.stringify([project, reports])],
-    { encoding: "utf8", windowsHide: true })) as { error?: string; cases?: number; browserRetries?: number };
+  return verifyBrowserReports(project, reports);
 }
 
 describe("same-run evidence for targeted CI retries", () => {
@@ -107,4 +111,22 @@ describe("complete browser coverage across isolated shards", () => {
       expect(verifyBrowserShards(change).error).toBeDefined();
     }
   );
+
+  it("requires each Field Mobile file to appear in its planned job", () => {
+    const project = "field-mobile";
+    const suites = ["new-journey-a.spec.ts", "new-journey-b.spec.ts"].map(file => ({
+      title: file,
+      specs: [{ file, line: 1, column: 1, title: "Field visit", tests: [{
+        projectName: project, expectedStatus: "passed", status: "expected", results: [{ status: "passed", retry: 0 }],
+      }] }],
+    }));
+    const expected = { config: {}, suites };
+    const report = (swap: boolean) => [1, 2].map(shard => ({ shard, expected, runAttempt: "1", report: {
+      config: { workers: 1, projects: [{ name: project, retries: 0 }] },
+      suites: [suites[swap ? 2 - shard : shard - 1]],
+      stats: { expected: 1, skipped: 0, unexpected: 0, flaky: 0 },
+    } }));
+    expect(verifyBrowserReports(project, report(false))).toMatchObject({ cases: 2, browserRetries: 0 });
+    expect(verifyBrowserReports(project, report(true)).error).toContain("assigned files");
+  });
 });
