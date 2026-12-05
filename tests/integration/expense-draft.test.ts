@@ -1094,6 +1094,37 @@ describe("native expenses on real PostgreSQL", () => {
       expect((await tx.commissionSnapshot.findUniqueOrThrow({ where: { id: original.before.id } })).snapshotValue).toEqual(original.before.snapshotValue);
     });
   });
+  it("combines agreement approval terms with the explicit property route and retains both sources", async () => {
+    const f = await fixture(), configured = await policy(f), owner = await approver(f, "owner", configured.owner.id);
+    const scope = { scopeType: "property", scopeId: f.property.id, effectiveFrom: new Date("2020-02-01") };
+    const terms = await withTenant(db, f.org, async tx => {
+      const agreement = await tx.managementAgreement.create({ data: { organizationId: f.org, propertyId: f.property.id,
+        reference: "Approval terms with independent routing", status: "ACTIVE", effectiveFrom: scope.effectiveFrom } });
+      return new ConfigRuleRepository(tx, f.org).createVersion({ ...scope, scopeType: "agreement", scopeId: agreement.id,
+        key: "finance.approval_thresholds", reason: "Retain the approved agreement threshold", value: { thresholds: [
+          { key: "owner_required", amount: "100.00", currency: "MAD", requires_approval_from: ["owner"] }
+        ] } });
+    });
+    const operator = await actor(f), expense = await create(f);
+    const submission = { id: expense.id, expectedVersion: expense.version, reason: "Request the owner's decision for an expense above the agreement threshold" };
+    await expect(submitExpense(operator, submission, { db })).rejects.toBeInstanceOf(ExpenseConfigurationError);
+    const route = await withTenant(db, f.org, tx => new ConfigRuleRepository(tx, f.org).createVersion({ ...scope,
+      key: "finance.approval_thresholds", reason: "Configure the authorized property owner inbox", value: { thresholds: [],
+        routing: { owner: { people: [owner.person.id], roles: [], assigned: false, channels: ["in_app"] } } } }));
+    const submitted = await submitExpense(operator, submission, { db });
+    expect(submitted.state).toBe("PENDING_APPROVAL");
+    const approval = await getApproval(owner.actor, submitted.approvalId!, { db });
+    await decideApproval(owner.actor, { id: submitted.approvalId!, stageId: approval.stageId, decision: "APPROVED",
+      reason: "The scoped owner confirmed the original expense" }, { db });
+    await withTenant(db, f.org, async tx => {
+      const expense = await tx.expense.findUniqueOrThrow({ where: { id: submitted.id }, include: { submission: true } });
+      expect(expense.state).toBe("APPROVED");
+      expect(expense.transactionId).toBeNull();
+      expect(expense.submission?.snapshot).toMatchObject({ policies: [{ approvalRule: { configRuleId: terms.id },
+        approvalRoutingRule: { configRuleId: route.id }, approval: { matchedThresholdKey: "owner_required" } }] });
+      expect(await tx.expenseSubmission.count({ where: { expenseId: submitted.id } })).toBe(1);
+    });
+  });
   it("does not bypass an owner approval without configured durable owner notice routing", async () => {
     const f = await fixture(); await policy(f, { thresholds: [{ key: "emergency", emergency_bypass_owner: true, requires_approval_from: ["owner"] }] });
     const draft = await create(f, { ...f.input, emergency: true });
