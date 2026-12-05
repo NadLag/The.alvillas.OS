@@ -35,6 +35,7 @@ import { createSupplierInvoice, getSupplierInvoice } from "@/modules/finance/app
 import { submitSupplierInvoice } from "@/modules/finance/application/supplier-invoice-submission";
 import { recognizeSupplierInvoice } from "@/modules/finance/application/supplier-invoice-recognition";
 import { voidSupplierInvoiceClaim } from "@/modules/finance/application/supplier-payment-service";
+import { OwnerPayoutReadRepository } from "@/modules/owner-portal/infrastructure/owner-payout-read-repository";
 
 const url = process.env.TEST_DATABASE_URL;
 let admin: PrismaClient, db: PrismaClient;
@@ -475,11 +476,24 @@ describe("native owner payout persistence on real PostgreSQL", () => {
 
   it("records concurrent payment retries once and reverses exact postings without changing original journals or owner balances",async()=>{
     const p=await readyForPayment("2020-01-01T09:00:00Z",true);
+    const readOwnerPayouts = (ownerId: string) => withTenant(db, p.f.org, tx => new OwnerPayoutReadRepository(tx, p.f.org).rows({
+      ownerId, propertyId: p.f.property.id, currency: "MAD", from: new Date("2020-01-01"), to: new Date("2099-01-01")
+    }));
+    expect(await readOwnerPayouts(p.f.owner.id)).toEqual([expect.objectContaining({
+      id: p.draft.id, state: "SCHEDULED", futureAmount: "500.25", futureCurrency: "MAD", cadence: "OTA_SPLIT_EXPECTED_SETTLEMENT",
+      confirmedAt: null, referenceSuffix: null
+    })]);
+    expect(await readOwnerPayouts(p.f.otherOwner.id)).toEqual([]);
     const opening=await withTenant(db,p.f.org,tx=>tx.financialTransaction.findFirstOrThrow({include:{postings:{orderBy:{id:"asc"}}}}));
     const unrelated=await unrelatedOwnerOpening(p.f);
     const results=await Promise.all(Array.from({length:4},()=>payOwnerPayout(p.ctx,p.command,{db})));
     expect(results.filter(result=>!result.idempotent)).toHaveLength(1);expect(new Set(results.map(result=>result.transactionId)).size).toBe(1);
     const original=await withTenant(db,p.f.org,tx=>tx.financialTransaction.findUniqueOrThrow({where:{id:results[0].transactionId},include:{postings:{orderBy:{id:"asc"}}}}));
+    const ownerPayments = await readOwnerPayouts(p.f.owner.id);
+    expect(ownerPayments).toEqual([expect.objectContaining({
+      id: p.draft.id, state: "PAID", amount: "500.25", referenceSuffix: "SFER"
+    })]);
+    expect(ownerPayments?.[0]?.confirmedAt).toBeInstanceOf(Date);
     expect(original.postings).toHaveLength(2);
     expect(original.postings.find(line=>line.side==="DEBIT")).toMatchObject({bucket:"PAYOUT",dimensions:{source:"OWNER_PAYOUT",payout_id:p.draft.id,owner_id:p.f.owner.id,property_id:p.f.property.id}});
     expect(original.postings.find(line=>line.side==="CREDIT")).toMatchObject({bucket:"PAYOUT_PAYMENT",ledgerAccountId:p.f.bank.id});
@@ -489,6 +503,9 @@ describe("native owner payout persistence on real PostgreSQL", () => {
     const reverse={id:p.draft.id,expectedVersion:results[0].version,reason:"Dedicated exact owner payout reversal"};
     const reversals=await Promise.all(Array.from({length:4},()=>reverseOwnerPayout(p.ctx,reverse,{db})));
     expect(reversals.filter(result=>!result.idempotent)).toHaveLength(1);expect(new Set(reversals.map(result=>result.reversalTransactionId)).size).toBe(1);
+    expect(await readOwnerPayouts(p.f.owner.id)).toEqual([expect.objectContaining({
+      id: p.draft.id, state: "CANCELLED", confirmedAt: null, referenceSuffix: null
+    })]);
     await withTenant(db,p.f.org,async tx=>{
       expect(await tx.financialTransaction.findUniqueOrThrow({where:{id:opening.id},include:{postings:{orderBy:{id:"asc"}}}})).toEqual(opening);
       expect(await tx.financialTransaction.findUniqueOrThrow({where:{id:original.id},include:{postings:{orderBy:{id:"asc"}}}})).toEqual(original);
