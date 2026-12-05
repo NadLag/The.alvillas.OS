@@ -595,7 +595,7 @@ export class ReservationRepository {
     return this.tx.property.findFirst({ where: { organizationId: this.organizationId, id: propertyId, archivedAt: null }, select: { id: true, name: true, city: true, cityId: true, region: true, regionId: true, timezone: true } });
   }
   reservation(id: string) {
-    return this.tx.reservation.findFirst({ where: { organizationId: this.organizationId, id, archivedAt: null }, include: { property: { select: { id: true, name: true, city: true, cityId: true, region: true, regionId: true, timezone: true } } } });
+    return this.tx.reservation.findFirst({ where: { organizationId: this.organizationId, id, archivedAt: null }, include: { property: { select: { id: true, name: true, city: true, cityId: true, region: true, regionId: true, timezone: true, maxGuests: true } } } });
   }
   async guest(input: Pick<NormalizedReservation, "guestName" | "guestEmail" | "guestPhone">, actorId: string) {
     await this.lockGuestMerge();

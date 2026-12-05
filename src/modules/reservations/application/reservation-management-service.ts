@@ -92,6 +92,12 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
   const replay = await repository.revision(input.idempotencyKey);
   if (replay) {
     if (replay.reservationId !== before.id) throw new ReservationConflictError();
+    if (input.adultCount !== undefined || input.childCount !== undefined) {
+      const captured = z.object({ adultCount: z.number(), childCount: z.number() }).safeParse(replay.after);
+      if (replay.operation !== "MODIFY" || !captured.success ||
+          (input.adultCount !== undefined && captured.data.adultCount !== input.adultCount) ||
+          (input.childCount !== undefined && captured.data.childCount !== input.childCount)) throw new ReservationConflictError();
+    }
     if (replay.operation === "REFUND" || input.operation === "REFUND") {
       if (replay.operation !== input.operation || replay.createdBy !== ctx.actorId || replay.reason !== input.reason ||
         replay.version !== input.expectedVersion + 1) throw new ReservationConflictError();
@@ -118,6 +124,11 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
   }
   if (terminalStates.includes(before.status) && input.operation !== "REFUND") throw new ReservationConflictError("terminal_reservation");
   if (input.operation === "MODIFY" && ["CHECKED_OUT", "FINANCIAL_RECONCILIATION"].includes(before.status)) throw new ReservationConflictError("completed_stay");
+  const adultCount = input.adultCount ?? before.adultCount;
+  const childCount = input.childCount ?? before.childCount;
+  if ((adultCount !== before.adultCount || childCount !== before.childCount) && adultCount + childCount > before.property.maxGuests) {
+    throw new ReservationConflictError("party_exceeds_property_capacity");
+  }
   const checkIn = input.checkIn ?? before.checkIn.toISOString().slice(0, 10), checkOut = input.checkOut ?? before.checkOut.toISOString().slice(0, 10);
   if (checkOut <= checkIn) throw new ReservationConflictError("invalid_stay_dates");
   if (["CHECKED_IN", "STAYING"].includes(before.status) && checkIn !== before.checkIn.toISOString().slice(0, 10)) throw new ReservationConflictError("arrival_already_recorded");
@@ -127,6 +138,7 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
   if (status === "CLOSED" && await repository.hasFinancialExceptions(before.id)) throw new ReservationConflictError("financial_reconciliation_pending");
   const after = await repository.updateReservation(before.id, {
     version: { increment: 1 }, status, checkIn: dateToUtc(checkIn), checkOut: dateToUtc(checkOut), nights: nightsBetween(checkIn, checkOut),
+    adultCount, childCount,
     ...(input.guestName ? { guestName: input.guestName } : {}), ...(input.guestEmail ? { guestEmail: input.guestEmail.toLowerCase() } : {}),
     ...(status === "CONFIRMED" && !before.confirmedAt ? { confirmedAt: new Date() } : {}),
     ...(status === "CANCELLED" ? { cancellationSuspectedAt: null } : {})

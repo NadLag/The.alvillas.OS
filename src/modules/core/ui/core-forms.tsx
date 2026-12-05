@@ -11,6 +11,7 @@ import {
   createOwnerAction,
   createPropertyAction,
   transitionPropertyLifecycleAction,
+  updatePropertyOnboardingHeadlineAction,
   updatePropertyOperatingProfileAction,
   updatePropertyOwnershipAction,
   upsertPropertyBookingChannelAction
@@ -18,6 +19,7 @@ import {
 import {
   bookingChannelStatusSchema,
   bookingChannelSyncModeSchema,
+  propertyOnboardingHeadlineMaxLength,
   propertyLifecycleStatuses,
   type PropertyLifecycleStatus,
   type PropertyOperatingCadence,
@@ -341,12 +343,6 @@ function percentToClientBps(value: string): number {
 
   return Number.parseInt(match.groups.whole, 10) * 100 +
     Number.parseInt((match.groups.fraction ?? "").padEnd(2, "0"), 10);
-}
-
-function localDateTime(date = new Date()): string {
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-
-  return local.toISOString().slice(0, 16);
 }
 
 function optionDefault<T extends string>(allowed: readonly T[], value: string | undefined, fallback: T): T {
@@ -1049,7 +1045,7 @@ export function ManagementAgreementForm({
       commissionAccrualEvent: optionDefault(commissionAccrualOptions, defaults?.commissionAccrualEvent, "ON_CHECKOUT"),
       commissionBasis: optionDefault(commissionBasisOptions, defaults?.commissionBasis, "GROSS_ACCOMMODATION"),
       commissionRateBps: defaults?.commissionRateBps,
-      effectiveFrom: defaults?.effectiveFrom ?? localDateTime(),
+      effectiveFrom: defaults?.effectiveFrom ?? new Date().toISOString().slice(0, 16),
       effectiveTo: defaults?.effectiveTo,
       expenseDefaultTreatment: optionDefault(expenseTreatmentOptions, defaults?.expenseDefaultTreatment, "OWNER_PAID"),
       noticePeriodDays: defaults?.noticePeriodDays ?? 30,
@@ -1269,6 +1265,45 @@ export function ManagementAgreementForm({
       ) : null}
       <button className="primary-button" data-testid={`${testIdPrefix}-submit`} disabled={pending} type="submit">
         {pending ? labels.saving : isAmendment ? labels.saveAmendment : labels.save}
+      </button>
+    </form>
+  );
+}
+
+export function PropertyOnboardingHeadlineForm({
+  headline,
+  labels,
+  locale,
+  propertyId
+}: LocalizedFormProps<FormLabels & { headline: string; reason: string; save: string; saved: string }> & {
+  headline: string;
+  propertyId: string;
+}) {
+  const [state, formAction, pending] = useActionState(
+    updatePropertyOnboardingHeadlineAction.bind(null, locale, propertyId),
+    initialCoreFormState
+  );
+  const message = state.status === "success" ? labels.saved : messageForState(state, labels);
+
+  return (
+    <form action={formAction} className="resource-form" data-testid="property-headline-form">
+      <div className="form-grid two">
+        <label className="field">
+          <span>{labels.headline}</span>
+          <input name="headline" dir="auto" defaultValue={headline} required maxLength={propertyOnboardingHeadlineMaxLength} />
+        </label>
+        <label className="field">
+          <span>{labels.reason}</span>
+          <input name="reason" dir="auto" required minLength={6} maxLength={500} />
+        </label>
+      </div>
+      {message ? (
+        <p className={state.status === "success" ? "form-success" : "form-error"} role={state.status === "success" ? "status" : "alert"}>
+          {message}
+        </p>
+      ) : null}
+      <button type="submit" className="secondary-button" disabled={pending}>
+        {pending ? labels.saving : labels.save}
       </button>
     </form>
   );

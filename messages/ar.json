@@ -611,6 +611,8 @@
       "statusLabel": "Status",
       "onboardingProfile": "Onboarding profile",
       "noOnboardingProfile": "No onboarding profile recorded.",
+      "headlineSave": "حفظ الوصف الموجز",
+      "headlineSaved": "تم حفظ الوصف الموجز للعقار.",
       "photoCount": "Photos",
       "lifecycle": {
         "title": "دورة حياة العقار",
@@ -930,8 +932,8 @@
       "externalId": "Source ID",
       "checkIn": "Check-in",
       "checkOut": "Check-out",
-      "adultCount": "Adults",
-      "childCount": "Children",
+      "adultCount": "البالغون",
+      "childCount": "الأطفال",
       "notes": "Notes",
       "saveReservation": "Create reservation",
       "saving": "Saving..."
@@ -5789,7 +5791,8 @@
         "hasGarden": "حديقة",
         "timezone": "المنطقة الزمنية",
         "amenities": "المرافق",
-        "photoUrls": "روابط الصور"
+        "photoUrls": "روابط الصور",
+        "headline": "وصف موجز للعقار"
       },
       "statuses": {
         "DRAFT": "مسودة",

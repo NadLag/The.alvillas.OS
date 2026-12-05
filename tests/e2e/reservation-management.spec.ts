@@ -38,8 +38,14 @@ test.describe("F-RES-01-16 complete reservation management", () => {
       await expect(page.getByTestId("reservation-detail-page")).toBeVisible(); reservationId = page.url().split("/").at(-1)!;
       await expect(page.getByTestId("reservation-financial-snapshot")).toHaveCount(1);
       const modify = page.getByTestId("modify-reservation"); await modify.locator("..").locator("summary").click();
-      await modify.locator('input[name="checkOut"]').fill(`2029-${month}-16`); await modify.locator('textarea[name="reason"]').fill("Guest requested two additional nights");
-      await modify.getByRole("button").click(); await expect(page.getByTestId("reservation-version")).toHaveText("2");
+      await modify.locator('input[name="checkOut"]').fill(`2029-${month}-16`);
+      await modify.locator('input[name="adultCount"]').fill("2");
+      await modify.locator('input[name="childCount"]').fill("1");
+      await modify.locator('textarea[name="reason"]').fill("Guest requested two additional nights");
+      await modify.getByRole("button").click();
+      await expect(page.getByTestId("reservation-version")).toHaveText("2");
+      await expect(modify.locator('input[name="adultCount"]')).toHaveValue("2");
+      await expect(modify.locator('input[name="childCount"]')).toHaveValue("1");
       await expect(page.getByTestId("reservation-history-row")).toHaveCount(2); await expect(page.getByTestId("reservation-financial-snapshot")).toHaveCount(2);
       const transition = page.getByTestId("transition-reservation"); await transition.locator('select[name="status"]').selectOption("CANCELLED"); await transition.locator('textarea[name="reason"]').fill("Guest confirmed cancellation; reconcile separately"); await transition.getByRole("button").click();
       await expect(page.getByTestId("reservation-version")).toHaveText("3"); await expect(page.getByTestId("reservation-financial-snapshot")).toHaveCount(3);
