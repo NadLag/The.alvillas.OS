@@ -7,6 +7,7 @@ import {onboardingActivationContinuationRequested} from "@/modules/onboarding/do
 import {tickDocumentExpiryReminders} from "@/modules/documents/application/document-expiry-reminders";
 import { scheduleReservationSyncs } from "@/modules/reservations/application/reservation-management-service";
 import { cleanupFieldUploadParts } from "@/modules/reservations/application/field-upload-cleanup";
+import {tickRecurringPayouts} from "@/modules/finance/application/recurring-payout-service";
 import { Inngest, NonRetriableError } from "inngest";
 import { z } from "zod";
 import { prisma } from "@/platform/db/client";
@@ -92,6 +93,7 @@ export const dispatchOutbox = inngest.createFunction({ id: "dispatch-outbox", na
     await step.run(`schedule-recurring-company-expenses-${id}`,()=>tickRecurringCompanyExpenses(id));
     await step.run(`schedule-ledger-integrity-${id}`,()=>tickLedgerIntegrity(id));
     await step.run(`schedule-digests-${id}`, () => scheduleDigests(id));
+    await step.run(`schedule-recurring-payouts-${id}`,()=>tickRecurringPayouts(id));
     await step.run(`automation-recovery-${id}`, () => automationTick(id));
     const result = await step.run(`dispatch-${id}`, () => dispatchOrganization(id));
     total.dispatched += result.dispatched; total.failed += result.failed; total.skipped += result.skipped;
