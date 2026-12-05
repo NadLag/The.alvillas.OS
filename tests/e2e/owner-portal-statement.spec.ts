@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import ar from "../../messages/ar.json" with { type: "json" };
 import en from "../../messages/en.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
 import {
@@ -21,9 +22,10 @@ test.describe("owner portal live balance and statement", () => {
   test.skip(!hasDatabase, "DATABASE_URL is required for owner portal E2E");
   test.describe.configure({ mode: "serial" });
 
-  test("shows only authorized owner properties with ledger-derived EN and FR statements", async ({
+  test("shows only authorized owner properties and ledger-derived statements in EN, FR and AR", async ({
     page
   }, testInfo) => {
+    test.setTimeout(120000);
     const suffix = `own-${testInfo.project.name}-${Date.now()}`
       .toLowerCase()
       .replace(/[^a-z0-9]+/gu, "-");
@@ -47,6 +49,12 @@ test.describe("owner portal live balance and statement", () => {
     await expect(page.getByTestId("owner-property-row")).toContainText(scenario.propertyName);
     await expect(page.getByText(scenario.otherPropertyName)).toHaveCount(0);
     await expect(page.getByTestId("owner-property-condition")).toHaveText(en.OwnerPortal.condition.states.CLEAR);
+
+    await page.getByRole("link", { name: en.OwnerPortal.reservationList.title, exact: true }).click();
+    await expect(page.getByTestId("owner-reservations")).toBeVisible();
+    await expect(page.getByRole("heading", { name: en.OwnerPortal.reservationList.title })).toBeVisible();
+    await expect(page.getByText(en.OwnerPortal.reservationList.empty)).toBeVisible();
+    await page.getByRole("link", { name: en.OwnerPortal.reservationList.back, exact: true }).click();
 
     await page.getByTestId("owner-property-row").click();
     await expect(page.getByTestId("owner-statement-page")).toBeVisible();
@@ -85,7 +93,27 @@ test.describe("owner portal live balance and statement", () => {
       totals.closing
     );
 
+    const arabicProperty = `/ar/app/owner-portal/properties/${scenario.propertyId}`;
+    await page.goto(`${arabicProperty}?${periodQuery}`);
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await expect(page.getByTestId("owner-statement-closing")).toHaveAttribute("data-amount", totals.closing);
+    await expect(page.getByTestId("owner-property-condition")).toContainText(ar.OwnerPortal.condition.states.CLEAR);
+    const arabicWorkspaces = [
+      { route: "reservations", testId: "owner-reservations", title: ar.OwnerPortal.reservationList.title },
+      { route: "activity", testId: "owner-financial-activity", title: ar.OwnerPortal.activity.title },
+      { route: "funds", testId: "owner-funds", title: ar.OwnerPortal.funds.title },
+      { route: "payouts", testId: "owner-payouts", title: ar.OwnerPortal.payouts.title }
+    ];
+    for (const workspace of arabicWorkspaces) {
+      await page.goto(`${arabicProperty}/${workspace.route}?${periodQuery}`);
+      await expect(page.getByTestId(workspace.testId).getByRole("heading", { name: workspace.title, exact: true })).toBeVisible();
+      await expect(page.getByText(scenario.bankCode)).toHaveCount(0);
+    }
+
     await page.goto(`/en/app/owner-portal/properties/${scenario.otherPropertyId}?${periodQuery}`);
+    await expect(page.locator("body")).toContainText(/404|not found/i);
+
+    await page.goto("/en/app/owner-portal/properties/" + scenario.otherPropertyId + "/reservations");
     await expect(page.locator("body")).toContainText(/404|not found/i);
 
     await page.context().clearCookies();
