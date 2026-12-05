@@ -12,6 +12,7 @@ import {
 import { auth } from "@/platform/auth/session";
 import { formatDateTime } from "@/i18n/format";
 import { safeLocale } from "@/i18n/routing";
+import { AuditExportLink } from "@/modules/audit/ui/audit-export-link";
 
 export const dynamic = "force-dynamic";
 
@@ -83,6 +84,7 @@ export default async function AuditPage({
 
   const [t, rawSearchParams] = await Promise.all([getTranslations("Audit"), searchParams]);
   const filterInput = auditFilterInput(rawSearchParams);
+  const exportUrl = exportHref(filterInput);
   const parsedFilters = auditFilterSchema.safeParse(filterInput);
   const filters = parsedFilters.success ? parsedFilters.data : {};
 
@@ -116,9 +118,7 @@ export default async function AuditPage({
       <ShellHeader
         actions={
           <>
-          <a className="secondary-button" data-testid="audit-export-link" href={exportHref(filterInput)}>
-            {t("export")}
-          </a>
+          <AuditExportLink key={exportUrl} href={exportUrl} />
           <Link className="secondary-button" href={`/${appLocale}/app`}>
             {t("backToWorkspace")}
           </Link>

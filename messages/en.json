@@ -312,6 +312,13 @@
     }
   },
   "Audit": {
+    "exportFeedback": {
+      "loading": "Preparing the export…",
+      "rateLimited": "The export limit has been reached. Try again later.",
+      "forbidden": "You no longer have access to export audit history.",
+      "offline": "Reconnect to export audit history.",
+      "unavailable": "The export could not be downloaded. Try again."
+    },
     "eyebrow": "Audit trail",
     "title": "Audit history",
     "subtitle": "Review sensitive activity with tenant-scoped filters, redacted payloads, and exportable evidence.",
@@ -7759,6 +7766,7 @@
     }
   },
   "InventoryProcurement": {
+    "exportRateLimited": "The export limit has been reached. Try again later.",
     "eyebrow": "Inventory",
     "title": "Procurement list",
     "subtitle": "Review current shortages for one stock location before purchasing.",

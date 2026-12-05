@@ -21,6 +21,9 @@ import { present } from "@/platform/authz/present";
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction,type TenantTransactionRunner } from "@/platform/db/tenant";
 import { canViewCompleteOwnerLedger } from "@/platform/authz/financial-resource";
+import { auditExportRateLimitKey } from "@/platform/rate-limit/export-policy";
+import { resolveExportRateLimit } from "@/platform/rate-limit/export-admission";
+import { consumeRateLimit } from "@/platform/rate-limit/postgres-rate-limiter";
 
 export const auditLogResource = "audit_log";
 
@@ -28,6 +31,20 @@ export class AuditAuthorizationError extends Error {
   constructor(message = "Audit history action is not authorized") {
     super(message);
     this.name = "AuditAuthorizationError";
+  }
+}
+
+export class AuditExportRateLimitError extends Error {
+  constructor(readonly resetAt: Date) {
+    super("Audit export rate limit reached");
+    this.name = "AuditExportRateLimitError";
+  }
+}
+
+export class AuditExportConfigurationError extends Error {
+  constructor() {
+    super("An active audit export rate limit is required");
+    this.name = "AuditExportConfigurationError";
   }
 }
 
@@ -514,8 +531,23 @@ export async function exportAuditHistoryCsv(
   assertAllowed(ctx, "export");
   const requestId = deps.requestId ?? crypto.randomUUID();
   const limit = 1000;
+  const runner = db(deps);
 
-  return withTenant(db(deps), ctx.organizationId, async (tx) => {
+  const decision = await withTenant(runner, ctx.organizationId, async (tx) => {
+    const current = await authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId);
+    assertAllowed({ ...ctx, authContext: current }, "export");
+    const policy = await resolveExportRateLimit(tx, {
+      key: auditExportRateLimitKey, organizationId: ctx.organizationId, requestId,
+      reason: "Initialize audit export rate limit"
+    });
+    if (!policy) throw new AuditExportConfigurationError();
+    return consumeRateLimit(tx, ctx.organizationId, {
+      key: `audit.export:${ctx.actorId}`, limit: policy.requests, windowSeconds: policy.window_seconds
+    });
+  });
+  if (!decision.allowed) throw new AuditExportRateLimitError(decision.resetAt);
+
+  return withTenant(runner, ctx.organizationId, async (tx) => {
     const repository = new AuditRepository(tx, ctx.organizationId);
     const rows = await repository.list(filters, limit);
 
