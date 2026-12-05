@@ -213,11 +213,13 @@ jobs:
           retention-days: 7
 
   playwright:
+    name: ${{ matrix.shard == 1 && format('playwright ({0})', matrix.project) || format('playwright ({0}, shard {1})', matrix.project, matrix.shard) }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         project: [chromium, field-mobile]
+        shard: [1, 2]
     permissions:
       contents: read
     services:
@@ -236,6 +238,7 @@ jobs:
           --health-retries 20
     env:
       CI_BROWSER_PROJECT: ${{ matrix.project }}
+      CI_BROWSER_SHARD: ${{ matrix.shard }}
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/alvillas_os?schema=public
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/alvillas_os?schema=public
       POSTGRES_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres?schema=public
@@ -282,7 +285,7 @@ jobs:
           NODE_ENV: production
           AUTH_TRUST_HOST: "true"
           APP_URL: http://localhost:3000
-      - run: npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project '${{ matrix.project }}'
+      - run: npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project '${{ matrix.project }}' --shard '${{ matrix.shard }}/2'
         env:
           PLAYWRIGHT_PRODUCTION: "1"
           NODE_ENV: production
@@ -292,7 +295,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: browser-failure-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: browser-failure-${{ matrix.project }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: test-results/
           if-no-files-found: ignore
           retention-days: 7
@@ -305,7 +308,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: verification-${{ github.job }}-${{ matrix.project }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: verification-${{ github.job }}-${{ matrix.project }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ci-evidence/
           if-no-files-found: ignore
           retention-days: 7
