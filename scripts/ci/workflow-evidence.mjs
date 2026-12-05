@@ -4,11 +4,20 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 
+export const browserProjects = Object.freeze(["chromium", "field-mobile"]);
+export const browserShards = Object.freeze([1, 2]);
+
 const sources = {
-  static: { name: "static", manifest: "static" },
-  "restore-build": { name: "restore-build", manifest: "restore-build" },
-  "playwright:chromium": { name: "playwright (chromium)", manifest: "playwright-chromium" },
-  "playwright:field-mobile": { name: "playwright (field-mobile)", manifest: "playwright-field-mobile" }
+  static: { job: "static", name: "static", manifest: "static", artifact: "static" },
+  "restore-build": { job: "restore-build", name: "restore-build", manifest: "restore-build", artifact: "restore-build" },
+  ...Object.fromEntries(browserProjects.flatMap(project => browserShards.map(shard => [
+    `playwright:${project}:${shard}`, {
+      job: "playwright", project, shard,
+      name: shard === 1 ? `playwright (${project})` : `playwright (${project}, shard ${shard})`,
+      manifest: `playwright-${project}`,
+      artifact: `playwright-${project}-${shard}`
+    }
+  ])))
 };
 const receiptPath = "ci-evidence/workflow-artifact-selection.json";
 const executionFields = ["started_at", "completed_at", "runner_id"];
@@ -41,7 +50,7 @@ export function selectWorkflowArtifacts(reference, jobs, artifacts) {
 
   const selected = Object.fromEntries(Object.entries(sources).map(([key, source]) => {
     const job = executionAttempt(reference, jobs, source.name);
-    const name = `verification-${source.manifest}-${reference.runId}-${job.run_attempt}`;
+    const name = `verification-${source.artifact}-${reference.runId}-${job.run_attempt}`;
     const matches = artifacts.filter(artifact => artifact.name === name);
     assert.equal(matches.length, 1, `Expected exactly one artifact ${name}`);
     const artifact = matches[0];
@@ -65,14 +74,15 @@ export function readSelectedEvidence(reference, directory) {
   return Object.fromEntries(Object.entries(sources).map(([key, source]) => {
     const selected = receipt.selected[key];
     assert(positiveInteger(Number(selected.runAttempt)) && Number(selected.runAttempt) <= Number(reference.runAttempt));
-    assert.equal(selected.name, `verification-${source.manifest}-${reference.runId}-${selected.runAttempt}`);
-    const folder = join(directory, selected.name), [job, browserProject = null] = key.split(":");
+    assert.equal(selected.name, `verification-${source.artifact}-${reference.runId}-${selected.runAttempt}`);
+    const folder = join(directory, selected.name);
     for (const stage of ["start", "end"]) {
       const manifest = read(join(folder, `${source.manifest}-${stage}.json`));
       assert.equal(manifest.version, 1);
       assert.equal(manifest.stage, stage);
-      assert.equal(manifest.job, job);
-      assert.equal(manifest.browserProject, browserProject);
+      assert.equal(manifest.job, source.job);
+      assert.equal(manifest.browserProject, source.project ?? null);
+      assert.equal(manifest.browserShard, source.shard ?? null);
       assert.equal(manifest.runAttempt, selected.runAttempt);
       for (const field of sourceFields) assert.equal(manifest[field], reference[field], `Exact ${field} required for ${key}`);
       if (stage === "end") assert.equal(manifest.status, "success");
