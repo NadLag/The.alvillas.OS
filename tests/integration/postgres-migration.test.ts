@@ -8109,6 +8109,24 @@ describe("PostgreSQL baseline", () => {
       ownerDelta: after.owners - before.owners, propertyDelta: after.properties - before.properties }).toEqual({ ownerDenied: true, propertyDenied: true, ownerDelta: 0, propertyDelta: 0 });
   });
 
+  it("F-RES-11 records an imported booking party size without replacing its original financial snapshot", async () => {
+    const f = await reservationManagementFixture(), feed = await f.feed();
+    await syncReservationFeed(f.ctx, feed.id, { ...f.deps, transport: () => Promise.resolve({ status: 200, content: f.ical([f.event]), etag: null, lastModified: null }) });
+    const before = await withTenant(prisma, f.organization.id, tx => tx.reservation.findFirstOrThrow({ where: { externalId: "stable-ota" } }));
+    expect(before).toMatchObject({ adultCount: 0, childCount: 0 });
+    const snapshots = () => withTenant(prisma, f.organization.id, tx => tx.reservationFinancialSnapshot.findMany({ where: { reservationId: before.id }, orderBy: { version: "asc" } }));
+    const retained = await snapshots();
+    expect(retained).toHaveLength(1);
+
+    const command = { reservationId: before.id, expectedVersion: before.version, operation: "MODIFY", adultCount: 2, childCount: 1, idempotencyKey: randomUUID(), reason: "Record the confirmed booking party size" };
+    await expect(changeReservation(f.ctx, { ...command, adultCount: f.property.maxGuests + 1 }, f.deps)).rejects.toThrow("party_exceeds_property_capacity");
+    const after = await changeReservation(f.ctx, command, f.deps);
+    expect(after).toMatchObject({ adultCount: 2, childCount: 1, version: before.version + 1, status: before.status });
+    expect(await changeReservation(f.ctx, command, f.deps)).toMatchObject({ id: after.id, version: after.version });
+    await expect(changeReservation(f.ctx, { ...command, childCount: 0 }, f.deps)).rejects.toBeInstanceOf(ReservationConflictError);
+    expect(await snapshots()).toEqual(retained);
+  });
+
   it("F-RES scheduled-feed persistence: idempotent resync, conditional 304, missing UIDs, changed dates and reviewed cancellations", async () => {
     const f = await reservationManagementFixture(), feed = await f.feed();
     let content = f.ical([f.event, "DTSTART;VALUE=DATE:20290420\r\nDTEND;VALUE=DATE:20290422\r\nSUMMARY:Not available"]), status = 200;
