@@ -79,6 +79,7 @@ describe("config rule registry", () => {
       "finance.receivables",
       "finance.recurring_company_expenses",
       "finance.recurring_expenses",
+      "finance.recurring_payout_drafts",
       "finance.recurring_payouts",
       "finance.service_allocation",
       "finance.tax",

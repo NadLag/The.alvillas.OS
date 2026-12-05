@@ -29,7 +29,7 @@ import { NotificationRepository } from "@/platform/notifications/notification-re
 import { notificationRoutingSchema } from "@/platform/notifications/notification-routing";
 import {authContextForAccountInTransaction} from "@/platform/authz/account-context";
 import {authorizeUnconditionalSource} from "@/platform/authz/organization-authority";
-import {protectedFinancialRuleKey as protectedFinancialRecurrenceKey,financialRuleAccess as recurringExpenseRuleFinancialAccess,recheckFinancialRuleAccess as recheckRecurringExpenseRuleAccess} from "@/platform/config/financial-rule-authority";
+import {protectedFinancialRuleKey as protectedFinancialRecurrenceKey,financialRuleAccess as recurringExpenseRuleFinancialAccess,recheckFinancialRuleAccess as recheckRecurringExpenseRuleAccess,recurringPayoutDraftPolicyKey} from "@/platform/config/financial-rule-authority";
 
 export class ConfigAuthorizationError extends Error {
   constructor(message = "Configuration action is not authorized") {
@@ -165,6 +165,7 @@ function hasRuleFinancialAccess(
 ): boolean {
   // Assignment compensation is changed only through the immutable Team workflow.
   if (scopeType === "role_assignment") return false;
+  if(key===recurringPayoutDraftPolicyKey&&scopeType!=="organization")return false;
   if(protectedFinancialRecurrenceKey(key))return recurringExpenseRuleFinancialAccess(ctx.authContext,"view",new Date(),key);
   if (key === "staff.compensation") return authorizeUnconditionalSource(ctx.authContext, "view", {
     type: "staff_compensation", organizationId: ctx.organizationId,
@@ -412,7 +413,8 @@ export async function getConfigAdminModel(
       preview,
       catalogKeys: [...new Set([...Object.keys(configRuleSchemas), ...visibleRules.map(rule => rule.key),
         ...(input.previewKey && schemaForConfigKey(input.previewKey) ? [input.previewKey] : []),
-        ...(browse.ruleKey && schemaForConfigKey(browse.ruleKey) ? [browse.ruleKey] : [])])].sort(),
+        ...(browse.ruleKey && schemaForConfigKey(browse.ruleKey) ? [browse.ruleKey] : [])])].filter(key=>key!==recurringPayoutDraftPolicyKey ||
+          [ctx,freshContext].every(context=>hasRuleFinancialAccess(context,key,"organization",null))).sort(),
       pagination: { next: (browse.before ? Boolean(cursor) : more) ? visibleRules.at(-1)?.id ?? null : null,
         previous: (browse.before ? more : Boolean(cursor)) ? visibleRules[0]?.id ?? null : null }
     };
