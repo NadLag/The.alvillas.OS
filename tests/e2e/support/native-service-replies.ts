@@ -42,7 +42,7 @@ export async function nativeServiceReplies(page:Page,family:"catalog"|"orders",f
  return observeNativeReplies<NativeReply>(page, path, (route, operation) =>
   operation===freshConnectionFor ? captureOnFreshConnection(route) : captureWithPlaywright(route));
 }
-export async function nativePrivateReplies(page:Page,path:"/api/services/catalog/"|"/api/services/orders/"|"/api/inventory/items/"|"/api/inventory/locations/"|"/api/inventory/movements/"|"/api/inventory/stock/"|"/api/inventory/reorder/"|"/api/inventory/stocktakes/"|"/api/inventory/purchases/"|"/api/inventory/stays/"|"/api/inventory/procurement/"|"/api/inventory/linen/"|"/api/inventory/laundry/"|"/api/inventory/supplier-prices/"|"/api/inventory/expected-laundry/"|"/api/inventory/actual-laundry/"){
+export async function nativePrivateReplies(page:Page,path:"/api/services/catalog/"|"/api/services/orders/"|"/api/inventory/items/"|"/api/inventory/locations/"|"/api/inventory/movements/"|"/api/inventory/stock/"|"/api/inventory/reorder/"|"/api/inventory/stocktakes/"|"/api/inventory/purchases/"|"/api/inventory/stays/"|"/api/inventory/procurement/"|"/api/inventory/linen/"|"/api/inventory/laundry/"|"/api/inventory/supplier-prices/"|"/api/inventory/expected-laundry/"|"/api/inventory/actual-laundry/"|"/api/maintenance/issues/"|"/api/maintenance/work-orders/"){
  return observeNativeReplies(page, path, captureWithPlaywright);
 }
 
