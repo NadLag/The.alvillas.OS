@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { authorize, type Resource } from "@/platform/authz/authorize";
 import { authContextForAccountInTransaction } from "@/platform/authz/account-context";
+import { assertAccountAuthorization } from "@/platform/authz/current-authority";
+import { authorizeOrganizationSource } from "@/platform/authz/organization-authority";
+import type { Resource } from "@/platform/authz/authorize";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction, type TenantTransactionRunner } from "@/platform/db/tenant";
@@ -14,23 +16,22 @@ export class PaymentAccountConflictError extends Error {}
 const filters = z.object({ after: z.uuid().optional(), query: z.string().trim().max(120).optional() }).strict();
 const chartResource = (organizationId: string): Resource => ({ type: "financial_transaction", organizationId, dataClass: "financial" });
 
-async function current(ctx: FinanceActorContext, tx: TenantTransaction) {
+async function chartAccess(ctx: FinanceActorContext, tx: TenantTransaction, now: Date) {
   if (ctx.organizationId !== ctx.authContext.organizationId || ctx.actorId !== ctx.authContext.userAccountId) throw new PaymentAccountAccessError();
-  return authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId);
+  const current = await authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId);
+  const resource = chartResource(ctx.organizationId);
+  assertAccountAuthorization(ctx, current, now, [{ action: "view", resource, organizationOnly: true }], new PaymentAccountAccessError());
+  return authorizeOrganizationSource(ctx.authContext, "configure", resource, now) && authorizeOrganizationSource(current, "configure", resource, now);
 }
 
 export async function listPaymentAccounts(ctx: FinanceActorContext, raw: unknown = {}, deps: Deps = {}) {
   const input = filters.parse(raw);
   return withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const repository = new FinanceRepository(tx, ctx.organizationId), now = await repository.clock();
-    const authContext = await current(ctx, tx), resource = chartResource(ctx.organizationId);
-    // The company chart is organization-wide; property, employee-wallet and
-    // amount-limited grants do not confer access to this collection.
-    if (!authorize(authContext, "view", resource, now)) throw new PaymentAccountAccessError();
+    const canConfigure = await chartAccess(ctx, tx, now);
     const rows = await repository.listLedgerAccounts({ ...input, take: 51 });
     const accounts = rows.slice(0, 50);
-    return { accounts, next: rows.length > 50 ? accounts.at(-1)?.id : undefined,
-      canConfigure: authorize(authContext, "configure", resource, now) };
+    return { accounts, next: rows.length > 50 ? accounts.at(-1)?.id : undefined, canConfigure };
   });
 }
 
@@ -38,8 +39,7 @@ export async function createPaymentAccount(ctx: FinanceActorContext, raw: unknow
   const input = paymentAccountSchema.parse(raw), code = paymentAccountCode(input);
   return withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const repository = new FinanceRepository(tx, ctx.organizationId), now = await repository.lockPaymentAccount(input.idempotencyKey);
-    const authContext = await current(ctx, tx), resource = chartResource(ctx.organizationId);
-    if (!authorize(authContext, "view", resource, now) || !authorize(authContext, "configure", resource, now)) throw new PaymentAccountAccessError();
+    if (!(await chartAccess(ctx, tx, now))) throw new PaymentAccountAccessError();
     const matches = await repository.paymentAccountsByKey(input.idempotencyKey);
     if (matches.length > 1) throw new PaymentAccountConflictError();
     const existing = matches[0];
