@@ -2,7 +2,7 @@ import { financialAttachmentAuthorityChecks } from "@/platform/authz/financial-a
 import { canReadExternalPayment } from "@/platform/authz/external-payment-resource";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
-import {financialRuleKeysIn,financialRuleAccess,recurringCompanyExpensePolicyKey} from "@/platform/config/financial-rule-authority";
+import {financialRuleKeysIn,financialRuleAccess,recurringCompanyExpensePolicyKey,recurringPayoutDraftPolicyKey} from "@/platform/config/financial-rule-authority";
 import {
   AuditRepository,
   type AuditHistoryFilters,
@@ -173,7 +173,7 @@ export function presentAuditHistoryRow(
   const financialRules=[...new Set([row.before,row.after].flatMap(financialRuleKeysIn))];
   // Staff-only historical settings use the existing scoped compensation check
   // below. Mixed rule history still requires every actual financial source.
-  if(["config_rule","property_template","property_template_revision"].includes(row.resourceType)&&financialRules.some(key=>key!=="staff.compensation")){
+  if((financialRules.includes(recurringPayoutDraftPolicyKey)||["config_rule","property_template","property_template_revision"].includes(row.resourceType))&&financialRules.some(key=>key!=="staff.compensation")){
     const allowed=financialRules.every(key=>financialRuleAccess(ctx.authContext,action,new Date(),key));
     return present({...ctx.authContext,visibleDataClasses:new Set(allowed?["financial"]:[])},action,
       {type:auditLogResource,organizationId:ctx.organizationId,data:row},

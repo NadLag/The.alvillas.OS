@@ -8,12 +8,14 @@ import type {TenantTransaction} from "@/platform/db/tenant";
 import {FinanceRepository} from "@/modules/finance/infrastructure/finance-repository";
 import {recurringExpensePolicyKey} from "@/modules/finance/domain/recurring-expense";
 import {recurringCompanyExpensePolicyKey} from "@/modules/finance/domain/company-expense";
+import { recurringPayoutDraftPolicyKey } from "@/modules/finance/domain/recurring-payout-draft";
+import { recurringPayoutPolicyKey } from "@/modules/finance/domain/recurring-payout";
 import {serviceAllocationPolicyKey} from "./service-allocation-policy";
 import {guestDepositPolicyKey} from "./guest-deposit-policy";
 import {accountantExportPolicyKey} from "@/modules/finance/domain/accountant-export-policy";
 import {propertyFinanceFinancialSources} from "@/platform/authz/property-finance-resource";
 import {laundryPricingPolicyKey,laundryPricingSupplierId,protectedLaundryPricingKey} from "./laundry-pricing-policy";
-export {recurringExpensePolicyKey,recurringCompanyExpensePolicyKey,serviceAllocationPolicyKey};
+export {recurringExpensePolicyKey,recurringCompanyExpensePolicyKey,recurringPayoutDraftPolicyKey,serviceAllocationPolicyKey};
 
 const sourceGroups:Readonly<Record<string,readonly string[]>>={
  [laundryPricingPolicyKey]:["supplier_invoice"],
@@ -33,6 +35,8 @@ const sourceGroups:Readonly<Record<string,readonly string[]>>={
  [accountantExportPolicyKey]:[...propertyFinanceFinancialSources,"bank_statement","company_expense"],
  [recurringExpensePolicyKey]:["expense","financial_transaction"],
  [recurringCompanyExpensePolicyKey]:["company_expense","financial_transaction","staff_compensation"],
+ [recurringPayoutDraftPolicyKey]:["owner_statement","financial_transaction"],
+ [recurringPayoutPolicyKey]:["owner_statement","financial_transaction"],
  [serviceAllocationPolicyKey]:["cash_collection","financial_transaction","owner_statement","company_ledger","supplier_invoice","employee_payable","staff_compensation"],
  [guestDepositPolicyKey]:["financial_transaction"],
  [paymentMethodPolicyKey]:["financial_transaction","cash_collection","bank_statement"],
@@ -61,6 +65,7 @@ export async function recheckFinancialRuleAccess(ctx:{organizationId:string;acto
 export function financialRuleKeysIn(value:unknown):string[]{
  const found=new Set<string>();function visit(item:unknown){if(!item||typeof item!=="object")return;for(const[key,child]of Object.entries(item)){
   if(key==='source'&&child==='ACTUAL_GUEST_RECEIPT')found.add(guestDepositPolicyKey);
+  if(key==='source'&&child==='CURRENT_DERIVED_OWNER_PAYABLE')found.add(recurringPayoutDraftPolicyKey);
   if (protectedFinancialRuleKey(key)) found.add(key);
   if (key === "key" && typeof child === "string" && protectedFinancialRuleKey(child)) found.add(child);
   if (key.startsWith("/rules/")) { const ruleKey=key.split("/")[2]; if (protectedFinancialRuleKey(ruleKey)) found.add(ruleKey); }
