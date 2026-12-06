@@ -3,12 +3,12 @@ import { request as httpsRequest } from "node:https";
 import type { BrowserContext, Page, Request } from "@playwright/test";
 
 type ObservedRequest=Pick<Request,"url"|"method"|"allHeaders">&Partial<Pick<Request,"postDataBuffer">>;
-async function forwardObservedRequestOnce(request:ObservedRequest,method:"GET"|"POST",onBody?: (body: Buffer, headers: Readonly<IncomingHttpHeaders>) => void): Promise<number> {
+async function forwardObservedRequestOnce(request:ObservedRequest,method:"GET"|"POST",onBody?: (body: Buffer, headers: Readonly<IncomingHttpHeaders>) => void,timeoutMs=30_000): Promise<number> {
   const target = new URL(request.url());
   if (request.method() !== method || !["http:", "https:"].includes(target.protocol)) throw new Error("Observed HTTP browser "+method+" required");
   const headers = await request.allHeaders(), send = target.protocol === "https:" ? httpsRequest : httpRequest;
   return new Promise((resolve, reject) => {
-    const outgoing = send(target, { method, headers: { ...headers, connection: "close" }, agent: false, signal: AbortSignal.timeout(30000) }, response => {
+    const outgoing = send(target, { method, headers: { ...headers, connection: "close" }, agent: false, signal: AbortSignal.timeout(timeoutMs) }, response => {
       const chunks: Buffer[] = [];
       response.on("error", reject);
       response.on("aborted", () => reject(new Error("Observed command acknowledgement ended before its body completed")));
@@ -21,7 +21,7 @@ async function forwardObservedRequestOnce(request:ObservedRequest,method:"GET"|"
 }
 
 /** Forward the observed browser command once on a dedicated socket, then wait for its complete acknowledgement. */
-export function forwardBrowserPostOnce(request:Pick<Request,"url"|"method"|"allHeaders"|"postDataBuffer">,onBody?: (body:Buffer,headers:Readonly<IncomingHttpHeaders>)=>void){return forwardObservedRequestOnce(request,"POST",onBody);}
+export function forwardBrowserPostOnce(request:Pick<Request,"url"|"method"|"allHeaders"|"postDataBuffer">,onBody?: (body:Buffer,headers:Readonly<IncomingHttpHeaders>)=>void,timeoutMs?:number){return forwardObservedRequestOnce(request,"POST",onBody,timeoutMs);}
 
 /** Preserve the original private GET and complete response on a fresh socket, without a retry. */
 export async function forwardBrowserGetOnce(request:Pick<Request,"url"|"method"|"allHeaders">){

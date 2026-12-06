@@ -73,7 +73,21 @@ describe("actual private native guest file publication in the canonical document
   expect((await fileHttp(current,"part",{},"00")).status).toBe(400);expect((await fileHttp(current,"part",{},"999999999999999999999")).status).toBe(400);expect((await fileHttp(current,"upload",{body:new Uint8Array(3*1024*1024+1)})).status).toBe(400);expect(storage.storedObjects()).toBe(before);expect(await withTenant(db,current.f.organizationId,tx=>tx.document.count())).toBe(0);
  });
  it("publishes through actual private binary HTTP and acknowledges encrypted canonical storage without a download URL",async()=>{
-  const current=await fresh(),response=await fileHttp(current,"upload");expect(response.status).toBe(200);const result=guestHubIdentityFileStatusSchema.parse(await response.json());expect(result).toMatchObject({...current.reference,state:"PUBLISHED"});expect(JSON.stringify(result)).not.toContain(digest(current.bytes));expect(JSON.stringify(result)).not.toContain("http");expect((await fileHttp(current,"status")).status).toBe(200);expect((await rows(current)).retention).toHaveLength(1);
+  const current=await fresh(),transactions:Array<{afterStorage:boolean;timeout:number|undefined}>=[];
+  let stored=false;
+  const database:TenantTransactionRunner={$transaction:(work,options)=>{
+   transactions.push({afterStorage:stored,timeout:options?.timeout});return db.$transaction(work,options);
+  }};
+  const put=storage.objects.put.bind(storage.objects),writer=vi.spyOn(storage.objects,"put").mockImplementation(async(...args)=>{
+   const result=await put(...args);stored=true;return result;
+  });
+  try{
+   const response=await nativeGuestIdentityFileHttp(request(current,true),{...current.visit,db:database,objects:()=>storage.objects},{linkId:current.link.id,...current.reference},"upload");expect(response.status).toBe(200);
+   const result=guestHubIdentityFileStatusSchema.parse(await response.json());expect(result).toMatchObject({...current.reference,state:"PUBLISHED"});
+   expect(JSON.stringify(result)).not.toContain(digest(current.bytes));expect(JSON.stringify(result)).not.toContain("http");
+  }finally{writer.mockRestore();}
+  expect(transactions.filter(transaction=>transaction.timeout!==30_000)).toEqual([{afterStorage:true,timeout:75_000}]);
+  expect((await fileHttp(current,"status")).status).toBe(200);expect((await rows(current)).retention).toHaveLength(1);
  });
  it("publishes exact encrypted original bytes and initial canonical retention with truthful guest provenance in one transaction",async()=>{
   const current=await fresh(),file=await archive(current),before=storage.storedObjects();expect(await file.status()).toMatchObject({state:"PENDING",publishedAt:null});expect(await file.admit()).toMatchObject({state:"ADMITTED",publishedAt:null});expect(storage.storedObjects()).toBe(before);
