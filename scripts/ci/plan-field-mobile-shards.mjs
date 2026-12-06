@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {readFileSync,writeFileSync} from "node:fs";
 import {resolve} from "node:path";
-import {fileURLToPath} from "node:url";
+import process from "node:process";
+import {fileURLToPath,URL} from "node:url";
 import {browserShards} from "./workflow-evidence.mjs";
 
 const baseline = JSON.parse(readFileSync(new URL("field-mobile-case-weights.json", import.meta.url), "utf8"));
