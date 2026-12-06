@@ -22,7 +22,7 @@ export default async function OwnerDocumentsPage({ params, searchParams }: {
   const input = z.object({ propertyId: z.uuid(), before: z.uuid().optional() }).safeParse({ propertyId, before: query.before });
   if (!input.success) notFound();
 
-  const [actor, t] = await Promise.all([accountActorContextFromSession(session), getTranslations("OwnerPortal.documents")]);
+  const [actor, t] = await Promise.all([accountActorContextFromSession(session), getTranslations("OwnerPortal")]);
   if (!actor) notFound();
   const archive = await readOwnerPortalDocuments(actor, input.data, { db: prisma }).catch((error: unknown) => {
     if (error instanceof DocumentAccessError) notFound();
@@ -35,10 +35,10 @@ export default async function OwnerDocumentsPage({ params, searchParams }: {
   const scope = `${actor.organizationId}.${actor.actorId}`;
 
   return <OwnerShell className="resource-page" testId="owner-documents">
-    <ShellHeader title={t("title")} eyebrow={archive?.propertyName}
-      actions={archive ? <Link className="secondary-button" href={backPath}>{t("back")}</Link> : undefined} />
+    <ShellHeader title={t("documents.title")} eyebrow={archive?.propertyName ?? t("eyebrow")}
+      actions={archive ? <Link className="secondary-button" href={backPath}>{t("documents.back")}</Link> : undefined} />
     {!archive ? <EmptyState>
-      <Link href={documentsPath}>{t("reload")}</Link>
+      <Link href={documentsPath}>{t("documents.reload")}</Link>
     </EmptyState> : <>
       {archive.items.length ? <ul className="resource-list">
         {archive.items.map(item => <li key={item.id} className="resource-row">
@@ -46,8 +46,8 @@ export default async function OwnerDocumentsPage({ params, searchParams }: {
           <OwnerDocumentDownload key={`${scope}:${propertyId}:${item.versionId}`} scope={scope}
             propertyId={propertyId} versionId={item.versionId} fileName={item.fileName} />
         </li>)}
-      </ul> : <EmptyState tone="motif">{t("empty")}</EmptyState>}
-      {archive.next ? <Link className="secondary-button" href={`${documentsPath}?before=${archive.next}`}>{t("more")}</Link> : null}
+      </ul> : <EmptyState tone="motif">{t("documents.empty")}</EmptyState>}
+      {archive.next ? <Link className="secondary-button" href={`${documentsPath}?before=${archive.next}`}>{t("documents.more")}</Link> : null}
     </>}
   </OwnerShell>;
 }
