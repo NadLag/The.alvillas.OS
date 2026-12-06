@@ -454,9 +454,16 @@ jobs:
       - name: Install Vercel CLI
         if: steps.staging_credentials.outputs.ready == 'true'
         run: npm install -g "vercel@${VERCEL_CLI_VERSION:?set VERCEL_CLI_VERSION}"
+      - name: Download original compiler coverage for this main run
+        if: steps.staging_credentials.outputs.ready == 'true'
+        # actions/download-artifact v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: verification-checks-${{ github.run_id }}-*
+          path: staging-ci-evidence
       - name: Pull staging environment
         if: steps.staging_credentials.outputs.ready == 'true'
-        run: vercel pull --yes --environment=preview --scope "$VERCEL_ORG_ID"
+        run: vercel pull --yes --environment=preview --git-branch=main --scope "$VERCEL_ORG_ID"
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       - name: Apply verified preview migrations
@@ -465,12 +472,21 @@ jobs:
         env:
           STAGING_MIGRATION_DATABASE_URL: ${{ secrets.STAGING_MIGRATION_DATABASE_URL }}
           STAGING_DATABASE_IDENTITY: ${{ vars.STAGING_DATABASE_IDENTITY }}
+      - name: Build the exact Vercel Preview
+        if: steps.staging_credentials.outputs.ready == 'true'
+        run: vercel build --yes --target=preview --scope "$VERCEL_ORG_ID"
+        env:
+          ALVILLAS_CI_BUILD_TYPECHECK: staging-application
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ENV: preview
+          VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
+          VERCEL_GIT_COMMIT_REF: main
       - name: Deploy staging
         if: steps.staging_credentials.outputs.ready == 'true'
         id: deploy
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          deployment_output="$(vercel deploy --yes --target=preview --scope "$VERCEL_ORG_ID" --build-env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --build-env VERCEL_GIT_COMMIT_REF=main --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main)"
+          deployment_output="$(vercel deploy --prebuilt --yes --target=preview --scope "$VERCEL_ORG_ID" --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main)"
           deployment_url="$(DEPLOYMENT_OUTPUT="$deployment_output" node --input-type=module -e '
             const output = process.env.DEPLOYMENT_OUTPUT ?? "";
             const urls = [...output.matchAll(/https:\/\/[a-z0-9.-]+\.vercel\.app/g)].map((match) => match[0]);
