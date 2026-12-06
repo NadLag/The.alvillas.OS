@@ -1229,7 +1229,9 @@
     "documents": {
       "title": "المستندات",
       "back": "العودة إلى العقار",
-      "open": "فتح الأرشيف الخاص",
+      "more": "مزيد من المستندات",
+      "reload": "إعادة تحميل المستندات",
+      "download": "تنزيل {fileName}",
       "empty": "لا توجد مستندات متاحة ضمن صلاحياتك."
     },
     "approvals": {
@@ -5237,6 +5239,10 @@
     "reload": "إعادة تحميل الوصول",
     "newDocument": "أرشفة مستند",
     "saveOriginal": "أرشفة الملف الأصلي",
+    "ownerPortalAudience": "الوصول إلى هذه النسخة في بوابة المالك",
+    "ownerPortalAudience_private": "الاحتفاظ بها في الأرشيف الداخلي",
+    "ownerPortalAudience_OWNER": "مشاركتها مع المالك",
+    "ownerPortalAudience_OWNER_AND_REPRESENTATIVES": "مشاركتها مع المالك وممثليه المخوّلين",
     "originalFile": "الملف الأصلي",
     "language": "لغة المستند",
     "language_en": "English",

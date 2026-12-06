@@ -18,6 +18,7 @@ import { publishDocumentGeneration } from "@/modules/documents/application/docum
 import { documentTemplateMediaType } from "@/modules/documents/domain/document-template-format";
 import { documentPdfPageCount } from "@/modules/documents/infrastructure/document-pdf-metadata";
 import { reviewDocumentUpload, admitDocumentUpload, recoverDocumentUpload, uploadDocumentBytes, readDocumentHistory, downloadDocumentVersion,uploadDocumentPart,completeDocumentParts } from "@/modules/documents/application/document-archive";
+import { readOwnerPortalDocuments } from "@/modules/documents/application/owner-portal-document-access";
 import * as auditWriter from "@/platform/audit/audit-writer";
 import { provisionIntegrationRole } from "./support/database-role";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
@@ -80,6 +81,32 @@ async function admit(f: Fixture, ctx: Actor, bytes = content(), overrides = {}, 
 }
 async function uploaded(f: Fixture, ctx: Actor, bytes = content(), overrides = {}) { const prepared = await admit(f,ctx,bytes,overrides), completed = await uploadDocumentBytes(ctx,{admissionId:prepared.admission.id},bytes,{db,objects:objectStore()}); if (!completed.version) throw Error("Completed archive version required"); return { ...prepared, ...completed, version: completed.version }; }
 const revoke = (f: Fixture, ctx: Actor) => withTenant(db,f.org,tx => tx.roleAssignment.update({ where: { id: ctx.assignment.id }, data: { validTo: new Date("2020-01-02") } }));
+
+async function portalAccounts(f: Fixture) {
+  const people = await withTenant(db, f.org, async tx => {
+    const owner = await tx.owner.create({ data: { organizationId: f.org, displayName: "Document owner" } });
+    await tx.propertyOwner.create({ data: { organizationId: f.org, propertyId: f.property.id, ownerId: owner.id, shareBps: 10000, isPrimary: true } });
+    const delegateEmail = randomUUID() + "@example.test";
+    const representative = await tx.ownerRepresentative.create({ data: { organizationId: f.org, ownerId: owner.id,
+      displayName: "Document representative", email: delegateEmail } });
+    const accounts = [];
+    for (const roleKey of ["owner", "owner_representative"]) {
+      const delegated = roleKey === "owner_representative";
+      const role = await tx.role.findFirstOrThrow({ where: { organizationId: f.org, key: roleKey } });
+      const person = await tx.person.create({ data: { organizationId: f.org, displayName: roleKey } });
+      const account = await tx.userAccount.create({ data: { organizationId: f.org, personId: person.id, status: "ACTIVE",
+        email: delegated ? delegateEmail : randomUUID() + "@example.test" } });
+      const assignment = await tx.roleAssignment.create({ data: { organizationId: f.org, userAccountId: account.id,
+        personId: person.id, roleId: role.id, scopeType: "owner", scopeId: owner.id, validFrom: new Date("2020-01-01") } });
+      await tx.ownerPortalAccess.create({ data: { organizationId: f.org, userAccountId: account.id, ownerId: owner.id,
+        roleAssignmentId: assignment.id, representativeId: delegated ? representative.id : null } });
+      accounts.push({ actorId: account.id, assignment, person });
+    }
+    return accounts;
+  });
+  return Promise.all(people.map(async account => ({ ...account, organizationId: f.org,
+    authContext: await authContextForAccount(f.org, account.actorId, { db }) })));
+}
 async function multipart(f:Fixture,ctx:Actor,bytes=Buffer.alloc(documentUploadChunkBytes+17,65),budget=200,source={kind:"PROPERTY",id:f.property.id}){
   const configured=policy(["financial"]);await withTenant(db,f.org,tx=>new ConfigRuleRepository(tx,f.org).createVersion({key:documentArchivePolicyKey,scopeType:"organization",effectiveFrom:new Date("2020-01-01"),createdBy:ctx.actorId,
     value:{...configured,upload_transport:{window_seconds:3600,max_requests:budget},types:[{...configured.types[0],sources:["PROPERTY","FINANCIAL_TRANSACTION"],content_types:["text/plain"],max_bytes:6*1024*1024}]},reason:"Explicit bounded financial document transport policy"}));
@@ -88,6 +115,63 @@ async function multipart(f:Fixture,ctx:Actor,bytes=Buffer.alloc(documentUploadCh
 }
 
 describe("native private document archive", () => {
+  it("shares only the explicitly published effective archive version with current owners and permitted delegates", async () => {
+    const f = await fixture(), publisher = await actor(f), [owner, representative] = await portalAccounts(f);
+    const privateFile = await uploaded(f, publisher);
+    const sharedPolicy = policy();
+    await withTenant(db, f.org, tx => new ConfigRuleRepository(tx, f.org).createVersion({
+      key: documentArchivePolicyKey, scopeType: "organization", effectiveFrom: new Date("2020-01-01"),
+      reason: "Configure explicit sharing for an operational property document",
+      value: { ...sharedPolicy, types: [{ ...sharedPolicy.types[0], sources: ["PROPERTY"], owner_portal_visibility: "OWNER_AND_REPRESENTATIVES" }] }
+    }));
+    const bytes = content("Original operational file shared through the archive");
+    const shared = await uploaded(f, publisher, bytes, { ownerPortalAudience: "OWNER_AND_REPRESENTATIVES" });
+    const restricted = await uploaded(f, publisher, content("Only the owner can see this file"), { ownerPortalAudience: "OWNER" });
+    const propertyId = f.property.id;
+    const list = (viewer: typeof owner) => readOwnerPortalDocuments(viewer, { propertyId }, { db });
+    const download = (viewer: typeof owner, versionId: string, objects = objectStore()) =>
+      downloadDocumentVersion(viewer, { ownerPortalPropertyId: propertyId, versionId }, { db, objects });
+
+    expect(owner.authContext.permissions.has("document:view")).toBe(false);
+    expect((await list(owner)).items.map(file => file.versionId)).toEqual([restricted.version.id, shared.version.id]);
+    expect((await list(representative)).items.map(file => file.versionId)).toEqual([shared.version.id]);
+    expect((await download(owner, shared.version.id)).bytes).toEqual(bytes);
+    expect((await download(representative, shared.version.id)).bytes).toEqual(bytes);
+    await expect(download(owner, privateFile.version.id)).rejects.toThrow("document_unavailable");
+    await expect(download(representative, restricted.version.id)).rejects.toThrow("document_unavailable");
+    await expect(downloadDocumentVersion(owner, { versionId: shared.version.id }, { db })).rejects.toThrow("document_unavailable");
+    await expect(readOwnerPortalDocuments(owner, { propertyId: randomUUID() }, { db })).rejects.toThrow("document_unavailable");
+    const outsider = await fixture(), [foreign] = await portalAccounts(outsider);
+    await expect(download(foreign, shared.version.id)).rejects.toThrow("document_unavailable");
+
+    const audit = await withTenant(db, f.org, tx => tx.auditLog.findMany({ where: { propertyScopeId: propertyId,
+      action: { in: ["documents.owner_portal_read", "documents.version_downloaded"] } } }));
+    expect(audit.map(row => row.action).sort()).toEqual([
+      "documents.owner_portal_read", "documents.owner_portal_read", "documents.version_downloaded", "documents.version_downloaded"
+    ]);
+    const future = await uploaded(f, publisher, content("Private future version"), { documentId: shared.documentId,
+      supersedesId: shared.version.id, effectiveFrom: "2099-01-01T00:00:00Z" });
+    expect((await list(representative)).items.map(file => file.versionId)).toEqual([shared.version.id]);
+    await expect(download(owner, future.version.id)).rejects.toThrow("document_unavailable");
+
+    let reads = 0;
+    const revokeDuringRead = objectStore(async (request, options) => {
+      reads++;
+      const response = await fetch(request, options);
+      await withTenant(db, f.org, tx => tx.ownerPortalAccess.updateMany({
+        where: { userAccountId: representative.actorId }, data: { archivedAt: new Date() }
+      }));
+      return response;
+    });
+    await expect(download(representative, shared.version.id, revokeDuringRead)).rejects.toThrow("document_unavailable");
+    expect(reads).toBe(1);
+    await expect(list(representative)).rejects.toThrow("document_unavailable");
+
+    await uploaded(f, publisher, content("Immediate private successor"), { documentId: shared.documentId, supersedesId: future.version.id });
+    expect((await list(owner)).items.map(file => file.versionId)).toEqual([restricted.version.id]);
+    await expect(download(owner, shared.version.id)).rejects.toThrow("document_unavailable");
+  });
+
   it.each([1, 29, 300])("uses the actual %s second R2 download contract behind current private archive authority", async seconds => {
     const f = await fixture(), ctx = await actor(f);
     await withTenant(db, f.org, async tx => {

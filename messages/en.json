@@ -1229,7 +1229,9 @@
     "documents": {
       "title": "Documents",
       "back": "Back to property",
-      "open": "Open private archive",
+      "more": "More documents",
+      "reload": "Reload documents",
+      "download": "Download {fileName}",
       "empty": "No documents are available for your access."
     },
     "approvals": {
@@ -5237,6 +5239,10 @@
     "reload": "Reload access",
     "newDocument": "Archive a document",
     "saveOriginal": "Archive original file",
+    "ownerPortalAudience": "Owner Portal access to this version",
+    "ownerPortalAudience_private": "Keep in the internal archive",
+    "ownerPortalAudience_OWNER": "Share with the owner",
+    "ownerPortalAudience_OWNER_AND_REPRESENTATIVES": "Share with the owner and authorized representatives",
     "originalFile": "Original file",
     "language": "Document language",
     "language_en": "English",
