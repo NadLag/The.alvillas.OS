@@ -1,8 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
   canTransitionTask,
   completeChecklist,
   createTaskSchema,
+  parseOperationForm,
   proxyCompleteTaskSchema,
   taskStates,
   propertyInstant,
@@ -73,5 +75,36 @@ describe("operational task invariants", () => {
     expect(proxyCompleteTaskSchema.safeParse({ reason: "" }).success).toBe(
       false,
     );
+  });
+  it("retains an Arabic title for native tasks and recurring schedules when supplied", () => {
+    const form = new FormData();
+    const fields = {
+      idempotencyKey: randomUUID(),
+      propertyId: "98ebbacb-d802-4da6-91f3-baaed5037582",
+      reason: "Schedule maintenance for the original pump",
+      type: "MAINTENANCE",
+      priority: "NORMAL",
+      titleEn: "Inspect the pump",
+      titleFr: "Inspecter la pompe",
+      titleAr: "  فحص المضخة  ",
+      dueDate: "2027-04-10",
+      checklistTemplateKey: "maintenance",
+      expectedVersion: "0",
+      seriesKey: "pump_inspection",
+      startsOn: "2027-04-10",
+      everyDays: "7",
+      weekdays: "6",
+      startTime: "10:00",
+      enabled: "on",
+    };
+    for (const [name, value] of Object.entries(fields)) form.set(name, value);
+    const title = { en: fields.titleEn, fr: fields.titleFr, ar: "فحص المضخة" };
+
+    expect(parseOperationForm("create", form)).toMatchObject({ title });
+    expect(parseOperationForm("series", form)).toMatchObject({ definition: { title } });
+
+    form.set("titleAr", "  ");
+    expect(parseOperationForm("create", form)).not.toHaveProperty("title.ar");
+    expect(parseOperationForm("series", form)).not.toHaveProperty("definition.title.ar");
   });
 });

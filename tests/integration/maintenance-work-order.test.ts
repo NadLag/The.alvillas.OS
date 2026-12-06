@@ -38,6 +38,7 @@ import { decideApproval, getApproval } from "@/platform/approvals/approval-servi
 import { createSupplier } from "@/modules/finance/application/supplier-service";
 import { createSupplierInvoice } from "@/modules/finance/application/supplier-invoice-service";
 import { previewWorkOrderFinance, publishWorkOrderFinance, readWorkOrderFinance, searchWorkOrderFinance, workOrderFinanceStatus } from "@/modules/maintenance/application/work-order-finance";
+import { WorkOrderFinanceConfigurationError } from "@/modules/maintenance/domain/work-order-finance";
 import {previewWorkOrderExpense} from "@/modules/maintenance/application/work-order-expense-preview";
 
 let admin:PrismaClient,db:PrismaClient;
@@ -152,9 +153,16 @@ it("runs native estimate approval, task completion and expense posting with immu
   const f = await fixture(["task:assign", "task:validate", "expense:create", "expense:view", "expense:edit", "expense:approve", "expense:reject", "expense:pay", "financial_transaction:view", "financial_transaction:create", "supplier:view", "supplier:create", "supplier_invoice:view", "supplier_invoice:create"], true);
   const registration = await previewWorkOrderRegistration(f.actor, f.intent, f.deps);
   await publishWorkOrderRegistration(f.actor, { intent: f.intent, reviewFingerprint: registration.reviewFingerprint, idempotencyKey: randomUUID() }, f.deps);
-  const { funding, performer } = await withTenant(db, f.organizationId, async tx => {
+  await withTenant(db, f.organizationId, async tx => {
     const owner = await tx.owner.create({ data: { organizationId: f.organizationId, displayName: "Work-order cost owner" } });
     await tx.propertyOwner.create({ data: { organizationId: f.organizationId, propertyId: f.property.id, ownerId: owner.id } });
+  });
+  const taskId = f.task.id;
+  const intent = { kind: "estimate", taskId, reason: "Record the contractor's original quote",
+    expectedRevision: 0, fields: { amount: "100.01", currency: "MAD", purpose: "Repair equipment including labor", category: "maintenance", occurredOn: "2026-11-18" } };
+  await expect(previewWorkOrderFinance(f.actor, intent, f.deps)).rejects.toBeInstanceOf(WorkOrderFinanceConfigurationError);
+  expect(await readWorkOrderFinance(f.actor, { taskId }, f.deps)).toMatchObject({ latestRevision: 0, items: [] });
+  const { funding, performer } = await withTenant(db, f.organizationId, async tx => {
     const rules = new ConfigRuleRepository(tx, f.organizationId);
     await rules.createVersion({ key: "finance.expense_treatment", scopeType: "property", scopeId: f.property.id,
       effectiveFrom: new Date("2020-01-01"), reason: "Use the original configuration for repair cost allocations",
@@ -182,9 +190,6 @@ it("runs native estimate approval, task completion and expense posting with immu
       name: "Original work-order costs funding location", accountType: "ASSET_LOCATION", normalSide: "DEBIT" } });
     return { funding, performer };
   });
-  const taskId = f.task.id;
-  const intent = { kind: "estimate", taskId, reason: "Record the contractor's original quote",
-    expectedRevision: 0, fields: { amount: "100.01", currency: "MAD", purpose: "Repair equipment including labor", category: "maintenance", occurredOn: "2026-11-18" } };
   const review = await previewWorkOrderFinance(f.actor, intent, f.deps);
   expect(review.detail).toMatchObject({ kind: "estimate", revision: 1, allocation: { owner: { amount: "60.01" }, alvillas: { amount: "40.00" }, guest: { amount: "0.00" } } });
   const command = { intent, fingerprint: review.fingerprint, idempotencyKey: randomUUID() };

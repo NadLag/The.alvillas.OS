@@ -999,6 +999,7 @@
       "type": "Task type",
       "titleEn": "Title in English",
       "titleFr": "Title in French",
+      "titleAr": "Title in Arabic",
       "date": "Due date",
       "priority": "Priority",
       "checklist": "Checklist",
@@ -8438,6 +8439,7 @@
       "unavailable": "The issue is temporarily unavailable. Refresh to check its original saved state.",
       "validation": "Check the selected record and enter a reason of at least six characters.",
       "conflict": "The issue or original record changed. Refresh before reviewing again.",
+      "configuration_unavailable": "Configure the required finance rules for this property before reviewing the estimate.",
       "uncertain": "The save has not been confirmed. Refresh to check the original change."
     },
     "finance": {

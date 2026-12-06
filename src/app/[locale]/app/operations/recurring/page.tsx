@@ -126,6 +126,15 @@ export default async function RecurringPage({
               />
             </label>
             <label>
+              {t("titleAr")}
+              <input
+                name="titleAr"
+                dir="auto"
+                maxLength={240}
+                defaultValue={selected?.title.ar}
+              />
+            </label>
+            <label>
               {t("checklist")}
               <select
                 name="checklistTemplateKey"

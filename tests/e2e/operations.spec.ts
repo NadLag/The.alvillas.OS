@@ -139,12 +139,19 @@ for (const locale of ["en", "fr", "ar"] as const)
       await form.locator('[name="type"]').selectOption("LAUNDRY");
       await form.locator('[name="titleEn"]').fill(`Laundry ${suffix}`);
       await form.locator('[name="titleFr"]').fill(`Blanchisserie ${suffix}`);
+      const arabicTaskTitle = `غسيل الملابس ${suffix}`;
+      if (locale === "ar") {
+        await form.locator('[name="titleAr"]').fill(arabicTaskTitle);
+      }
       await form.locator('[name="dueDate"]').fill("2027-04-10");
       await form
         .locator('[name="reason"]')
         .fill("Prepare the next guest arrival");
       await form.locator('button[type="submit"]').click();
       await expect(page.getByTestId("operation-detail-page")).toBeVisible();
+      if (locale === "ar") {
+        await expect(page.getByRole("heading", { name: arabicTaskTitle, exact: true })).toBeVisible();
+      }
       const taskId = new URL(page.url()).pathname.split("/").at(-1)!;
       await expect(page.getByTestId("task-history-event")).toHaveCount(1);
       console.info(
@@ -325,10 +332,16 @@ for (const locale of ["en", "fr", "ar"] as const)
       );
       const series = page.getByTestId("operation-series-form");
       await series.locator('[name="type"]').selectOption("POOL");
-      await series.locator('[name="titleEn"]').fill(`Daily pool ${suffix}`);
-      await series
-        .locator('[name="titleFr"]')
-        .fill(`Piscine quotidienne ${suffix}`);
+      const seriesTitles = {
+        en: `Daily pool ${suffix}`,
+        fr: `Piscine quotidienne ${suffix}`,
+        ar: `صيانة المسبح اليومية ${suffix}`,
+      };
+      await series.locator('[name="titleEn"]').fill(seriesTitles.en);
+      await series.locator('[name="titleFr"]').fill(seriesTitles.fr);
+      if (locale === "ar") {
+        await series.locator('[name="titleAr"]').fill(seriesTitles.ar);
+      }
       await series.locator('[name="startsOn"]').fill(today);
       await series.locator('[name="endsOn"]').fill(today);
       await series.locator('[name="everyDays"]').fill("1");
@@ -341,10 +354,7 @@ for (const locale of ["en", "fr", "ar"] as const)
       await series.locator('button[type="submit"]').click();
       await expect(
         page.getByRole("link", {
-          name:
-            locale === "fr"
-              ? `Piscine quotidienne ${suffix}`
-              : `Daily pool ${suffix}`,
+          name: seriesTitles[locale],
           exact: true,
         }),
       ).toBeVisible();
@@ -371,6 +381,9 @@ for (const locale of ["en", "fr", "ar"] as const)
       await generate.locator('button[type="submit"]').click();
       expect((await generationResponse).status()).toBe(200);
       await expect(page.getByTestId("operation-task-row")).toHaveCount(1);
+      if (locale === "ar") {
+        await expect(page.getByTestId("operation-task-row")).toContainText(seriesTitles.ar);
+      }
       await expect(
         page.getByRole("heading", {
           level: 1,
