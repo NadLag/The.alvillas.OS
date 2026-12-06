@@ -42,7 +42,10 @@ test.describe("manual WhatsApp notification", () => {
       const entry = await reservationRow.getByTestId("reservation-whatsapp").boundingBox();
       expect(entry!.x).toBeGreaterThanOrEqual(panel!.x);
       expect(entry!.x + entry!.width).toBeLessThanOrEqual(panel!.x + panel!.width);
-      await reservationRow.getByTestId("reservation-whatsapp").click();
+      await Promise.all([
+        page.waitForURL((url) => url.searchParams.get("type") === "reservation" && url.searchParams.get("id") === reservation.id),
+        reservationRow.getByTestId("reservation-whatsapp").click()
+      ]);
       await expect(page.getByTestId("whatsapp-recipient")).toContainText("Guest"); await expect(page.getByTestId("whatsapp-locale")).toHaveValue("fr");
       await context.setOffline(true); await expect(page.getByTestId("whatsapp-prepare")).toBeDisabled(); await context.setOffline(false);
       let abort = true;
@@ -50,11 +53,25 @@ test.describe("manual WhatsApp notification", () => {
       await page.getByTestId("whatsapp-prepare").click(); await expect(page.getByTestId("whatsapp-composer").getByRole("alert")).toBeVisible();
       await page.getByTestId("whatsapp-prepare").click(); await expect(page.getByTestId("whatsapp-message")).toContainText("Bonjour");
       expect(await page.getByTestId("whatsapp-message").inputValue()).not.toContain("Private guest");
-      const popupPromise = context.waitForEvent("page");
-      const externalRequest = context.waitForEvent("request", (request) => new URL(request.url()).origin === "https://wa.me");
-      await page.getByTestId("whatsapp-open").focus(); await page.keyboard.press("Enter");
-      const popup = await popupPromise;
-      const url = new URL((await externalRequest).url()); expect(url.pathname).toBe("/212612345678"); expect(url.searchParams.get("text")).toContain("Bonjour"); await popup.close();
+      await context.route("https://wa.me/**", (route) => route.fulfill({ status: 200, contentType: "text/plain", body: "WhatsApp" }));
+      await page.getByTestId("whatsapp-open").focus();
+      const [popup, externalRequest, openResponse] = await Promise.all([
+        context.waitForEvent("page"),
+        context.waitForEvent("request", (request) => new URL(request.url()).origin === "https://wa.me"),
+        context.waitForEvent("response", (response) => response.request().method() === "POST" &&
+          new URL(response.url()).pathname === "/api/notifications/whatsapp/open"),
+        page.keyboard.press("Enter")
+      ]);
+      expect(openResponse.status()).toBe(200);
+      expect(openResponse.headers()["cache-control"]).toBe("no-store");
+      expect(externalRequest.isNavigationRequest()).toBe(true);
+      expect(await externalRequest.headerValue("referer")).toBeNull();
+      const url = new URL(externalRequest.url());
+      expect(url.pathname).toBe("/212612345678");
+      expect(url.searchParams.get("text")).toContain("Bonjour");
+      await expect(popup).toHaveURL(url.href);
+      expect(await popup.evaluate(() => window.opener === null)).toBe(true);
+      await popup.close();
       const base = `/app/notifications/whatsapp?type=reservation&id=${reservation.id}`;
       for (const locale of ["en", "fr", "ar"]) {
         await page.goto(`/${locale}${base}`); await page.getByTestId("whatsapp-locale").selectOption(locale); await page.getByTestId("whatsapp-prepare").click();
@@ -82,7 +99,15 @@ test.describe("manual WhatsApp notification", () => {
       await expect(page.getByTestId("whatsapp-recipient")).toContainText("Operations");
       await page.goto("/en/app/field"); await page.getByTestId("field-view-assigned").click(); await page.getByTestId("field-task-card").filter({ hasText: property.name }).first().click();
       await page.getByTestId("task-whatsapp").click(); await expect(page.getByTestId("whatsapp-composer")).toBeVisible();
-      await page.getByTestId("notification-bell").click(); await page.getByTestId("notification-whatsapp").first().click(); await expect(page.getByTestId("whatsapp-page")).toBeVisible();
+      await expect(page.getByTestId("notification-count")).toBeVisible();
+      await page.getByTestId("notification-bell").click();
+      const notificationPanel = page.getByTestId("notification-panel");
+      await expect(notificationPanel).toBeVisible();
+      await Promise.all([
+        page.waitForURL((url) => url.searchParams.get("type") === "notification"),
+        notificationPanel.getByTestId("notification-whatsapp").first().click()
+      ]);
+      await expect(page.getByTestId("whatsapp-page")).toBeVisible();
       expect((await page.request.post("/api/notifications/whatsapp/open", { form: { type: "reservation", id: reservation.id } })).status()).toBe(403);
       expect((await page.request.post("/api/notifications/whatsapp/open", { headers: { Origin: "https://evil.test", "Sec-Fetch-Site": "cross-site" }, form: { type: "reservation", id: reservation.id } })).status()).toBe(403);
       const audits = await client.auditLog.findMany({ where: { organizationId: account.organizationId, action: "notification.whatsapp.opened", resourceId: reservation.id } });
