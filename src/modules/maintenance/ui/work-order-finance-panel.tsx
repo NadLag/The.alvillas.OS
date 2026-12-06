@@ -89,6 +89,7 @@ export function WorkOrderFinancePanel({ taskId, locale, scope, authorizationStam
       if (abort.signal.aborted) return;
       const failure = error instanceof MaintenanceBrowserError ? error.state : "validation";
       setState(failure);
+      if (failure === "configuration_unavailable") setReview(null);
       if (failure === "forbidden" || failure === "conflict" || failure === "offline") {
         setHistory(null);
         setReview(null);
