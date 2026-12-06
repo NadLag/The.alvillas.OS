@@ -51,7 +51,7 @@ export default async function OwnerReportsPage({ params, searchParams }: {
         <div><dt>{labels("funds.direct")}</dt><dd>{labels("funds.directUnavailable")}</dd></div>
         <div><dt>{labels("funds.custody")}</dt><dd>{labels("funds.custodyUnavailable")}</dd></div>
         <div><dt>{labels("payouts.forecast")}</dt><dd>{
-          report.payouts.forecast === null ? labels("payouts.unavailable") : formatCurrency(locale, report.payouts.forecast)
+          report.payouts.forecast === null ? t("forecastUnavailable") : formatCurrency(locale, report.payouts.forecast)
         }</dd></div>
         {report.funds.collected.map(([rail, amount]) => <div key={rail}>
           <dt>{labels("funds.rails." + rail)}</dt><dd className="money">{formatCurrency(locale, amount)}</dd>

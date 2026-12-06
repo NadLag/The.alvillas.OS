@@ -36,6 +36,11 @@ for(const locale of ["en","fr","ar"] as const)test(`Complete original accountant
   const input={kind:"TRANSACTIONS",format:"CSV",locale,fromOn:"2031-05-01",toOn:"2031-05-31",currency:"MAD",propertyId:source.property.id,reason:"Download complete actual original accountant browser records"};
   expect((await anonymous.request.post(editorPath,{headers,data:{locale}})).status()).toBe(401);expect((await anonymous.request.post(downloadPath,{headers,data:input})).status()).toBe(401);
   expect((await page.request.post(downloadPath,{headers:{Origin:"https://foreign.example.test"},data:input})).status()).toBe(403);expect((await page.request.post(downloadPath+"?unexpected=1",{headers,data:input})).status()).toBe(400);
+  const reportsPath = `/${locale}/app/reports`;
+  const signedOut = await anonymous.request.get(reportsPath, { maxRedirects: 0 });
+  expect(signedOut.status()).toBe(307);
+  await page.goto(reportsPath);
+  await expect(page.getByTestId("reports-workspace").getByTestId("accountant-export-form")).toBeVisible();
   await page.goto(`/${locale}/app/finance/accountant-exports`);const form=page.getByTestId("accountant-export-form");await expect(form).toBeVisible();
   await page.getByTestId("accountant-from").fill(input.fromOn);await page.getByTestId("accountant-to").fill(input.toOn);await page.getByTestId("accountant-report").selectOption("TRANSACTIONS");
   await page.getByTestId("accountant-property-choices").locator('input').fill(source.property.name);await page.getByTestId("accountant-property-selection").selectOption(source.property.id);

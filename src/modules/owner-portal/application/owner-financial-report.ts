@@ -33,6 +33,6 @@ export async function getOwnerFinancialReport(
       from: statement.fromOn, to: statement.toOn, columns, rows: [...rows].map(([month, amount]) => ({ month, amount })),
       totals: Object.entries(groups).map(([bucket, key]) => ({ key, amount: statement.bucketTotals[bucket as OwnerStatementBucket] })),
       funds: { payable: funds.payable, transferred: funds.payments, collected: funds.collected },
-      payouts: { forecast: payouts.available ? payouts.plannedTotal : null } };
+      payouts: { forecast: payouts.available && !payouts.plannedTotal.amount.isZero() ? payouts.plannedTotal : null } };
   });
 }

@@ -1220,6 +1220,7 @@
     },
     "reports": {
       "settlements": "Settlements and custody",
+      "forecastUnavailable": "No verified payout forecast is available.",
       "monthlyStatement": "Open monthly statement",
       "title": "Financial reports",
       "year": "Year",

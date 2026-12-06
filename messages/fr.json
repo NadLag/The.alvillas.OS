@@ -1220,6 +1220,7 @@
     },
     "reports": {
       "settlements": "Règlements et fonds détenus",
+      "forecastUnavailable": "Aucune prévision de versement vérifiée n’est disponible.",
       "monthlyStatement": "Ouvrir le relevé mensuel",
       "title": "Rapports financiers",
       "year": "Année",

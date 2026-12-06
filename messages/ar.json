@@ -1220,6 +1220,7 @@
     },
     "reports": {
       "settlements": "التسويات والأموال المحتفظ بها",
+      "forecastUnavailable": "لا توجد توقعات موثقة للدفعات.",
       "monthlyStatement": "فتح الكشف الشهري",
       "title": "التقارير المالية",
       "year": "السنة",
