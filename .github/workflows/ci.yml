@@ -103,8 +103,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  postgres:
+  postgres-execution:
+    name: postgres-execution (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
     services:
@@ -126,6 +131,7 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/alvillas_os?schema=public
       POSTGRES_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres?schema=public
       SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/alvillas_os_shadow?schema=public
+      CI_POSTGRES_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -143,7 +149,9 @@ jobs:
       - run: npm run check:schema-drift
       - name: Prepare isolated integration database
         run: npx prisma migrate deploy
-      - run: npm run test:integration -- --reporter=default --reporter=json --outputFile=ci-evidence/postgres.json
+      - name: Discover the original PostgreSQL suite
+        run: npx vitest list tests/integration --filesOnly --json ci-evidence/postgres-original.json
+      - run: npm run test:integration -- --shard "$CI_POSTGRES_SHARD/2" --reporter=default --reporter=json --outputFile=ci-evidence/postgres.json
       - name: Record verification outcome
         if: always()
         run: node scripts/ci/record-verification.mjs end
@@ -153,10 +161,20 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: verification-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: verification-${{ github.job }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ci-evidence/
           if-no-files-found: ignore
           retention-days: 7
+
+  postgres:
+    needs: postgres-execution
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both isolated PostgreSQL executions
+        env:
+          POSTGRES_EXECUTIONS: ${{ needs.postgres-execution.result }}
+        run: test "$POSTGRES_EXECUTIONS" = 'success'
 
   restore-build:
     runs-on: ubuntu-latest
@@ -353,7 +371,7 @@ jobs:
         run: node scripts/ci/workflow-evidence.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - name: Read original browser, compiler and production build evidence
+      - name: Read original browser, PostgreSQL, compiler and production build evidence
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ steps.evidence.outputs.artifact_ids }}
@@ -362,6 +380,8 @@ jobs:
           github-token: ${{ github.token }}
       - name: Require complete original browser coverage
         run: node scripts/ci/check-browser-coverage.mjs
+      - name: Require complete original PostgreSQL coverage
+        run: node scripts/ci/check-postgres-coverage.mjs
       - name: Require complete original compiler coverage
         run: node scripts/ci/check-typecheck-coverage.mjs
       - name: Record verification outcome
