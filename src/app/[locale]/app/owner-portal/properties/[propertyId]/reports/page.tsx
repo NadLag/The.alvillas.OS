@@ -47,6 +47,8 @@ export default async function OwnerReportsPage({ params, searchParams }: {
       <h2>{t("settlements")}</h2>
       <dl className="detail-grid">
         <div><dt>{labels("remainingPayable")}</dt><dd className="money">{formatCurrency(locale, report.funds.payable)}</dd></div>
+        <div><dt>{labels("funds.allocated")}</dt><dd className="money">{formatCurrency(locale, report.funds.allocated)}</dd></div>
+        <div><dt>{labels("funds.charges")}</dt><dd className="money">{formatCurrency(locale, report.funds.charges)}</dd></div>
         <div><dt>{labels("funds.transferred")}</dt><dd className="money">{formatCurrency(locale, report.funds.transferred)}</dd></div>
         <div><dt>{labels("funds.direct")}</dt><dd>{labels("funds.directUnavailable")}</dd></div>
         <div><dt>{labels("funds.custody")}</dt><dd>{labels("funds.custodyUnavailable")}</dd></div>

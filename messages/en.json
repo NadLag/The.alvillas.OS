@@ -1311,6 +1311,9 @@
     "funds": {
       "title": "Money movements",
       "transferred": "Transfers by ALVILLAS",
+      "allocated": "Allocated to your balance",
+      "charges": "Expenses and fees charged to your balance",
+      "openPosting": "View ledger entry",
       "direct": "Direct platform payments",
       "directUnavailable": "Verified owner settlement evidence is unavailable.",
       "custody": "Current physical custody",

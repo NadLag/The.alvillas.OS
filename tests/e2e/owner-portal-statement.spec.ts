@@ -92,6 +92,10 @@ test.describe("owner portal live balance and statement", () => {
       await page.goto(propertyPath + "/" + path + (["activity", "funds", "payouts"].includes(path) ? "?" + periodQuery : ""));
       await expect(page.getByTestId(marker)).toBeVisible();
       await expect(page.getByText(scenario.bankCode)).toHaveCount(0);
+      if (path === "funds" || path === "reports") {
+        await expect(page.getByText(en.OwnerPortal.funds.allocated, { exact: true })).toBeVisible();
+        await expect(page.getByText(en.OwnerPortal.funds.charges, { exact: true })).toBeVisible();
+      }
     }
     for (const [locale, copy] of [["en", en], ["fr", fr], ["ar", ar]] as const) {
       await page.goto(`/${locale}/app/reports`);

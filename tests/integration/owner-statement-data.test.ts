@@ -179,11 +179,15 @@ describe("native shared statement generation", () => {
     const before = await facts(f.org);
     const value = await getOwnerMoneyMovements(f.ctx, f.property.id, { from: "2026-11-02", to: "2026-11-02", currency: "MAD" }, 1, { db, requestId: randomUUID() });
     expect(value.payable.toJSON().amount).toBe("69.99");
+    expect(value.allocated.toJSON().amount).toBe("125.01");
+    expect(value.charges.toJSON().amount).toBe("10.00");
     expect(value.payments.toJSON().amount).toBe("45.02");
     expect(value.collected.map(([rail, amount]) => [rail, amount.toJSON().amount])).toEqual([["BOOKING_RECEIPT", "125.01"]]);
     expect(value.movements).toHaveLength(2);
     const report = await getOwnerFinancialReport(f.ctx, f.property.id, "2026", "MAD", { db, requestId: randomUUID() });
     expect(report.funds.payable.toJSON().amount).toBe("69.99");
+    expect(report.funds.allocated.toJSON().amount).toBe("125.01");
+    expect(report.funds.charges.toJSON().amount).toBe("10.00");
     expect(report.funds.transferred.toJSON().amount).toBe("45.02");
     expect(report.funds.collected.map(([rail, amount]) => [rail, amount.toJSON().amount])).toEqual([["BOOKING_RECEIPT", "125.01"]]);
     expect(report.payouts.forecast).toBeNull();

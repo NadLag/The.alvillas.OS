@@ -20,6 +20,9 @@ export async function readOwnerMoneyMovementSnapshot(
     periodStart: statement.periodStart, periodEnd: statement.periodEnd });
   const totals = new Map<OwnerMoneyRail, Money>();
   const zero = Money.zero(statement.currency);
+  const buckets = statement.bucketTotals;
+  const allocated = buckets.OWNER_REVENUE.add(buckets.OWNER_SERVICES).add(buckets.REIMBURSEMENT);
+  const charges = zero.subtract(buckets.OWNER_EXPENSE.add(buckets.COMMISSION).add(buckets.OTA_FEE));
   const movements = rows.map(row => {
     const money = Money.of(row.amount, statement.currency);
     const positive = row.rail === "ALVILLAS_PAYOUT" ? row.side === "DEBIT" : row.side === "CREDIT";
@@ -28,7 +31,7 @@ export async function readOwnerMoneyMovementSnapshot(
     return { id: row.id, reference: row.reference, occurredAt: row.occurredAt, rail: row.rail, reversal: row.reversal, amount };
   });
   return { propertyName: statement.propertyName, from: statement.fromOn, to: statement.toOn, timezone: statement.timezone,
-    currency: statement.currency, currencies: statement.currencies, payable: statement.closingBalance,
+    currency: statement.currency, currencies: statement.currencies, payable: statement.closingBalance, allocated, charges,
     payments: totals.get("ALVILLAS_PAYOUT") ?? zero, collected: [...totals].filter(([rail]) => rail !== "ALVILLAS_PAYOUT"),
     movements: movements.slice((page - 1) * 40, page * 40), more: movements.length > page * 40 };
 }

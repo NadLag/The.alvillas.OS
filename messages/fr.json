@@ -1311,6 +1311,9 @@
     "funds": {
       "title": "Mouvements de fonds",
       "transferred": "Virements effectués par ALVILLAS",
+      "allocated": "Montant affecté à votre solde",
+      "charges": "Dépenses et frais imputés à votre solde",
+      "openPosting": "Voir l’écriture comptable",
       "direct": "Paiements directs des plateformes",
       "directUnavailable": "Aucun justificatif de règlement au propriétaire n’est disponible.",
       "custody": "Détention physique actuelle",
