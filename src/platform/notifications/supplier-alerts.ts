@@ -1,4 +1,5 @@
 import type { Resource } from "@/platform/authz/authorize";
+import { laundryPricingSupplierId, laundrySupplierPricePolicySchema } from "@/platform/config/laundry-pricing-policy";
 import { supplierPriceListPolicySchema } from "@/platform/config/supplier-price-list-policy";
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
@@ -9,8 +10,18 @@ import { currentSupplierSlaBreaches } from "@/platform/maintenance/supplier-sla-
 import { NotificationRepository } from "./notification-repository";
 
 type Candidate = { target: Resource; referenceId: string; keys: string[] };
-function changed(before: unknown, current: unknown) {
-  const first = supplierPriceListPolicySchema.parse(before), next = supplierPriceListPolicySchema.parse(current);
+type AlertCursor = { id: string; supplierId?: string };
+
+function comparablePriceList(ruleKey: string, value: unknown) {
+  if (laundryPricingSupplierId(ruleKey)) {
+    const list = laundrySupplierPricePolicySchema.parse(value);
+    return { currency: list.currency, items: list.prices.map(({ item: code, unit, amount }) => ({ code, unit, amount })) };
+  }
+  return supplierPriceListPolicySchema.parse(value);
+}
+
+function changed(ruleKey: string, before: unknown, current: unknown) {
+  const first = comparablePriceList(ruleKey, before), next = comparablePriceList(ruleKey, current);
   if (first.currency !== next.currency || first.items.length !== next.items.length) return true;
   const originals = new Map(first.items.map(item => [item.code, item]));
   return next.items.some(item => { const old = originals.get(item.code); return !old || old.amount !== item.amount || old.unit !== item.unit; });
@@ -18,28 +29,30 @@ function changed(before: unknown, current: unknown) {
 
 export async function tickSupplierAlerts(organizationId: string, db: TenantTransactionRunner = prisma, observedAt?: Date) {
   let total = 0;
+  const now = observedAt ?? await withTenant(db, organizationId, tx => new FinanceRepository(tx, organizationId).clock());
   for (const kind of ["supplier_prices_changed", "supplier_performance_alert"] as const) {
-    let after: string | undefined;
+    let after: AlertCursor | undefined;
     do {
       const page = await withTenant(db, organizationId, async tx => {
-        const finance = new FinanceRepository(tx, organizationId), now = observedAt ?? await finance.clock();
         const alerts = new SupplierAlertRepository(tx, organizationId), notifications = new NotificationRepository(tx, organizationId);
         const entries: Candidate[] = [];
-        let next: string | undefined;
+        let next: AlertCursor | undefined;
         if (kind === "supplier_prices_changed") {
-          const rows = await alerts.prices(now, after);
-          for (const row of rows) if (row.previous && changed(row.previous, row.value)) {
+          const rows = await alerts.prices(now, after?.supplierId ? { id: after.id, supplierId: after.supplierId } : undefined);
+          for (const row of rows) if (row.previous && changed(row.ruleKey, row.previous, row.value)) {
             entries.push({ target: supplierAlertResource(organizationId, row), referenceId: row.id, keys: ["supplier-prices:" + row.id] });
           }
-          next = rows.length === 50 ? rows.at(-1)?.supplierId : undefined;
+          const last = rows.at(-1);
+          next = rows.length === 50 && last ? { id: last.id, supplierId: last.supplierId } : undefined;
         } else {
-          const rows = await alerts.contractors(now, after);
+          const rows = await alerts.contractors(now, after?.id);
           for (const row of rows) {
             const stages = await currentSupplierSlaBreaches(tx, organizationId, row, now);
             if (stages.length) entries.push({ target: supplierAlertResource(organizationId, row), referenceId: row.id,
               keys: stages.map(stage => "supplier-performance:" + row.id + ":" + stage) });
           }
-          next = rows.length === 50 ? rows.at(-1)?.id : undefined;
+          const last = rows.at(-1);
+          next = rows.length === 50 && last ? { id: last.id } : undefined;
         }
         const count = await publishAlerts(notifications, alerts, kind, entries, now);
         return { count, next };
