@@ -999,6 +999,7 @@
       "type": "Task type",
       "titleEn": "Title in English",
       "titleFr": "Title in French",
+      "titleAr": "Title in Arabic",
       "date": "Due date",
       "priority": "Priority",
       "checklist": "Checklist",
