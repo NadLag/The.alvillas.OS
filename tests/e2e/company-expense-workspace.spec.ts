@@ -81,7 +81,25 @@ for(const locale of["en","fr","ar"]as const)test(`Native company salary associat
   const estimateRead=await page.request.post("/api/finance/company-expenses/read",{headers:{origin},data:{operation:"DETAIL",id:plan.id}});expect(estimateRead.status()).toBe(200);expect(await estimateRead.json()).toMatchObject({current:{id:plan.id,amount:"0.07",dataClass:"STAFF_COMPENSATION"}});
   await page.goto(`/${locale}/app/finance/company-expenses`);await expect(page.getByTestId("company-command-status-text")).toHaveText(messages.command_ready);await page.getByTestId("company-plan-open").filter({hasText:marker}).click();const picker=page.getByTestId("company-employee-picker");await picker.getByTestId("company-source-choice").selectOption(cost.id);await picker.locator('[name="reason"]').fill("Associate actual original company salary claim "+marker);await picker.getByTestId("company-source-attach").click();await expect(page.getByTestId("company-command-status-text")).toHaveText(messages.command_succeeded);await page.getByTestId("company-command-next").click();const history=page.getByTestId("company-employee-sources").getByTestId("company-source-history-item");await expect(history).toHaveCount(1);await expect(history).toContainText(messages.claimScope);await expect(history).toContainText(formatCurrencyAmount(locale,"0.09","MAD"));expect(await financial()).toEqual(original);
   const bank=await withTenant(f.db,f.organizationId,tx=>new FinanceRepository(tx,f.organizationId).ensureLedgerAccount({code:"COMPANY_SALARY_"+marker.toUpperCase(),name:"Actual company salary bank "+marker,accountType:"ASSET_LOCATION",normalSide:"DEBIT"})),paid=await postEmployeeCompensationPayment(actor,{id:detail.id,claimId:cost.claimId,kind:"PAYMENT",amount:"0.03",currency:"MAD",fundingAccountId:bank.id,paidAt:(await withTenant(f.db,f.organizationId,tx=>new FinanceRepository(tx,f.organizationId).clock())).toISOString(),idempotencyKey:randomUUID(),reference:"Actual company salary payment "+marker,reason:"Actual native partial company salary settlement",currentPeriod:false},{db:f.db});
-  await page.reload();await page.getByTestId("company-plan-open").filter({hasText:marker}).click();await expect(history).toContainText(formatCurrencyAmount(locale,"0.06","MAD"));await expect(history).toContainText(bank.name);await voidEmployeeCompensationPayment(actor,{id:detail.id,claimId:cost.claimId,paymentId:paid.paymentId,reason:"Retain actual company salary payment opposite"},{db:f.db});await page.reload();await page.getByTestId("company-plan-open").filter({hasText:marker}).click();await expect(history).toContainText(messages.paymentReversed);await expect(history).toContainText(formatCurrencyAmount(locale,"0.09","MAD"));const after=await financial();expect(after.filter(row=>original.some(prior=>prior.id===row.id))).toEqual(original);
+  const reloadEmployeeHistory = async () => {
+    await page.reload();
+    const historyResponse = page.waitForResponse(response => {
+      const request = response.request();
+      if (response.url() !== origin + "/api/finance/company-expenses/read" || request.method() !== "POST") return false;
+      const body = request.postDataJSON() as {operation?: string; id?: string} | null;
+      return body?.operation === "EMPLOYEE_HISTORY" && body.id === plan.id;
+    });
+    await page.getByTestId("company-plan-open").filter({hasText:marker}).click();
+    expect((await historyResponse).status()).toBe(200);
+  };
+  await reloadEmployeeHistory();
+  await expect(history).toContainText(formatCurrencyAmount(locale,"0.06","MAD"));
+  await expect(history).toContainText(bank.name);
+  await voidEmployeeCompensationPayment(actor,{id:detail.id,claimId:cost.claimId,paymentId:paid.paymentId,reason:"Retain actual company salary payment opposite"},{db:f.db});
+  await reloadEmployeeHistory();
+  await expect(history).toContainText(messages.paymentReversed);
+  await expect(history).toContainText(formatCurrencyAmount(locale,"0.09","MAD"));
+  const after=await financial();expect(after.filter(row=>original.some(prior=>prior.id===row.id))).toEqual(original);
   await history.locator('[name="reason"]').fill("Release company estimate association and keep original salary history "+marker);await history.getByTestId("company-source-release").click();await expect(page.getByTestId("company-command-status-text")).toHaveText(messages.command_succeeded);await page.getByTestId("company-command-next").click();await expect(page.getByTestId("company-employee-sources").getByTestId("company-source-history-item")).toHaveCount(2);expect(await financial()).toEqual(after);expect((await new AxeBuilder({page}).include('[data-testid="company-expense-page"]').analyze()).violations).toEqual([]);await page.screenshot({path:info.outputPath("actual-company-salary-history.png"),fullPage:true});
  }finally{await f.db.$disconnect();}
 });
