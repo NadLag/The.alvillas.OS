@@ -6,6 +6,7 @@ import { fileURLToPath, URL } from "node:url";
 
 export const browserProjects = Object.freeze(["chromium", "field-mobile"]);
 export const browserShards = Object.freeze([1, 2]);
+export const browserJobName = (project, shard) => shard === 1 ? `playwright (${project})` : `playwright (${project}, shard ${shard})`;
 
 const sources = {
   static: { job: "static", name: "static", manifest: "static", artifact: "static" },
@@ -13,7 +14,7 @@ const sources = {
   ...Object.fromEntries(browserProjects.flatMap(project => browserShards.map(shard => [
     `playwright:${project}:${shard}`, {
       job: "playwright", project, shard,
-      name: shard === 1 ? `playwright (${project})` : `playwright (${project}, shard ${shard})`,
+      name: browserJobName(project, shard),
       manifest: `playwright-${project}`,
       artifact: `playwright-${project}-${shard}`
     }
