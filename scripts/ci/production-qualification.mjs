@@ -3,9 +3,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { browserJobName, browserProjects, browserShards } from "./workflow-evidence.mjs";
 
 const requiredJobs = [
-  "static", "unit", "postgres", "restore-build", "playwright (chromium)", "playwright (field-mobile)", "checks",
+  "static", "unit", "postgres", "restore-build",
+  ...browserProjects.flatMap(project => browserShards.map(shard => browserJobName(project, shard))),
+  "checks",
   "deploy-staging"
 ];
 const stagingSteps = ["Apply verified preview migrations", "Smoke staging deployment", "Assign stable staging alias"];
