@@ -36,6 +36,7 @@ export const envSchema = z.object({
   PAYPAL_CLIENT_ID: z.string().optional(),
   PAYPAL_SECRET: z.string().optional(),
   PAYPAL_BASE_URL: optionalUrl,
+  PDF_RENDERER_MODE: z.literal("chromium").optional().or(z.literal("")),
   PDF_RENDERER_ENDPOINT: optionalUrl,
   PDF_RENDERER_TOKEN: z.string().optional(),
   INNGEST_EVENT_URL: optionalUrl,

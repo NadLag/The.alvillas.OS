@@ -1,4 +1,5 @@
 import { parseSentryDsn } from "@/platform/observability/sentry";
+import { hasArabicPdfRenderer } from "@/platform/exports/pdf-renderer-mode";
 import { pushConfiguration } from "./web-push";
 
 export type ProviderStatus = {
@@ -55,7 +56,8 @@ const providerRequirements: ProviderRequirement[] = [
   {
     name: "pdf",
     requiredKeys: ["PDF_RENDERER_ENDPOINT", "PDF_RENDERER_TOKEN"],
-    detail: "External PDF renderer"
+    configuredWhen: hasArabicPdfRenderer,
+    detail: "Arabic PDF renderer"
   },
   {
     name: "sentry",
