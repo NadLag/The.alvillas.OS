@@ -88,6 +88,6 @@ Before production promotion:
 4. Exercise the tested staging build.
 5. Promote only the tested build.
 
-Run `Promote Production` from the exact approved main commit with the approval reference. The workflow verifies all required main CI jobs and the permanent staging deployment before it builds. It stages the production artifact without assigning the production domain, then checks the candidate's health, readiness and exact production revision before promotion. If a check fails, investigate the candidate without moving the production alias. The database migration, restore evidence and approval remain part of the release procedure.
+Run `Promote Production` from the exact approved main commit with the approval reference. The repository owner approves the run in GitHub's protected `Production` environment. Administrator bypass is disabled. The workflow verifies the recorded approval, all required main CI jobs and the permanent staging deployment before it builds. It stages the production artifact without assigning the production domain, then checks the candidate's health, readiness and exact production revision before promotion. If a check fails, investigate the candidate without moving the production alias. The database migration, restore evidence and approval remain part of the release procedure.
 
 Rollback follows [rollback.md](rollback.md).

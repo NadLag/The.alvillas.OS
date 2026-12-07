@@ -15,6 +15,18 @@ const requiredJobs = [
 const stagingSteps = ["Apply verified preview migrations", "Smoke staging deployment", "Assign stable staging alias"];
 const read = file => JSON.parse(readFileSync(file, "utf8"));
 
+export function assertProductionApproval(environment, reviews, ownerId) {
+  assert(Number.isSafeInteger(ownerId) && ownerId > 0, "Repository owner identity is required");
+  assert(Number.isSafeInteger(environment?.id) && environment.id > 0 && environment.name?.toLowerCase() === "production" &&
+    environment.can_admins_bypass === false && environment.deployment_branch_policy?.protected_branches === true,
+    "Production must require protected branches and prohibit administrator bypass");
+  const rules = environment.protection_rules?.filter(rule => rule.type === "required_reviewers") ?? [];
+  assert(rules.length === 1 && rules[0].reviewers.length === 1 && rules[0].reviewers[0].type === "User" &&
+    rules[0].reviewers[0].reviewer.id === ownerId, "Production must require review by the repository owner");
+  assert(Array.isArray(reviews) && reviews.some(review => review.state === "approved" && review.user?.id === ownerId &&
+    review.environments?.some(approved => approved.id === environment.id)), "The repository owner must approve this production run");
+}
+
 export function assertQualifiedMain(sha, run) {
   assert.match(sha, /^[a-f0-9]{40}$/u);
   assert(run.headSha === sha && run.headBranch === "main" && run.event === "push" && run.name === "CI" &&
@@ -51,5 +63,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const sha = process.env.GITHUB_SHA ?? "";
   if (operation === "main-ci") assertQualifiedMain(sha, read(first));
   else if (operation === "deployment") assertReadyDeployment(sha, first, ...files.map(read));
-  else throw new Error("Expected main-ci or deployment qualification");
+  else if (operation === "approval" && files.length === 1) assertProductionApproval(read(first), read(files[0]), Number(process.env.GITHUB_REPOSITORY_OWNER_ID));
+  else throw new Error("Expected main-ci, deployment or approval qualification");
 }

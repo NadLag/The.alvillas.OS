@@ -47,6 +47,14 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - name: Verify recorded production owner approval
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/environments/production" > "$RUNNER_TEMP/production-environment.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/approvals" > "$RUNNER_TEMP/production-approvals.json"
+          node scripts/ci/production-qualification.mjs approval \
+            "$RUNNER_TEMP/production-environment.json" "$RUNNER_TEMP/production-approvals.json"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Verify exact main and mandatory CI
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"

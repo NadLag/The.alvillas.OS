@@ -15,7 +15,7 @@ function qualify(operation: string[], ...payloads: object[]) {
     return path;
   });
   const result = spawnSync(process.execPath, ["scripts/ci/production-qualification.mjs", ...operation, ...files], {
-    env: { ...process.env, GITHUB_SHA: sha }, encoding: "utf8", windowsHide: true
+    env: { ...process.env, GITHUB_SHA: sha, GITHUB_REPOSITORY_OWNER_ID: "732" }, encoding: "utf8", windowsHide: true
   });
   if (result.error) throw result.error;
   return result;
@@ -43,6 +43,22 @@ const successfulRun = () => ({
 });
 
 describe("production release qualification", () => {
+  it("requires an owner approval for the production environment with bypass disabled", () => {
+    const owner = { id: 732 };
+    const environment = { id: 106, name: "Production", can_admins_bypass: false,
+      deployment_branch_policy: { protected_branches: true }, protection_rules: [
+        { type: "required_reviewers", reviewers: [{ type: "User", reviewer: owner }] }
+      ] };
+    const review = { state: "approved", user: owner, environments: [{ id: environment.id }] };
+    expect(qualify(["approval"], environment, [review]).status).toBe(0);
+    expect(qualify(["approval"], { ...environment, can_admins_bypass: true }, [review]).status).toBe(1);
+    expect(qualify(["approval"], { ...environment, protection_rules: [] }, [review]).status).toBe(1);
+    for (const reviews of [[], [{ ...review, state: "rejected" }], [{ ...review, user: { id: 88 } }],
+      [{ ...review, environments: [{ id: 107 }] }]]) {
+      expect(qualify(["approval"], environment, reviews).status).toBe(1);
+    }
+  });
+
   it("accepts a successful exact main run after staging deployment", () => {
     expect(() => assertQualifiedMain(successfulRun())).not.toThrow();
   });
