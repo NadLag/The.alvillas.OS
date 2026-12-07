@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { readEnv } from "@/platform/env/env";
 import {
   createInngestOutboxHandlers,
   createInngestOutboxHandler,
@@ -27,6 +28,18 @@ const staging = { VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_
 describe("Inngest outbox forwarding", () => {
   it("requires an event key", () => {
     expect(() => createInngestOutboxHandler(staging)).toThrow(InngestConfigurationError);
+  });
+
+  it.each([
+    { NODE_ENV: "development" },
+    { NODE_ENV: "test" },
+    { NODE_ENV: "production", PLAYWRIGHT_PRODUCTION: "1" },
+    { NODE_ENV: "production", GITHUB_ACTIONS: "true" }
+  ])("keeps hosted event forwarding disabled after parsing test settings %j", flags => {
+    const transport = vi.fn<InngestTransport>();
+    const env = readEnv({ VERCEL_ENV: "production", INNGEST_ENV: "production", INNGEST_EVENT_KEY: "inherited-test-fixture", ...flags });
+    expect(() => createInngestOutboxHandler(env, transport)).toThrow(InngestConfigurationError);
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it("posts outbox events to the Inngest Event API", async () => {
