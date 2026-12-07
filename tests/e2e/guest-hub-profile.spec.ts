@@ -56,6 +56,22 @@ for(const locale of["en","fr","ar"]as const)test("Actual granted native profile 
   await visitor.route("https://photos.example.test/**",route=>route.fulfill({status:200,contentType:"image/png",body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=","base64")}));const guest=await visitor.newPage();guest.on("pageerror",error=>errors.push(error.name));guest.setDefaultTimeout(30000);let opened=response(guest,"visit");await guest.goto(origin+"/"+locale+"/guest#"+token);expect((await opened).status()).toBe(200);expect(await guest.evaluate(()=>location.hash)).toBe("");await expect(guest.getByTestId("guest-profile-entry")).toBeVisible();opened=response(guest,path+"view");await guest.getByTestId("guest-profile-open").click();expect((await opened).status()).toBe(200);await expect(guest.getByTestId("guest-profile-notice")).toBeVisible();expect(await guest.evaluate(()=>document.documentElement.dir)).toBe(locale==="ar"?"rtl":"ltr");expect(await guest.evaluate(async()=>{const value:unknown=await(await fetch("/api/auth/session")).json();return Boolean(value&&typeof value==="object"&&"user"in value&&value.user);})).toBe(false);
   const requirements=guest.getByTestId("guest-check-in-readiness");
   await expect(requirements).toContainText(messages[locale].GuestStay.checkIn.pending);
+  if (locale === "ar") {
+   const visitPath = `links/${issued.id}/visit`;
+   const visitPattern = `**/api/guest-hub/${visitPath}`;
+   const release = acknowledgementBarrier();
+   await guest.route(visitPattern, async route => { await release.promise; await route.continue(); }, { times: 1 });
+   const refreshed = response(guest, visitPath);
+   refreshed.catch(() => {});
+   try {
+    const requested = guest.waitForRequest(req => new URL(req.url()).pathname.endsWith(`/${visitPath}`), { timeout: 30_000 });
+    await guest.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await requested;
+    await guest.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    await expect(guest.getByTestId("guest-profile-notice")).toBeVisible();
+   } finally { release.resolve(); }
+   expect((await refreshed).status()).toBe(200);
+  }
   const name=(locale==="ar"?"ضيف الإقامة الخاص ":locale==="fr"?"Profil privé du séjour ":"Private stay profile ")+randomUUID(),contact="owned-profile-"+randomUUID()+"@example.test",phone="+33612345678",chosenLocale=locale==="ar"?"fr":"ar";
   const fillProfile=async()=>{await guest.getByTestId("guest-profile-displayName").fill(name);await guest.getByTestId("guest-profile-email").fill(contact);await guest.getByTestId("guest-profile-phone").fill("+33 6 12 34 56 78");await guest.getByTestId("guest-profile-preferredLocale").selectOption(chosenLocale);await guest.getByTestId("guest-profile-acknowledge").check();const review=response(guest,path+"review");await guest.getByTestId("guest-profile-review").click();expect((await review).status()).toBe(200);await expect(guest.getByTestId("guest-profile-review-record")).toContainText(name);};await fillProfile();expect((await new AxeBuilder({page:guest}).analyze()).violations).toEqual([]);expect(await guest.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   if(locale==="en"){
