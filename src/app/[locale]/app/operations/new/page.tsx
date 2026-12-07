@@ -25,6 +25,7 @@ export default async function NewTask({ params, searchParams }: { params: Promis
         <label>{t("type")}<select name="type">{taskTypeSchema.options.map(type => <option key={type} value={type}>{t(`types.${type}`)}</option>)}</select></label>
         <label>{t("titleEn")}<input name="titleEn" required maxLength={500} /></label>
         <label>{t("titleFr")}<input name="titleFr" required maxLength={500} /></label>
+        <label>{t("titleAr")}<input name="titleAr" dir="auto" maxLength={240} /></label>
         <label>{t("date")}<input type="date" name="dueDate" required /></label>
         <label>{t("priority")}<select name="priority" defaultValue="NORMAL">{taskPriorities.map(p => <option key={p} value={p}>{t(`priorities.${p}`)}</option>)}</select></label>
         <label>{t("checklist")}<select name="checklistTemplateKey">{options.checklists.map(c => <option key={c.key} value={c.key}>{localizedText(c.name, locale)}</option>)}</select></label>

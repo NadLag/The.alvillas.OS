@@ -1,5 +1,5 @@
 import {readBoundedResponseBytes} from "@/platform/http/read-exact-response";
-export type MaintenanceBrowserState="ready"|"loading"|"offline"|"forbidden"|"unavailable"|"validation"|"conflict"|"uncertain";
+export type MaintenanceBrowserState="ready"|"loading"|"offline"|"forbidden"|"unavailable"|"validation"|"conflict"|"uncertain"|"configuration_unavailable";
 export class MaintenanceBrowserError extends Error{constructor(readonly state:MaintenanceBrowserState){super(state);}}
 export async function maintenanceIssueRequest(operation:"read"|"history"|"sources"|"review"|"publish"|"recover"|"status",input:unknown,signal:AbortSignal,scope:string):Promise<unknown>{
  return maintenanceRequest("issues",operation,input,signal,scope);
@@ -15,6 +15,8 @@ async function maintenanceRequest(family:"issues"|"work-orders",operation:string
  let body:unknown;
  try{body=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(await readBoundedResponseBytes(response,524288)))as unknown;}
  catch{throw new MaintenanceBrowserError(operation.endsWith("publish")?"uncertain":"unavailable");}
+ if(response.status===409&&body&&typeof body==="object"&&"error" in body&&body.error==="configuration_unavailable")
+  throw new MaintenanceBrowserError("configuration_unavailable");
  if(!response.ok)throw new MaintenanceBrowserError(response.status===401||response.status===403?"forbidden":response.status===409?"conflict":response.status===400?"validation":operation.endsWith("publish")?"uncertain":"unavailable");
  return body;
 }
