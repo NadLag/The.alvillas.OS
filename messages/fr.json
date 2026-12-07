@@ -1418,6 +1418,7 @@
       "custodyUnavailable": "Aucune détention d’espèces n’a pu être vérifiée pour votre part.",
       "custodyBasis": "Espèces vérifiées et attribuées à votre part du bien à la fin de la période sélectionnée.",
       "movementLocation": "Emplacement enregistré : {location}",
+      "reservationSource": "Réservation <reference></reference>",
       "locations": {
         "BANK": "Compte bancaire",
         "CASH": "Compte de caisse",

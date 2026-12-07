@@ -4,7 +4,7 @@ import type { TenantTransaction } from "@/platform/db/tenant";
 export type OwnerMoneyRail = "BOOKING_RECEIPT" | "APPLIED_GUEST_PAYMENT" | "SERVICE_CASH" | "ALVILLAS_PAYOUT";
 export type OwnerMoneyLocation = "BANK" | "CASH" | "FIELD_CASH" | "WALLET" | "CHANNEL_CLEARING" | "OTHER";
 type Row = { id: string; reference: string; occurredAt: Date; side: "DEBIT" | "CREDIT"; amount: string; rail: OwnerMoneyRail;
-  reversal: boolean; location: OwnerMoneyLocation | null };
+  reversal: boolean; location: OwnerMoneyLocation | null; reservationReference: string | null; serviceTitle: unknown };
 type CashSource = { id: string; custodyAccountId: string; transactionId: string; currency: string; amount: string };
 
 export class OwnerMoneyMovementRepository {
@@ -61,8 +61,32 @@ export class OwnerMoneyMovementRepository {
           ) THEN 'SERVICE_CASH'
         END AS rail FROM owner_posting p
       )
-      SELECT line.id,line.reference,line.occurred_at AS "occurredAt",line.side,line.amount::text,line.rail,line.reversal,physical.location
+      SELECT line.id,line.reference,line.occurred_at AS "occurredAt",line.side,line.amount::text,line.rail,line.reversal,physical.location,
+        reservation.reference AS "reservationReference", service_order.title_translations AS "serviceTitle"
       FROM classified line
+      LEFT JOIN guest_payment_receipt guest_receipt ON line.rail='APPLIED_GUEST_PAYMENT'
+        AND guest_receipt.organization_id=${this.organizationId}::uuid AND guest_receipt.property_id=${input.propertyId}::uuid
+        AND guest_receipt.currency=${input.currency} AND guest_receipt.transaction_id::text=line.dimensions->>'original_transaction_id'
+      LEFT JOIN service_allocation_posting allocation ON line.rail='SERVICE_CASH'
+        AND allocation.organization_id=${this.organizationId}::uuid AND allocation.transaction_id=line.original_id
+      LEFT JOIN service_financial_source service_source ON (service_source.organization_id,service_source.id)=(allocation.organization_id,allocation.source_id)
+      LEFT JOIN cash_collection service_receipt ON (service_receipt.organization_id,service_receipt.id)=(service_source.organization_id,service_source.cash_collection_id)
+        AND service_receipt.property_id=${input.propertyId}::uuid AND service_receipt.currency=${input.currency}
+      LEFT JOIN reservation ON reservation.organization_id=${this.organizationId}::uuid AND reservation.property_id=${input.propertyId}::uuid
+        AND reservation.id=CASE
+          WHEN line.rail='BOOKING_RECEIPT' AND line.dimensions->>'reservation_id' ~* '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+            AND EXISTS (
+              SELECT 1 FROM posting peer JOIN ledger_account account ON (account.organization_id,account.id)=(peer.organization_id,peer.ledger_account_id)
+              WHERE peer.organization_id=${this.organizationId}::uuid AND peer.transaction_id=line.original_id
+                AND peer.side='DEBIT' AND peer.currency=${input.currency} AND account.account_type='ASSET_LOCATION'
+                AND peer.dimensions @> jsonb_build_object('posting_kind','accommodation_revenue_received','property_id',${input.propertyId}::text,
+                  'reservation_id',line.dimensions->>'reservation_id')
+            )
+            THEN (line.dimensions->>'reservation_id')::uuid
+          WHEN line.rail='APPLIED_GUEST_PAYMENT' THEN guest_receipt.reservation_id
+          WHEN line.rail='SERVICE_CASH' THEN service_receipt.reservation_id END
+      LEFT JOIN service_order ON (service_order.organization_id,service_order.task_id)=(service_receipt.organization_id,service_receipt.task_id)
+        AND service_order.property_id=service_receipt.property_id AND service_order.reservation_id=reservation.id
       LEFT JOIN LATERAL (
         SELECT CASE
           WHEN account.code ~ '^CASH_CUSTODY_' THEN 'FIELD_CASH'

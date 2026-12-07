@@ -1418,6 +1418,7 @@
       "custodyUnavailable": "No field cash could be verified for your share.",
       "custodyBasis": "Verified cash attributable to your property share at the end of the selected period.",
       "movementLocation": "Recorded location: {location}",
+      "reservationSource": "Reservation <reference></reference>",
       "locations": {
         "BANK": "Bank account",
         "CASH": "Cash account",

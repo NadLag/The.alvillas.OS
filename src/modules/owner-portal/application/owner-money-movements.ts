@@ -1,5 +1,6 @@
 import type { TenantTransaction } from "@/platform/db/tenant";
 import type { OwnerStatementSnapshot } from "./owner-statement-presenter";
+import { localizedTextSchema } from "@/i18n/content";
 import { Money } from "@/platform/money/money";
 import { CashCustodyRepository } from "@/modules/finance/infrastructure/cash-custody-repository";
 import { OwnerMoneyMovementRepository, type OwnerMoneyRail } from "../infrastructure/owner-money-movement-repository";
@@ -36,7 +37,9 @@ export async function readOwnerMoneyMovementSnapshot(
     const positive = row.rail === "ALVILLAS_PAYOUT" ? row.side === "DEBIT" : row.side === "CREDIT";
     const amount = positive ? money : zero.subtract(money);
     totals.set(row.rail, (totals.get(row.rail) ?? zero).add(amount));
-    return { id: row.id, reference: row.reference, occurredAt: row.occurredAt, rail: row.rail, reversal: row.reversal, location: row.location, amount };
+    const service = localizedTextSchema.safeParse(row.serviceTitle);
+    return { id: row.id, reference: row.reference, occurredAt: row.occurredAt, rail: row.rail, reversal: row.reversal, location: row.location,
+      reservationReference: row.reservationReference, serviceTitle: service.success ? service.data : null, amount };
   });
   return { propertyName: statement.propertyName, from: statement.fromOn, to: statement.toOn, timezone: statement.timezone,
     currency: statement.currency, currencies: statement.currencies, payable: statement.closingBalance, allocated, charges, heldFieldCash,

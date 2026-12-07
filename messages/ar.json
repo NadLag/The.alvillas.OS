@@ -1418,6 +1418,7 @@
       "custodyUnavailable": "لم يُتحقق من وجود نقد محتفظ به في الميدان يخص حصتك.",
       "custodyBasis": "النقد المؤكد والمنسوب إلى حصتك في العقار في نهاية الفترة المحددة.",
       "movementLocation": "الموقع المسجل: {location}",
+      "reservationSource": "الحجز <reference></reference>",
       "locations": {
         "BANK": "حساب بنكي",
         "CASH": "حساب نقدي",

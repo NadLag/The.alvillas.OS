@@ -4,6 +4,7 @@ import { getTranslations, setRequestLocale } from "next-intl/server";
 import { z } from "zod";
 import { EmptyState, OwnerShell, ShellHeader } from "@/design-system/shells";
 import { formatCurrency, formatDate } from "@/i18n/format";
+import { localizedText } from "@/i18n/content";
 import { safeLocale } from "@/i18n/routing";
 import { auth } from "@/platform/auth/session";
 import { ownerPortalActorContextFromSession } from "@/modules/owner-portal/application/owner-portal-access";
@@ -64,6 +65,8 @@ export default async function OwnerFundsPage({ params, searchParams }: {
       {value.movements.length ? <ul className="resource-list">{value.movements.map(row => <li key={row.id} className="resource-row">
         <span><strong>{t("rails." + row.rail)}</strong><small>{formatDate(locale, row.occurredAt, { timeZone: value.timezone })}
           {row.reversal ? " / " + owner("activity.reversal") : ""}</small>
+          {row.reservationReference ? <small>{t.rich("reservationSource", { reference: () => <bdi>{row.reservationReference}</bdi> })}</small> : null}
+          {row.serviceTitle ? <small dir="auto">{localizedText(row.serviceTitle, locale)}</small> : null}
           {row.location ? <small>{t("movementLocation", { location: t("locations." + row.location) })}</small> : null}
           {row.rail !== "ALVILLAS_PAYOUT" ? <Link href={property + "/activity?" + period + "&posting=" + row.id} prefetch={false}>
             {t("openPosting")}

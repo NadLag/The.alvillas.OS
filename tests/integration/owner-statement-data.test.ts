@@ -159,21 +159,26 @@ describe("native shared statement generation", () => {
 
   it("separates owner-attributed receipt and settlement custody evidence from the remaining payable", async () => {
     const f = await fixture(), at = new Date("2026-11-02T12:00:00Z");
-    await withTenant(db, f.org, async tx => {
+    const booking = await withTenant(db, f.org, async tx => {
       const finance = new FinanceRepository(tx, f.org);
       const dims = { owner_id: f.owner.id, property_id: f.property.id }, payout = { ...dims, source: "OWNER_PAYOUT", payout_id: randomUUID() };
+      const reservation = await tx.reservation.create({ data: { organizationId: f.org, propertyId: f.property.id,
+        reference: "RES-OWNER-SOURCE", source: "DIRECT", guestName: "Private owner statement guest",
+        checkIn: new Date("2026-11-02"), checkOut: new Date("2026-11-03"), nights: 1, idempotencyKey: randomUUID() } });
+      const bookingDimensions = { ...dims, reservation_id: reservation.id };
       const booked = Money.of("125.01", "MAD"), paid = Money.of("45.02", "MAD");
       const post = (postings: Parameters<typeof finance.createFinancialTransaction>[0]["postings"]) => finance.createFinancialTransaction({
         reference: "OWNER-SOURCE:" + randomUUID(), occurredAt: at, description: "Original owner money movement", createdBy: f.account.id, idempotencyKey: randomUUID(), postings
       });
       await post([
-        { ledgerAccountId: f.bank.id, side: "DEBIT", amount: booked, bucket: "OWNER_REVENUE", dimensions: { posting_kind: "accommodation_revenue_received" } },
-        { ledgerAccountId: f.claim.id, side: "CREDIT", amount: booked, bucket: "OWNER_REVENUE", dimensions: { ...dims, posting_kind: "owner_accommodation_revenue" } }
+        { ledgerAccountId: f.bank.id, side: "DEBIT", amount: booked, bucket: "OWNER_REVENUE", dimensions: { ...bookingDimensions, posting_kind: "accommodation_revenue_received" } },
+        { ledgerAccountId: f.claim.id, side: "CREDIT", amount: booked, bucket: "OWNER_REVENUE", dimensions: { ...bookingDimensions, posting_kind: "owner_accommodation_revenue" } }
       ]);
       await post([
         { ledgerAccountId: f.bank.id, side: "CREDIT", amount: paid, bucket: "PAYOUT_PAYMENT", dimensions: payout },
         { ledgerAccountId: f.claim.id, side: "DEBIT", amount: paid, bucket: "PAYOUT", dimensions: payout }
       ]);
+      return reservation;
     });
     await append(f, "MAD", "10.00", at.toISOString(), "DEBIT");
     const before = await facts(f.org);
@@ -184,6 +189,10 @@ describe("native shared statement generation", () => {
     expect(value.payments.toJSON().amount).toBe("45.02");
     expect(value.collected.map(([rail, amount]) => [rail, amount.toJSON().amount])).toEqual([["BOOKING_RECEIPT", "125.01"]]);
     expect(value.movements).toHaveLength(2);
+    expect(value.movements.find(row => row.rail === "BOOKING_RECEIPT")?.reservationReference).toBe(booking.reference);
+    expect(value.movements.find(row => row.rail === "ALVILLAS_PAYOUT")?.reservationReference).toBeNull();
+    expect(JSON.stringify(value.movements)).not.toContain(booking.guestName);
+    expect(JSON.stringify(value.movements)).not.toContain(booking.id);
     const report = await getOwnerFinancialReport(f.ctx, f.property.id, "2026", "MAD", { db, requestId: randomUUID() });
     expect(report.funds.payable.toJSON().amount).toBe("69.99");
     expect(report.funds.allocated.toJSON().amount).toBe("125.01");
