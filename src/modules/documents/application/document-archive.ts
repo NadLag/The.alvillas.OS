@@ -17,7 +17,7 @@ import { DocumentRepository, documentSourceRuleScopes, type DocumentSourceFacts 
 import type { DocumentObjectStore } from "../infrastructure/document-object-store";
 import { documentObjectKey } from "../domain/document-object";
 import { documentPartContract,documentUploadChunkBytes } from "../domain/document-upload-parts";
-import { documentArchivePolicyKey, documentArchivePolicySchema, retainDocumentPrivacy, retainedDocumentCategory, type DocumentTypePolicy } from "../domain/document-policy";
+import { allowsOwnerPortalDocumentAudience, documentArchivePolicyKey, documentArchivePolicySchema, retainDocumentPrivacy, retainedDocumentCategory, type DocumentTypePolicy, type OwnerPortalDocumentAudience } from "../domain/document-policy";
 import { documentUploadReviewInput, documentUploadInput, documentRecoveryInput, documentSourceReferenceSchema,documentSourceForeignKeys,
   DocumentAccessError, DocumentConfigurationError, DocumentConflictError,DocumentRateLimitError } from "../domain/document-command";
 import { documentItemSchema, documentVersionItemSchema, documentHistorySchema, documentUploadAdmissionSchema,documentPartReceiptSchema } from "../domain/document-read-model";
@@ -29,6 +29,7 @@ import { validateDocumentTemplateBytes, sealDocumentTemplatePayload, openDocumen
 import { storedDocumentUploadInput, generatedDocumentUploadInput, signedDocumentUploadInput } from "../domain/document-generated-upload";
 import { nativeGuestIdentityDocumentUploadInput, nativeGuestIdentityDocumentProvenanceSchema, assertNativeGuestIdentityMediaFraming, assertNativeGuestIdentityMediaPart } from "../domain/document-guest-identity-upload";
 import { signedArchiveAccess } from "./document-signed-archive-access";
+import { checkOwnerPortalDocumentDownload } from "./owner-portal-document-access";
 import { openGeneratedDocumentPayload } from "../infrastructure/document-generated-payload";
 import {documentEffectiveHistoryFormat} from "../domain/document-effective-version";
 import {documentEffectiveHistorySchema} from "../domain/document-read-model";
@@ -132,7 +133,20 @@ async function review(ctx: DocumentActorContext, tx: TenantTransaction, input: R
   const current = await context(ctx, tx, input.source, "create", root ?? undefined, {...input,...boundary?{privacy:boundary.privacy}:{}},env), previous = root ? await repository.latest(root.id) : null;
   if (!current.type?.content_types.includes(input.contentType) || input.fileSize > current.type.max_bytes || (previous?.id ?? null) !== input.supersedesId) throw new DocumentConflictError();
   if(input.parts&&!current.policy.value.upload_transport)throw new DocumentConfigurationError();
+  if (input.ownerPortalAudience) {
+    await assertCanShareWithOwnerPortal(ctx, tx, current, input.ownerPortalAudience, root ?? undefined);
+  }
   return { ...current, root, previous, reviewFingerprint: commandFingerprint({ actorId: ctx.actorId, input, source: current.fingerprint, latest: previous?.id ?? null, cap: captureAuthorizationCap(ctx.authContext) }) };
+}
+
+async function assertCanShareWithOwnerPortal(ctx: DocumentActorContext, tx: TenantTransaction,
+  current: Awaited<ReturnType<typeof context>>, audience: OwnerPortalDocumentAudience, root?: Root) {
+  if (!allowsOwnerPortalDocumentAudience(current.type?.owner_portal_visibility, audience) ||
+      (current.native.resource.type === "property" || audience === "OWNER_AND_REPRESENTATIVES") &&
+      current.privacy.some(value => value !== "operational")) throw new DocumentAccessError();
+  await recheckAccountAuthorization(ctx, tx, current.now,
+    documentAuthorityChecks(current.native, current.privacy, "export", root ?? { kind: "FILE", createdBy: ctx.actorId }),
+    new DocumentAccessError());
 }
 type PresentedVersion=Pick<Version,"id"|"documentId"|"number"|"title"|"next"|"supersedesId"|"effectiveFrom"|"createdAt"|"createdBy">&{admission:Pick<Version["admission"],"fileName"|"contentType"|"fileSize"|"sha256"|"reason">};
 function publicVersion(ctx: DocumentActorContext, current: Awaited<ReturnType<typeof context>>, root: Root, row: PresentedVersion) {
@@ -149,7 +163,9 @@ async function historyAction(ctx: DocumentActorContext, tx: TenantTransaction, c
   const row = await current.repository.appendAction({ documentId: rootId, action, commandKey, commandHash, reason, before, after,
     sourceFingerprint: current.native.fingerprint, actorId: ctx.actorId, occurredAt: current.now });
   await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: origin?null:ctx.actorId,...origin?{propertyScopeId:current.native.resource.propertyId}:{}, action: "documents." + action.toLowerCase(), resourceType: "document", resourceId: row.id,
-    after: json({ documentId: rootId, commandHash,...origin?{guestIdentityOrigin:origin}:{} }), reason: "Private document reason retained in the authorized document history", requestId: deps.requestId ?? randomUUID(), occurredAt: current.now });
+    after: json({ documentId: rootId, commandHash,...origin?{guestIdentityOrigin:origin}:{},
+      ...typeof after === "object" && after !== null && "ownerPortalAudience" in after ? { ownerPortalAudience: after.ownerPortalAudience } : {}
+    }), reason: "Private document reason retained in the authorized document history", requestId: deps.requestId ?? randomUUID(), occurredAt: current.now });
 }
 function nativeHistoryOrigin(ctx:DocumentActorContext,documentId:string,boundary:NativeGuestIdentityArchiveBoundary){
   const origin=nativeGuestIdentityDocumentProvenanceSchema.parse(boundary.provenance);
@@ -170,6 +186,11 @@ async function admittedContext(ctx: DocumentActorContext, tx: TenantTransaction,
   const original = { ...ctx, authContext: restoreAuthorizationCap(row.authorizationCap) }, action = row.version || superseded ? "view" : "create";
   const current = await context(ctx, tx, sourceOf(root), action, root,undefined,env), held = await context(original, tx, sourceOf(root), action, root,undefined,env);
   if (!row.version && !superseded && (row.sourceFingerprint !== current.native.fingerprint || commandFingerprint(savedPolicy.parse(row.policySnapshot)) !== commandFingerprint(current.policy))) throw new DocumentConflictError();
+  const upload = documentUploadInput.safeParse(row.input);
+  if (action === "create" && upload.success && upload.data.ownerPortalAudience) {
+    await assertCanShareWithOwnerPortal(ctx, tx, current, upload.data.ownerPortalAudience, root);
+    await assertCanShareWithOwnerPortal(original, tx, held, upload.data.ownerPortalAudience, root);
+  }
   if (current.fingerprint !== held.fingerprint) throw new DocumentConflictError(); return { ...current, root, superseded };
 }
 async function admissionResult(ctx: DocumentActorContext, tx: TenantTransaction, row: Admission,env?:NodeJS.ProcessEnv,boundary?:NativeGuestIdentityArchiveBoundary) {
@@ -300,7 +321,11 @@ export async function uploadDocumentBytes(actor: DocumentActorContext, raw: unkn
         title: originalInput.title, supersedesId: row.supersedesId, effectiveFrom: originalInput.effectiveFrom ? new Date(originalInput.effectiveFrom) : null,
         cipherSize: stored.cipherSize, cipherSha256: stored.cipherSha256, keyVersion: stored.keyVersion, createdBy: ctx.actorId, createdAt: current.now });
       if(deps.nativeGuestIdentity){if(!captured.retention)throw new DocumentAccessError();await deps.nativeGuestIdentity.publishVersion(ctx,tx,row,version,captured.retention);}
-      await historyAction(ctx, tx, current, row.documentId, "VERSION_ADDED", row.commandKey, row.commandHash, row.reason, {}, { versionId: version.id, admissionId: row.id }, deps);
+      const priorPublication = previous ? documentUploadInput.safeParse(previous.admission.input).data?.ownerPortalAudience : undefined;
+      await historyAction(ctx, tx, current, row.documentId, "VERSION_ADDED", row.commandKey, row.commandHash, row.reason, {}, {
+        versionId: version.id, admissionId: row.id,
+        ...originalInput.ownerPortalAudience || priorPublication ? { ownerPortalAudience: originalInput.ownerPortalAudience ?? null } : {}
+      }, deps);
       const final = await admittedContext(ctx, tx, row, version.id,deps.env,deps.nativeGuestIdentity); if (current.fingerprint !== final.fingerprint) throw new DocumentConflictError();
     }
     const complete = await repository.admission(row.id); if (!complete?.version) throw new DocumentConflictError(); return admissionResult(ctx, tx, complete,deps.env,deps.nativeGuestIdentity);
@@ -379,21 +404,28 @@ export async function readDocumentHistory(actor: DocumentActorContext, raw: unkn
 }
 
 export async function downloadDocumentVersion(actor: DocumentActorContext, raw: unknown, deps: Dependencies) {
-  const ctx = actorContext(actor), input = z.object({ versionId: z.uuid() }).strict().parse(raw);
+  const ctx = actorContext(actor);
+  const input = z.object({ versionId: z.uuid(), ownerPortalPropertyId: z.uuid().optional() }).strict().parse(raw);
+  const authorizeDownload = async (tx: TenantTransaction, root: Root, row: Version) => {
+    if (input.ownerPortalPropertyId) return checkOwnerPortalDocumentDownload(ctx, tx, input.ownerPortalPropertyId, root, row);
+    const current = await context(ctx, tx, sourceOf(root), "export", root, undefined, deps.env);
+    return { fingerprint: current.fingerprint, now: current.now, ttl: current.policy.value.storage_url_seconds };
+  };
   const captured = await withTenant(deps.db, ctx.organizationId, async tx => {
     const repository = new DocumentRepository(tx, ctx.organizationId), row = await repository.version(input.versionId); if (!row) throw new DocumentAccessError();
     const root = await repository.document(row.documentId,generationInstanceOf(row.admission)); if (!root) throw new DocumentAccessError();
-    const current = await context(ctx, tx, sourceOf(root), "export", root, undefined, deps.env); return { row, root, fingerprint: current.fingerprint, ttl: current.policy.value.storage_url_seconds };
+    return { row, root, ...await authorizeDownload(tx, root, row) };
   });
   if (!deps.objects) throw new DocumentConfigurationError();
   const bytes = await deps.objects.read(identity(ctx, captured.row.admission), captured.row, captured.ttl);
   return withTenant(deps.db, ctx.organizationId, async tx => {
     const repository = new DocumentRepository(tx, ctx.organizationId), root = await repository.document(captured.root.id,generationInstanceOf(captured.row.admission)); if (!root) throw new DocumentAccessError();
-    const current = await context(ctx, tx, sourceOf(root), "export", root, undefined, deps.env); if (current.fingerprint !== captured.fingerprint) throw new DocumentConflictError();
+    const current = await authorizeDownload(tx, root, captured.row); if (current.fingerprint !== captured.fingerprint) throw new DocumentConflictError();
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "documents.version_downloaded", resourceType: "document", resourceId: root.id,
+      propertyScopeId: input.ownerPortalPropertyId,
       after: { documentId: root.id, versionId: captured.row.id }, requestId: deps.requestId ?? randomUUID(), occurredAt: current.now });
     const finalRoot = await repository.document(root.id,generationInstanceOf(captured.row.admission)); if (!finalRoot) throw new DocumentAccessError();
-    const final = await context(ctx, tx, sourceOf(finalRoot), "export", finalRoot, undefined, deps.env); if (final.fingerprint !== captured.fingerprint) throw new DocumentConflictError();
+    const final = await authorizeDownload(tx, finalRoot, captured.row); if (final.fingerprint !== captured.fingerprint) throw new DocumentConflictError();
     return { bytes, fileName: captured.row.admission.fileName, contentType: captured.row.admission.contentType };
   });
 }
