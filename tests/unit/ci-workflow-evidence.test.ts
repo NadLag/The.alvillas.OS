@@ -13,8 +13,10 @@ const names = {
   "postgres-execution-2": "postgres-execution (shard 2)",
   "playwright-chromium-1": "playwright (chromium)",
   "playwright-chromium-2": "playwright (chromium, shard 2)",
+  "playwright-chromium-3": "playwright (chromium, shard 3)",
   "playwright-field-mobile-1": "playwright (field-mobile)",
-  "playwright-field-mobile-2": "playwright (field-mobile, shard 2)"
+  "playwright-field-mobile-2": "playwright (field-mobile, shard 2)",
+  "playwright-field-mobile-3": "playwright (field-mobile, shard 3)"
 };
 const original = Object.entries(names).map(([manifest, name], index) => ({ manifest, name, id: index + 10,
   run_id: runId, run_attempt: 1, workflow_name: "CI", head_sha: sourceHead, status: "completed", conclusion: "success",
@@ -43,14 +45,15 @@ function verifyBrowserReports(project: string, reports: unknown) {
 
 function verifyBrowserShards(change?: "duplicate" | "missing" | "retry" | "wrong-shard" | "partial-discovery") {
   const project = "chromium";
-  const first = "new-journey-a.spec.ts", second = "new-journey-b.spec.ts";
+  const first = "new-journey-a.spec.ts", second = "new-journey-b.spec.ts", third = "new-journey-c.spec.ts";
   const spec = (file: string, line: number, retry = 0) => ({
     file, line, column: 1, title: `Journey ${line}`,
     tests: [{ projectName: project, expectedStatus: "passed", status: "expected", results: [{ status: "passed", retry }] }]
   });
   const heavy = { title: first, specs: [spec(first, 1), spec(first, 2)] };
   const light = { title: second, specs: [spec(second, 3)] };
-  const full = { config: {}, suites: [heavy, light] };
+  const extra = { title: third, specs: [spec(third, 4)] };
+  const full = { config: {}, suites: [heavy, light, extra] };
   const heavyActual = { ...heavy, specs: change === "missing" ? [spec(first, 1)] :
     [spec(first, 1, change === "retry" ? 1 : 0), spec(first, change === "duplicate" ? 1 : 2)] };
   const reports = [
@@ -59,7 +62,8 @@ function verifyBrowserShards(change?: "duplicate" | "missing" | "retry" | "wrong
       shard: 2,
       expected: change === "partial-discovery" ? { ...full, suites: [light] } : full,
       suite: change === "wrong-shard" ? heavy : light
-    }
+    },
+    { shard: 3, expected: full, suite: extra }
   ].map(({ shard, expected, suite }) => ({
     shard, expected, runAttempt: "1",
     report: {
@@ -103,8 +107,9 @@ describe("same-run evidence for targeted CI retries", () => {
   });
 
   it("rejects an otherwise complete run missing one browser shard", () => {
-    const jobName = names["playwright-field-mobile-2"];
-    expect(select([...original, ...carried].filter(job => job.name !== jobName)).error).toContain(jobName);
+    for (const jobName of [names["playwright-field-mobile-2"], names["playwright-field-mobile-3"], names["playwright-chromium-3"]]) {
+      expect(select([...original, ...carried].filter(job => job.name !== jobName)).error).toContain(jobName);
+    }
   });
 
   it("rejects an otherwise complete run missing one PostgreSQL shard", () => {
@@ -145,7 +150,7 @@ describe("complete original PostgreSQL coverage", () => {
 
 describe("complete browser coverage across isolated shards", () => {
   it("accepts each discovered case passing exactly once across the two shards", () => {
-    expect(verifyBrowserShards()).toMatchObject({ cases: 3, browserRetries: 0 });
+    expect(verifyBrowserShards()).toMatchObject({ cases: 4, browserRetries: 0 });
   });
 
   it.each(["duplicate", "missing", "retry", "wrong-shard", "partial-discovery"] as const)(
@@ -156,19 +161,19 @@ describe("complete browser coverage across isolated shards", () => {
 
   it("requires each Field Mobile file to appear in its planned job", () => {
     const project = "field-mobile";
-    const suites = ["new-journey-a.spec.ts", "new-journey-b.spec.ts"].map(file => ({
+    const suites = ["new-journey-a.spec.ts", "new-journey-b.spec.ts", "new-journey-c.spec.ts"].map(file => ({
       title: file,
       specs: [{ file, line: 1, column: 1, title: "Field visit", tests: [{
         projectName: project, expectedStatus: "passed", status: "expected", results: [{ status: "passed", retry: 0 }],
       }] }],
     }));
     const expected = { config: {}, suites };
-    const report = (swap: boolean) => [1, 2].map(shard => ({ shard, expected, runAttempt: "1", report: {
+    const report = (swap: boolean) => [1, 2, 3].map(shard => ({ shard, expected, runAttempt: "1", report: {
       config: { workers: 1, projects: [{ name: project, retries: 0 }] },
-      suites: [suites[swap ? 2 - shard : shard - 1]],
+      suites: [suites[swap ? 3 - shard : shard - 1]],
       stats: { expected: 1, skipped: 0, unexpected: 0, flaky: 0 },
     } }));
-    expect(verifyBrowserReports(project, report(false))).toMatchObject({ cases: 2, browserRetries: 0 });
+    expect(verifyBrowserReports(project, report(false))).toMatchObject({ cases: 3, browserRetries: 0 });
     expect(verifyBrowserReports(project, report(true)).error).toContain("assigned files");
   });
 });
