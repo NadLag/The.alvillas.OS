@@ -35,7 +35,7 @@ describe("Inngest outbox forwarding", () => {
     { NODE_ENV: "test" },
     { NODE_ENV: "production", PLAYWRIGHT_PRODUCTION: "1" },
     { NODE_ENV: "production", GITHUB_ACTIONS: "true" }
-  ])("keeps hosted event forwarding disabled after parsing test settings %j", flags => {
+  ] as const)("keeps hosted event forwarding disabled after parsing test settings %j", flags => {
     const transport = vi.fn<InngestTransport>();
     const env = readEnv({ VERCEL_ENV: "production", INNGEST_ENV: "production", INNGEST_EVENT_KEY: "inherited-test-fixture", ...flags });
     expect(() => createInngestOutboxHandler(env, transport)).toThrow(InngestConfigurationError);
