@@ -18,12 +18,84 @@ import {promisify} from "node:util";
 import {readFile} from "node:fs/promises";
 import {resolve} from "node:path";
 import {z} from "zod";
+import { NotificationRepository } from "@/platform/notifications/notification-repository";
+import { notificationDestination } from "@/platform/notifications/notification";
+import { tickSupplierAlerts } from "@/platform/notifications/supplier-alerts";
 let admin:PrismaClient,db:PrismaClient;
 beforeAll(async()=>{const url=new URL(process.env.TEST_DATABASE_URL!);if(!["127.0.0.1","localhost"].includes(url.hostname)||!(url.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&url.pathname==="/alvillas_os"))throw Error("Owned original laundry pricing database required");admin=new PrismaClient({datasourceUrl:url.toString()});await provisionIntegrationRole(admin,"alvillas_ops_tests");url.username=url.password="alvillas_ops_tests";db=new PrismaClient({datasourceUrl:url.toString()});});
 afterAll(async()=>{vi.restoreAllMocks();await db?.$disconnect();await admin?.$disconnect();});afterEach(()=>vi.restoreAllMocks());
 const fixture=()=>nativeSupplierPriceFixture(admin,db);
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 const facts=(f:Fixture)=>withTenant(db,f.organizationId,async tx=>({rules:await tx.configRule.count({where:{organizationId:f.organizationId,key:f.key}}),versions:await tx.$queryRaw<Array<{id:string;body:string}>>`SELECT id,md5(to_jsonb(p)::text) AS body FROM supplier_price_list_version p WHERE organization_id=${f.organizationId}::uuid ORDER BY id`,audits:await tx.auditLog.count({where:{organizationId:f.organizationId}}),financial:await tx.financialTransaction.count({where:{organizationId:f.organizationId}}),postings:await tx.posting.count({where:{organizationId:f.organizationId}})}));
+
+it("routes an effective property price change once and links only authorized readers to the exact version", async () => {
+  const f = await fixture();
+  const scope = { scopeType: "property" as const, scopeId: f.property.id };
+  const draft = {
+    kind: "CREATE" as const, supplierId: f.supplier.id, scope, policy: f.policy,
+    lifecycle: "ACTIVE" as const, effectiveFrom: "2020-01-01T00:00:00.000Z", effectiveTo: null,
+    reason: "Review the original rates for this property only"
+  };
+  const publish = async (input: Parameters<typeof previewSupplierPrice>[1]) => {
+    const reviewed = await previewSupplierPrice(f.actor, input, f.deps);
+    return publishSupplierPrice(f.actor, {
+      draft: reviewed.draft, reviewFingerprint: reviewed.reviewFingerprint, idempotencyKey: randomUUID()
+    }, f.deps);
+  };
+  const first = await publish(draft);
+  await withTenant(db, f.organizationId, async tx => {
+    await new ConfigRuleRepository(tx, f.organizationId).createVersion({
+      key: "notification.routing.supplier_prices_changed", ...scope, effectiveFrom: new Date("2020-01-01"),
+      createdBy: f.account.id, reason: "Send property rate changes to this authorized recipient",
+      value: { roles: [], people: [f.person.id], assigned: false, channels: ["in_app"] }
+    });
+    await tx.notificationPreference.upsert({
+      where: { organizationId_userAccountId: { organizationId: f.organizationId, userAccountId: f.account.id } },
+      create: { organizationId: f.organizationId, userAccountId: f.account.id, inAppEnabled: true, inAppOperations: true },
+      update: { inAppEnabled: true, inAppOperations: true }
+    });
+  });
+  expect(await tickSupplierAlerts(f.organizationId, db)).toBe(0);
+
+  const nextPolicy = { ...f.policy, prices: [{ ...f.policy.prices[0], amount: "18.27" }] };
+  const next = await publish({ ...draft, policy: nextPolicy, effectiveFrom: "2020-01-02T00:00:00.000Z" });
+  const unpublished = await publish({
+    ...draft, policy: { ...f.policy, prices: [{ ...f.policy.prices[0], amount: "19.30" }] },
+    lifecycle: "DRAFT", effectiveFrom: "2020-01-03T00:00:00.000Z"
+  });
+  expect(await tickSupplierAlerts(f.organizationId, db)).toBe(1);
+  expect(await tickSupplierAlerts(f.organizationId, db)).toBe(0);
+  const { notices, targets, otherTenant } = await withTenant(db, f.organizationId, async tx => {
+    const notices = await tx.notification.findMany({ where: {
+      organizationId: f.organizationId, recipientId: f.account.id, kind: "supplier_prices_changed"
+    }});
+    const targets = await new NotificationRepository(tx, f.organizationId).targets(notices);
+    const otherTenant = await new NotificationRepository(tx, randomUUID()).targets(notices);
+    return { notices, targets, otherTenant };
+  });
+  expect(notices.map(notice => notice.targetId)).toEqual([next.versionId]);
+  expect(targets.get(next.versionId)).toMatchObject({ propertyId: f.property.id, id: f.supplier.id, ruleKey: f.key });
+  expect(otherTenant.size).toBe(0);
+  const target = targets.get(next.versionId) ?? null;
+  const input = { kind: "supplier_prices_changed" as const, recipientId: f.account.id, targetId: next.versionId };
+  for (const locale of ["en", "fr", "ar"] as const) {
+    expect(notificationDestination(f.actor.authContext, input, target, locale))
+      .toBe(`/${locale}/app/inventory/supplier-prices?version=${next.versionId}`);
+  }
+  const wrongProperty = randomUUID();
+  const restricted = { ...f.actor.authContext, assignments: f.actor.authContext.assignments?.map(assignment =>
+    assignment.permissions.has("property:view") ? { ...assignment, scope: {
+      organizationId: f.organizationId, scopeType: "property" as const, scopeId: wrongProperty
+    }} : assignment
+  ) };
+  expect(notificationDestination(restricted, input, target, "en")).toBeNull();
+  expect((await getSupplierPriceVersion(f.actor, { id: first.versionId }, f.deps)).policy.prices[0].amount).toBe("15.90");
+  expect((await getSupplierPriceVersion(f.actor, { id: unpublished.versionId }, f.deps)).lifecycle).toBe("DRAFT");
+  const evidence = await facts(f);
+  expect(evidence.financial).toBe(0);
+  expect(evidence.postings).toBe(0);
+});
+
 it("uses native configuration versions, effective resolution and lifecycle for immutable original supplier quotes",async()=>{
  const f=await fixture(),first=await createConfigRuleVersion(f.actor,f.input,f.deps),draft=await createConfigRuleVersion(f.actor,{...f.input,lifecycle:"DRAFT",valueJson:JSON.stringify({...f.policy,prices:[{...f.policy.prices[0],amount:"18.27"}]})},f.deps);expect(first.value).toEqual({...f.policy,prices:[{...f.policy.prices[0],amount:"15.90"}]});expect(draft.version).toBe(2);const original=await withTenant(db,f.organizationId,tx=>new SupplierPriceRepository(tx,f.organizationId).head(first.id));expect(original).toMatchObject({supplierId:f.supplier.id,configRuleId:first.id});const resolve=()=>withTenant(db,f.organizationId,tx=>new ConfigRuleRepository(tx,f.organizationId).resolve({key:f.key,scopes:[{scopeType:"organization",scopeId:null}],asOf:new Date("2030-01-01")}));expect((await resolve())?.id).toBe(first.id);const active=await activateConfigRuleVersion(f.actor,{ruleId:draft.id,effectiveFrom:new Date("2020-01-02"),reason:"Activate the reviewed original supplier quote with its full native provenance"},f.deps);expect(active.version).toBe(3);expect((await resolve())?.id).toBe(active.id);await retireConfigRuleVersion(f.actor,{ruleId:active.id,effectiveFrom:new Date("2020-01-03"),reason:"Retire the original quote without rewriting any prior price version"},f.deps);expect(await resolve()).toBeNull();expect((await facts(f)).versions).toHaveLength(4);await expect(withTenant(db,f.organizationId,tx=>tx.$executeRaw`UPDATE supplier_price_list_version SET currency='EUR' WHERE organization_id=${f.organizationId}::uuid`)).rejects.toThrow();expect((await facts(f)).financial).toBe(0);expect((await facts(f)).postings).toBe(0);
 });

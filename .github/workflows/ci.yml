@@ -103,8 +103,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  postgres:
+  postgres-execution:
+    name: postgres-execution (shard ${{ matrix.shard }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
     services:
@@ -126,6 +131,7 @@ jobs:
       TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/alvillas_os?schema=public
       POSTGRES_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres?schema=public
       SHADOW_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/alvillas_os_shadow?schema=public
+      CI_POSTGRES_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -143,7 +149,9 @@ jobs:
       - run: npm run check:schema-drift
       - name: Prepare isolated integration database
         run: npx prisma migrate deploy
-      - run: npm run test:integration -- --reporter=default --reporter=json --outputFile=ci-evidence/postgres.json
+      - name: Discover the original PostgreSQL suite
+        run: npx vitest list tests/integration --filesOnly --json ci-evidence/postgres-original.json
+      - run: npm run test:integration -- --shard "$CI_POSTGRES_SHARD/2" --reporter=default --reporter=json --outputFile=ci-evidence/postgres.json
       - name: Record verification outcome
         if: always()
         run: node scripts/ci/record-verification.mjs end
@@ -153,10 +161,20 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: verification-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: verification-${{ github.job }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ci-evidence/
           if-no-files-found: ignore
           retention-days: 7
+
+  postgres:
+    needs: postgres-execution
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both isolated PostgreSQL executions
+        env:
+          POSTGRES_EXECUTIONS: ${{ needs.postgres-execution.result }}
+        run: test "$POSTGRES_EXECUTIONS" = 'success'
 
   restore-build:
     runs-on: ubuntu-latest
@@ -285,7 +303,14 @@ jobs:
           NODE_ENV: production
           AUTH_TRUST_HOST: "true"
           APP_URL: http://localhost:3000
-      - run: npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project '${{ matrix.project }}' --shard '${{ matrix.shard }}/2'
+      - name: Run the assigned browser tests
+        run: |
+          if [ "$CI_BROWSER_PROJECT" = "field-mobile" ]; then
+            node scripts/ci/plan-field-mobile-shards.mjs
+            npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project "$CI_BROWSER_PROJECT" --test-list ci-evidence/field-mobile-files.txt
+          else
+            npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project "$CI_BROWSER_PROJECT" --shard "$CI_BROWSER_SHARD/2"
+          fi
         env:
           PLAYWRIGHT_PRODUCTION: "1"
           NODE_ENV: production
@@ -346,7 +371,7 @@ jobs:
         run: node scripts/ci/workflow-evidence.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      - name: Read original browser, compiler and production build evidence
+      - name: Read original browser, PostgreSQL, compiler and production build evidence
         uses: actions/download-artifact@v4
         with:
           artifact-ids: ${{ steps.evidence.outputs.artifact_ids }}
@@ -355,6 +380,8 @@ jobs:
           github-token: ${{ github.token }}
       - name: Require complete original browser coverage
         run: node scripts/ci/check-browser-coverage.mjs
+      - name: Require complete original PostgreSQL coverage
+        run: node scripts/ci/check-postgres-coverage.mjs
       - name: Require complete original compiler coverage
         run: node scripts/ci/check-typecheck-coverage.mjs
       - name: Record verification outcome
@@ -447,9 +474,16 @@ jobs:
       - name: Install Vercel CLI
         if: steps.staging_credentials.outputs.ready == 'true'
         run: npm install -g "vercel@${VERCEL_CLI_VERSION:?set VERCEL_CLI_VERSION}"
+      - name: Download original compiler coverage for this main run
+        if: steps.staging_credentials.outputs.ready == 'true'
+        # actions/download-artifact v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: verification-checks-${{ github.run_id }}-*
+          path: staging-ci-evidence
       - name: Pull staging environment
         if: steps.staging_credentials.outputs.ready == 'true'
-        run: vercel pull --yes --environment=preview --scope "$VERCEL_ORG_ID"
+        run: vercel pull --yes --environment=preview --git-branch=main --scope "$VERCEL_ORG_ID"
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       - name: Apply verified preview migrations
@@ -458,12 +492,21 @@ jobs:
         env:
           STAGING_MIGRATION_DATABASE_URL: ${{ secrets.STAGING_MIGRATION_DATABASE_URL }}
           STAGING_DATABASE_IDENTITY: ${{ vars.STAGING_DATABASE_IDENTITY }}
+      - name: Build the exact Vercel Preview
+        if: steps.staging_credentials.outputs.ready == 'true'
+        run: vercel build --yes --target=preview --scope "$VERCEL_ORG_ID"
+        env:
+          ALVILLAS_CI_BUILD_TYPECHECK: staging-application
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ENV: preview
+          VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
+          VERCEL_GIT_COMMIT_REF: main
       - name: Deploy staging
         if: steps.staging_credentials.outputs.ready == 'true'
         id: deploy
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          deployment_output="$(vercel deploy --yes --target=preview --scope "$VERCEL_ORG_ID" --build-env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --build-env VERCEL_GIT_COMMIT_REF=main --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main)"
+          deployment_output="$(vercel deploy --prebuilt --yes --target=preview --scope "$VERCEL_ORG_ID" --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main)"
           deployment_url="$(DEPLOYMENT_OUTPUT="$deployment_output" node --input-type=module -e '
             const output = process.env.DEPLOYMENT_OUTPUT ?? "";
             const urls = [...output.matchAll(/https:\/\/[a-z0-9.-]+\.vercel\.app/g)].map((match) => match[0]);

@@ -5,7 +5,7 @@ import {fileURLToPath,URL} from "node:url";
 import {relative} from "node:path";
 import {performance} from "node:perf_hooks";
 import {runTypecheckProjects} from "./typecheck-projects.mjs";
-import {selectBuildTypechecks,readTypecheckGate,completeBuildTypecheckEvidence,writeTypecheckEvidence} from "./ci/typecheck-evidence.mjs";
+import {selectBuildTypechecks,readStagingTypecheckGate,readTypecheckGate,completeBuildTypecheckEvidence,writeTypecheckEvidence} from "./ci/typecheck-evidence.mjs";
 
 // Next 16.4 starts tsc as a separate CLI process. That process inherits the
 // environment, so a heap flag on next's command alone does not reach it.
@@ -15,7 +15,8 @@ const started=performance.now();
 const planner=fileURLToPath(new URL("./prepare-build-typecheck.mjs",import.meta.url));
 const planFile=execFileSync(process.execPath,[planner],{encoding:"utf8",stdio:["ignore","pipe","inherit"]}).trimEnd();
 const plan=JSON.parse(readFileSync(planFile,"utf8"));
-const gate=process.env.ALVILLAS_CI_BUILD_TYPECHECK===undefined?null:readTypecheckGate(plan.root);
+const mode=process.env.ALVILLAS_CI_BUILD_TYPECHECK;
+const gate=mode==="staging-application"?readStagingTypecheckGate(plan.root):mode===undefined?null:readTypecheckGate(plan.root);
 const selection=selectBuildTypechecks(plan,process.env,gate?.reference,gate?.head);
 const testStatus=await runTypecheckProjects(plan,selection.projects);
 if(testStatus!==0)process.exit(testStatus);

@@ -6,7 +6,9 @@ import {requireCompleteTypecheckCoverage,writeTypecheckEvidence} from "./typeche
 import {readSelectedEvidence} from "./workflow-evidence.mjs";
 
 const directory=process.argv[2]??"ci-typecheck-evidence",read=file=>JSON.parse(readFileSync(file,"utf8")),reference=read("ci-evidence/checks-start.json");
-const {static: staticEvidence,...buildEvidence}=readSelectedEvidence(reference,directory);
+const evidence=readSelectedEvidence(reference,directory);
+const staticEvidence=evidence.static;
+const buildEvidence=Object.fromEntries(Object.entries(evidence).filter(([job])=>job==="restore-build"||job.startsWith("playwright:")));
 const builds=Object.values(buildEvidence).map(({folder})=>read(join(folder,"build-typecheck.json")));
 const attempts=Object.fromEntries(Object.entries({static:staticEvidence,...buildEvidence}).map(([key,value])=>[key,value.runAttempt]));
 const proof=requireCompleteTypecheckCoverage(reference,read(join(staticEvidence.folder,"typecheck-complete.json")),builds,attempts);
