@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const names = ["application", "unit", "browser-and-tools", "postgres-1", "postgres-2"], plan = { projects: names.map(name => ({ name })), nativeRootCount: 2, unitRootCount: 2, originalRoots: Array.from({ length: 20 }, (_, index) => String(index)), shared: ["ambient.d.ts"] },
-  reference = { version: 1, stage: "start", job: "checks", browserProject: null, browserShard: null, sourceHead: "a".repeat(40), expectedHead: "a".repeat(40), sourceTree: "b".repeat(40), testContentSha256: "c".repeat(64), lockSha256: "d".repeat(64), runId: "1234", runAttempt: "1" },
+  reference = { version: 1, stage: "start", job: "checks", event: "push", browserProject: null, browserShard: null, sourceHead: "a".repeat(40), expectedHead: "a".repeat(40), sourceTree: "b".repeat(40), testContentSha256: "c".repeat(64), lockSha256: "d".repeat(64), runId: "1234", runAttempt: "1" },
   staticReport = { ...reference, job: "static", stage: "typecheck-complete", status: "success", checkedProjects: names, compilerResults: names.map(name => ({ name, exitCode: 0, roots: 5, elapsedMs: 1 })), nativeRootCount: 2, unitRootCount: 2, originalRoots: 20, sharedContextFiles: 1, allOriginalInputs: true },
   builds = [["restore-build", null, null], ["playwright", "chromium", 1], ["playwright", "chromium", 2], ["playwright", "field-mobile", 1], ["playwright", "field-mobile", 2]].map(([job, browserProject, browserShard]) => ({ ...reference, job, browserProject, browserShard, stage: "build-typecheck", status: "success", mode: "application", applicationChecked: true, nativeRootCount: 2, unitRootCount: 2, independentlyCheckedProjects: names.filter(name => name !== "application") }));
 function run(operation: string, args: unknown[]) {
@@ -31,6 +31,38 @@ describe("independent mandatory compiler and production-build evidence", () => {
   it("requires matching exact-head CI build evidence before relying on the separate complete static gate", () => {
     const result = run("selectBuildTypechecks", [plan, { CI: "true", GITHUB_ACTIONS: "true", GITHUB_JOB: "restore-build", ALVILLAS_CI_BUILD_TYPECHECK: "application" }, { ...reference, job: "restore-build" }, reference.sourceHead]);
     expect(result.error).toBeUndefined(); expect(result.result).toMatchObject({ mode: "application", projects: [] });
+  });
+  it("reuses the complete compiler report only when the protected staging build matches it", () => {
+    const coverage = run("requireCompleteTypecheckCoverage", [reference, staticReport, builds]).result;
+    const environment = {
+      CI: "true",
+      GITHUB_ACTIONS: "true",
+      GITHUB_JOB: "deploy-staging",
+      GITHUB_EVENT_NAME: "push",
+      GITHUB_REF: "refs/heads/main",
+      GITHUB_SHA: reference.sourceHead,
+      GITHUB_RUN_ID: reference.runId,
+      GITHUB_RUN_ATTEMPT: "2",
+      ALVILLAS_CI_BUILD_TYPECHECK: "staging-application"
+    };
+    const checkout = { head: reference.sourceHead, tree: reference.sourceTree };
+    expect(run("selectBuildTypechecks", [plan, environment, coverage, checkout])).toEqual({
+      result: { mode: "staging-application", projects: [] }
+    });
+    for (const change of [
+      { GITHUB_EVENT_NAME: "pull_request" }, { GITHUB_REF: "refs/heads/preview" },
+      { GITHUB_JOB: "restore-build" }, { GITHUB_RUN_ID: "1235" }, { GITHUB_SHA: "e".repeat(40) }
+    ]) {
+      expect(run("selectBuildTypechecks", [plan, { ...environment, ...change }, coverage, checkout]).error).toBeDefined();
+    }
+    for (const change of [
+      { status: "failure" }, { event: "pull_request" }, { sourceTree: "e".repeat(40) },
+      { runAttempt: "3" }, { allOriginalInputs: false }, { checkedProjects: ["application"] },
+      { applicationBuilds: ["restore-build"] }, { nativeRootCount: 1 }
+    ]) {
+      const unqualified = { ...coverage, ...change };
+      expect(run("selectBuildTypechecks", [plan, environment, unqualified, checkout]).error).toBeDefined();
+    }
   });
   it.each([{ CI: "false" }, { GITHUB_ACTIONS: "false" }, { GITHUB_JOB: "static" }, { GITHUB_JOB: "deploy-staging" }, { ALVILLAS_CI_BUILD_TYPECHECK: "skip" }])("rejects accidental or unsupported build coverage selection %#", change => {
     expect(run("selectBuildTypechecks", [plan, { CI: "true", GITHUB_ACTIONS: "true", GITHUB_JOB: "restore-build", ALVILLAS_CI_BUILD_TYPECHECK: "application", ...change }, { ...reference, job: "restore-build" }, reference.sourceHead]).error).toBeDefined();

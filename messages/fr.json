@@ -1004,6 +1004,7 @@
       "type": "Type de tâche",
       "titleEn": "Titre en anglais",
       "titleFr": "Titre en français",
+      "titleAr": "Titre en arabe",
       "date": "Date prévue",
       "priority": "Priorité",
       "checklist": "Liste de contrôle",
@@ -8504,6 +8505,7 @@
       "unavailable": "L’incident est temporairement indisponible. Actualisez pour vérifier son état enregistré.",
       "validation": "Vérifiez le dossier sélectionné et indiquez un motif d’au moins six caractères.",
       "conflict": "L’incident ou le dossier original a changé. Actualisez avant une nouvelle vérification.",
+      "configuration_unavailable": "Configurez les règles financières requises pour ce bien avant d’examiner le devis.",
       "uncertain": "L’enregistrement n’est pas confirmé. Actualisez pour vérifier la modification originale."
     },
     "finance": {
