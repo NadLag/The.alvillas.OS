@@ -14,6 +14,8 @@ const nextConfig = {
     "/api/finance/accountant-exports/download": pdfRenderAssets,
     "/api/documents/generation/complete": pdfRenderAssets,
     "/*/app/owner-portal/properties/*/statement-download": pdfRenderAssets,
+    "/*/app/properties/*/reports/download/*": pdfRenderAssets,
+    "/*/app/reports/{company,team,inventory}/download/*": pdfRenderAssets,
     "/api/inngest": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
     "/api/documents/signatures/preparation/*": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
     "/api/documents/signatures/distribution/*": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
