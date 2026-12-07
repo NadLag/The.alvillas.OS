@@ -2,7 +2,10 @@ import { Prisma } from "@prisma/client";
 import type { TenantTransaction } from "@/platform/db/tenant";
 
 export type OwnerMoneyRail = "BOOKING_RECEIPT" | "APPLIED_GUEST_PAYMENT" | "SERVICE_CASH" | "ALVILLAS_PAYOUT";
-type Row = { id: string; reference: string; occurredAt: Date; side: "DEBIT" | "CREDIT"; amount: string; rail: OwnerMoneyRail; reversal: boolean };
+export type OwnerMoneyLocation = "BANK" | "CASH" | "FIELD_CASH" | "WALLET" | "CHANNEL_CLEARING" | "OTHER";
+type Row = { id: string; reference: string; occurredAt: Date; side: "DEBIT" | "CREDIT"; amount: string; rail: OwnerMoneyRail;
+  reversal: boolean; location: OwnerMoneyLocation | null };
+type CashSource = { id: string; custodyAccountId: string; transactionId: string; currency: string; amount: string };
 
 export class OwnerMoneyMovementRepository {
   constructor(private readonly tx: TenantTransaction, private readonly organizationId: string) {}
@@ -58,7 +61,86 @@ export class OwnerMoneyMovementRepository {
           ) THEN 'SERVICE_CASH'
         END AS rail FROM owner_posting p
       )
-      SELECT id,reference,occurred_at AS "occurredAt",side,amount::text,rail,reversal FROM classified WHERE rail IS NOT NULL
-      ORDER BY occurred_at DESC,id DESC`);
+      SELECT line.id,line.reference,line.occurred_at AS "occurredAt",line.side,line.amount::text,line.rail,line.reversal,physical.location
+      FROM classified line
+      LEFT JOIN LATERAL (
+        SELECT CASE
+          WHEN account.code ~ '^CASH_CUSTODY_' THEN 'FIELD_CASH'
+          WHEN account.account_type='STAFF_WALLET' THEN 'WALLET'
+          WHEN account.code ~ '^OTA_CLEARING($|_)' THEN 'CHANNEL_CLEARING'
+          WHEN account.code ~ '^BANK($|_)' THEN 'BANK'
+          WHEN account.code ~ '^CASH($|_)' THEN 'CASH'
+          ELSE 'OTHER'
+        END AS location
+        FROM ledger_account account
+        WHERE account.organization_id=${this.organizationId}::uuid AND account.normal_side='DEBIT'
+          AND account.account_type IN ('ASSET_LOCATION','STAFF_WALLET') AND account.id = (
+            SELECT CASE WHEN count(DISTINCT location.id)=1 THEN (array_agg(DISTINCT location.id))[1] END
+            FROM (
+              SELECT peer.ledger_account_id AS id FROM posting peer
+              WHERE peer.organization_id=${this.organizationId}::uuid AND peer.transaction_id=line.original_id AND peer.currency=${input.currency}
+                AND peer.dimensions->>'property_id'=${input.propertyId}::text AND (
+                  (line.rail='BOOKING_RECEIPT' AND peer.side='DEBIT' AND peer.dimensions->>'posting_kind'='accommodation_revenue_received'
+                    AND peer.dimensions->>'reservation_id'=line.dimensions->>'reservation_id') OR
+                  (line.rail='ALVILLAS_PAYOUT' AND peer.side='CREDIT' AND peer.bucket='PAYOUT_PAYMENT' AND peer.amount=line.amount
+                    AND peer.dimensions->>'payout_id'=line.dimensions->>'payout_id' AND peer.dimensions->>'owner_id'=${input.ownerId}::text)
+                )
+              UNION ALL
+              SELECT receipt.account_id FROM guest_payment_receipt receipt
+              JOIN guest_payment_receipt_owner own ON (own.organization_id,own.receipt_id)=(receipt.organization_id,receipt.id)
+              JOIN financial_transaction journal ON (journal.organization_id,journal.id)=(receipt.organization_id,receipt.transaction_id) AND journal.sealed
+              WHERE line.rail='APPLIED_GUEST_PAYMENT' AND receipt.organization_id=${this.organizationId}::uuid
+                AND receipt.property_id=${input.propertyId}::uuid AND receipt.currency=${input.currency} AND own.owner_id=${input.ownerId}::uuid
+                AND receipt.transaction_id::text=line.dimensions->>'original_transaction_id'
+              UNION ALL
+              SELECT receipt.custody_account_id FROM service_allocation_posting allocation
+              JOIN service_financial_source source ON (source.organization_id,source.id)=(allocation.organization_id,allocation.source_id)
+              JOIN cash_collection receipt ON (receipt.organization_id,receipt.id)=(source.organization_id,source.cash_collection_id)
+              JOIN financial_transaction journal ON (journal.organization_id,journal.id)=(receipt.organization_id,receipt.transaction_id) AND journal.sealed
+              WHERE line.rail='SERVICE_CASH' AND allocation.organization_id=${this.organizationId}::uuid AND allocation.transaction_id=line.original_id
+                AND receipt.property_id=${input.propertyId}::uuid AND receipt.currency=${input.currency}
+            ) location
+          )
+      ) physical ON true
+      WHERE line.rail IS NOT NULL ORDER BY line.occurred_at DESC,line.id DESC`);
+  }
+
+  attributedCashSources(input: { ownerId: string; propertyId: string; currency: string; periodEnd: Date }) {
+    return this.tx.$queryRaw<CashSource[]>(Prisma.sql`
+      WITH claims AS (
+        SELECT p.transaction_id,p.bucket,p.amount,p.dimensions
+        FROM posting p
+        JOIN ledger_account account ON (account.organization_id,account.id)=(p.organization_id,p.ledger_account_id)
+        JOIN financial_transaction journal ON (journal.organization_id,journal.id)=(p.organization_id,p.transaction_id)
+        WHERE p.organization_id=${this.organizationId}::uuid AND p.currency=${input.currency} AND p.side='CREDIT'
+          AND account.code='OWNER_PAYABLE' AND account.account_type='CLAIM_OWNERSHIP' AND account.normal_side='CREDIT'
+          AND p.dimensions @> jsonb_build_object('owner_id',${input.ownerId}::text,'property_id',${input.propertyId}::text)
+          AND journal.sealed AND journal.reverses_transaction_id IS NULL AND journal.occurred_at<${input.periodEnd}
+          AND p.bucket IN ('OWNER_SERVICES','OWNER_REVENUE')
+          AND NOT EXISTS (SELECT 1 FROM financial_transaction opposite WHERE opposite.organization_id=journal.organization_id
+            AND opposite.reverses_transaction_id=journal.id AND opposite.sealed AND opposite.occurred_at<${input.periodEnd})
+      ), fully_attributed AS (
+        SELECT source.cash_collection_id AS id, claim.amount FROM claims claim
+        JOIN service_allocation_posting allocation ON allocation.organization_id=${this.organizationId}::uuid AND allocation.transaction_id=claim.transaction_id
+        JOIN service_financial_source source ON (source.organization_id,source.id)=(allocation.organization_id,allocation.source_id)
+        WHERE claim.bucket='OWNER_SERVICES' AND claim.dimensions->>'source'='SERVICE_ALLOCATION'
+        UNION
+        SELECT receipt.original_collection_id, claim.amount FROM claims claim
+        JOIN guest_payment_receipt receipt ON receipt.organization_id=${this.organizationId}::uuid
+          AND receipt.transaction_id::text=claim.dimensions->>'original_transaction_id'
+        JOIN guest_payment_receipt_owner own ON (own.organization_id,own.receipt_id)=(receipt.organization_id,receipt.id)
+        JOIN financial_transaction journal ON (journal.organization_id,journal.id)=(receipt.organization_id,receipt.transaction_id)
+        WHERE claim.bucket='OWNER_REVENUE' AND claim.dimensions->>'application_source'='ORIGINAL_GUEST_PREPAYMENT'
+          AND receipt.original_collection_id IS NOT NULL AND receipt.property_id=${input.propertyId}::uuid
+          AND receipt.currency=${input.currency} AND receipt.amount=claim.amount AND own.owner_id=${input.ownerId}::uuid
+          AND journal.sealed AND journal.occurred_at<${input.periodEnd}
+      )
+      SELECT DISTINCT receipt.id,receipt.custody_account_id AS "custodyAccountId",receipt.transaction_id AS "transactionId",
+        receipt.currency,receipt.amount::text AS amount
+      FROM fully_attributed evidence
+      JOIN cash_collection receipt ON receipt.organization_id=${this.organizationId}::uuid AND receipt.id=evidence.id
+      JOIN financial_transaction journal ON (journal.organization_id,journal.id)=(receipt.organization_id,receipt.transaction_id)
+      WHERE receipt.property_id=${input.propertyId}::uuid AND receipt.currency=${input.currency}
+        AND receipt.amount=evidence.amount AND journal.sealed AND journal.reverses_transaction_id IS NULL AND journal.occurred_at<${input.periodEnd}`);
   }
 }
