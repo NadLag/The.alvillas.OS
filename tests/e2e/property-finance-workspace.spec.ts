@@ -55,6 +55,12 @@ for(const locale of["en","fr","ar"]as const)test(`Native property mortgage posit
     actorId:source.accountId,resourceId:source.propertyId,propertyScopeId:source.propertyId,action:"finance.property_report.viewed",
     after:{path:["fromOn"],equals:source.on}},select:{id:true}}));
   expect(witnessed).toBeTruthy();
+  const reportsPath = `/${locale}/app/reports`;
+  await page.goto(reportsPath);
+  const inventoryLink = page.getByRole("link", { name: catalog.ReportsWorkspace.inventoryReports, exact: true });
+  await expect(inventoryLink).toHaveAttribute("href", reportsPath + "/inventory");
+  await inventoryLink.click();
+  await expect(page.getByTestId("inventory-performance-report").getByRole("heading", { name: catalog.PerformanceReports.inventoryTitle, exact: true })).toBeVisible();
   expect(await financial()).toEqual(original);
   await page.goto(path);
   for(const link of await page.getByTestId("property-finance-source").all())await expect(link).toHaveAttribute("href",`/${locale}/app/expenses/${expenseId}`);await page.getByTestId("property-finance-source").first().click();await expect(page.getByTestId("expense-detail-page")).toBeVisible();await page.getByTestId("expense-void-reason").fill("Append the actual property mortgage opposite and retain originals "+marker);await page.getByTestId("expense-void").click();await expect(page.getByTestId("expense-void-form")).toHaveCount(0);
