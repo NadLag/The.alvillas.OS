@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { browserProjects, browserShards, readSelectedEvidence } from "./workflow-evidence.mjs";
-import { planFieldMobileShards } from "./plan-field-mobile-shards.mjs";
+import { planBrowserShards } from "./plan-browser-shards.mjs";
 
 const read = file => JSON.parse(readFileSync(file, "utf8"));
 
@@ -44,13 +44,9 @@ export function verifyBrowserProject(project, reports) {
 
     const actual = browserCases(report);
     assert(actual.length > 0);
-    if (project === "field-mobile") {
-      assert(report.config.shard == null, "Field Mobile uses the planned file assignment");
-      const actualFiles = [...new Set(actual.map(item => item.file))].sort();
-      assert.deepEqual(actualFiles, planFieldMobileShards(expected)[shard - 1], "Each Field Mobile runner must execute its assigned files");
-    } else {
-      assert.deepEqual(report.config.shard, { current: shard, total: browserShards.length });
-    }
+    assert(report.config.shard == null, "Browser projects use the planned file assignment");
+    const actualFiles = [...new Set(actual.map(item => item.file))].sort();
+    assert.deepEqual(actualFiles, planBrowserShards(project, expected)[shard - 1], "Each browser runner must execute its assigned files");
     assert.equal(report.config.workers, 1);
     assert.equal(report.config.projects.find(value => value.name === project)?.retries, 0);
     assert.equal(report.stats.skipped, 0);

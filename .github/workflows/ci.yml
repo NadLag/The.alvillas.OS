@@ -305,12 +305,8 @@ jobs:
           APP_URL: http://localhost:3000
       - name: Run the assigned browser tests
         run: |
-          if [ "$CI_BROWSER_PROJECT" = "field-mobile" ]; then
-            node scripts/ci/plan-field-mobile-shards.mjs
-            npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project "$CI_BROWSER_PROJECT" --test-list ci-evidence/field-mobile-files.txt
-          else
-            npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project "$CI_BROWSER_PROJECT" --shard "$CI_BROWSER_SHARD/2"
-          fi
+            node scripts/ci/plan-browser-shards.mjs
+            npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project "$CI_BROWSER_PROJECT" --test-list ci-evidence/browser-files.txt
         env:
           PLAYWRIGHT_PRODUCTION: "1"
           NODE_ENV: production
@@ -426,7 +422,7 @@ jobs:
         id: staging_credentials
         run: |
           missing=""
-          for name in VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TOKEN STAGING_MIGRATION_DATABASE_URL STAGING_DATABASE_IDENTITY; do
+          for name in VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TOKEN STAGING_MIGRATION_DATABASE_URL STAGING_DATABASE_IDENTITY INNGEST_EVENT_KEY INNGEST_SIGNING_KEY; do
             value="${!name:-}"
             if [ -z "$value" ]; then
               missing="${missing}${missing:+, }${name}"
@@ -450,6 +446,8 @@ jobs:
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           STAGING_MIGRATION_DATABASE_URL: ${{ secrets.STAGING_MIGRATION_DATABASE_URL }}
+          INNGEST_EVENT_KEY: ${{ secrets.INNGEST_EVENT_KEY }}
+          INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}
       - name: Require current merged main
         if: steps.staging_credentials.outputs.ready == 'true'
         run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
@@ -501,6 +499,9 @@ jobs:
           VERCEL_ENV: preview
           VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
           VERCEL_GIT_COMMIT_REF: main
+          INNGEST_ENV: staging
+          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
+          PDF_RENDERER_MODE: chromium
       - name: Deploy staging
         if: steps.staging_credentials.outputs.ready == 'true'
         id: deploy
@@ -508,7 +509,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           deployment_output="$(vercel deploy --prebuilt --archive=tgz --yes --target=preview --scope "$VERCEL_ORG_ID" \
             --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main \
-            --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main)"
+            --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main \
+            --env INNGEST_ENV --env INNGEST_EVENT_KEY --env INNGEST_SIGNING_KEY \
+            --env ALVILLAS_INNGEST_SCHEDULES --env PDF_RENDERER_MODE)"
           deployment_url="$(DEPLOYMENT_OUTPUT="$deployment_output" node --input-type=module -e '
             const output = process.env.DEPLOYMENT_OUTPUT ?? "";
             const urls = [...output.matchAll(/https:\/\/[a-z0-9.-]+\.vercel\.app/g)].map((match) => match[0]);
@@ -526,6 +529,11 @@ jobs:
           printf 'url=%s\n' "$deployment_url" >> "$GITHUB_OUTPUT"
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          INNGEST_ENV: staging
+          INNGEST_EVENT_KEY: ${{ secrets.INNGEST_EVENT_KEY }}
+          INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}
+          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
+          PDF_RENDERER_MODE: chromium
       - name: Smoke staging deployment
         if: steps.staging_credentials.outputs.ready == 'true'
         run: |
@@ -594,3 +602,27 @@ jobs:
           DEPLOYMENT_URL: ${{ steps.deploy.outputs.url }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           GH_TOKEN: ${{ github.token }}
+      - name: Verify staging Inngest signature
+        if: steps.staging_credentials.outputs.ready == 'true'
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHmac } from 'node:crypto';
+          import assert from 'node:assert/strict';
+          const url = 'https://' + process.env.STAGING_ALIAS + '/api/inngest';
+          const key = process.env.INNGEST_SIGNING_KEY;
+          assert(/^signkey-\w+-[0-9a-f]+$/iu.test(key ?? ''), 'Staging signing key is missing or invalid');
+          const request = headers => fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
+          assert.equal((await request()).status, 401, 'Unsigned discovery must be denied');
+          const seconds = Math.floor(Date.now() / 1000).toString();
+          const digest = createHmac('sha256', key.replace(/^signkey-\w+-/u, '')).update(seconds).digest('hex');
+          const discovery = await request({ 'x-inngest-signature': 't=' + seconds + '&s=' + digest });
+          assert.equal(discovery.status, 200, 'Signed staging discovery must be available');
+          const catalog = await discovery.json();
+          const schedules = process.env.ALVILLAS_INNGEST_SCHEDULES;
+          const expected = schedules === 'on' ? 21 : schedules === 'event-only' ? 18 : 19;
+          assert.equal(catalog.function_count, expected);
+          console.log('Verified staging Inngest discovery and signature enforcement');
+          NODE
+        env:
+          INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}
+          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}

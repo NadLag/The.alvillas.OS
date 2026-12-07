@@ -12,6 +12,8 @@ import type { TenantTransactionRunner } from "@/platform/db/tenant";
 import { z } from "zod";
 import { digestEventType } from "@/platform/notifications/digest";
 import { deliverDigest } from "@/platform/notifications/digest-service";
+import { inngestRuntime, localInngestOrigin } from "./inngest-runtime";
+import { outboxDispatchEvent } from "./outbox";
 
 export type InngestSendResult = {
   ids: string[];
@@ -25,6 +27,7 @@ export type InngestTransport = (
     headers: Record<string, string>;
     body: string;
     signal?: AbortSignal;
+    redirect: "error";
   }
 ) => Promise<{ ok: boolean; status: number; json(): Promise<unknown>; text(): Promise<string> }>;
 
@@ -46,13 +49,15 @@ export function createInngestOutboxHandler(
   env: InngestEnv = process.env,
   transport: InngestTransport = fetch
 ) {
-  const eventKey = env.INNGEST_EVENT_KEY;
+  const runtime = inngestRuntime(env);
+  const origin = runtime === "local" ? localInngestOrigin(env) : "https://inn.gs";
+  const eventKey = runtime === "local" ? "local" : env.INNGEST_EVENT_KEY;
 
-  if (!eventKey) {
-    throw new InngestConfigurationError();
+  if (runtime === "disabled" || !origin || !eventKey) {
+    throw new InngestConfigurationError("Inngest event delivery is unavailable in this environment");
   }
 
-  const url = eventApiUrl(env.INNGEST_EVENT_URL || "https://inn.gs", eventKey);
+  const url = eventApiUrl(origin, eventKey);
 
   return async function sendOutboxEventToInngest(event: PrismaOutboxEvent): Promise<InngestSendResult> {
     const payload = {
@@ -68,12 +73,12 @@ export function createInngestOutboxHandler(
       "Content-Type": "application/json"
     };
 
-    if (env.INNGEST_ENV) {
+    if (runtime === "hosted" && env.INNGEST_ENV) {
       headers["x-inngest-env"] = env.INNGEST_ENV;
     }
 
     let response;
-    try { response = await transport(url, { method: "POST", headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000) }); }
+    try { response = await transport(url, { method: "POST", headers, body: JSON.stringify(payload), signal: AbortSignal.timeout(10000), redirect: "error" }); }
     catch { throw new Error("Inngest event transport did not acknowledge delivery"); }
 
     if (!response.ok) {
@@ -102,6 +107,9 @@ export function createInngestOutboxHandlers(
   };
 
   return {
+    // The drain is already active when it reads a marker. Forwarding the marker
+    // would start another run for records this drain already owns.
+    [outboxDispatchEvent]: async () => {},
     [digestEventType]: async (event) => { await deliverDigest(event, { env, db: deps.db, now: deps.now, provider: emailProvider }); },
     [notificationChannelEventType]: async (event) => {
       if ((event.payload as Record<string, unknown>).channel === "push") { await deliverPushChannel(event, { env, db: deps.db }); return; }

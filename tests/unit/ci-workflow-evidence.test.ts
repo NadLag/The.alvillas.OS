@@ -43,24 +43,29 @@ function verifyBrowserReports(project: string, reports: unknown) {
 
 function verifyBrowserShards(change?: "duplicate" | "missing" | "retry" | "wrong-shard" | "partial-discovery") {
   const project = "chromium";
-  const spec = (line: number, retry = 0) => ({
-    file: "journey.spec.ts", line, column: 1, title: `Journey ${line}`,
+  const first = "new-journey-a.spec.ts", second = "new-journey-b.spec.ts";
+  const spec = (file: string, line: number, retry = 0) => ({
+    file, line, column: 1, title: `Journey ${line}`,
     tests: [{ projectName: project, expectedStatus: "passed", status: "expected", results: [{ status: "passed", retry }] }]
   });
-  const full = { config: {}, suites: [{ title: "journey.spec.ts", specs: [spec(1), spec(2), spec(3)] }] };
+  const heavy = { title: first, specs: [spec(first, 1), spec(first, 2)] };
+  const light = { title: second, specs: [spec(second, 3)] };
+  const full = { config: {}, suites: [heavy, light] };
+  const heavyActual = { ...heavy, specs: change === "missing" ? [spec(first, 1)] :
+    [spec(first, 1, change === "retry" ? 1 : 0), spec(first, change === "duplicate" ? 1 : 2)] };
   const reports = [
-    { shard: 1, expected: full, specs: [spec(1)] },
+    { shard: 1, expected: full, suite: change === "wrong-shard" ? light : heavyActual },
     {
       shard: 2,
-      expected: change === "partial-discovery" ? { ...full, suites: [{ title: "journey.spec.ts", specs: [spec(2)] }] } : full,
-      specs: change === "missing" ? [spec(2)] : [spec(2, change === "retry" ? 1 : 0), spec(change === "duplicate" ? 1 : 3)]
+      expected: change === "partial-discovery" ? { ...full, suites: [light] } : full,
+      suite: change === "wrong-shard" ? heavy : light
     }
-  ].map(({ shard, expected, specs }) => ({
+  ].map(({ shard, expected, suite }) => ({
     shard, expected, runAttempt: "1",
     report: {
-      config: { workers: 1, projects: [{ name: project, retries: 0 }], shard: { current: change === "wrong-shard" ? 1 : shard, total: 2 } },
-      suites: [{ title: "journey.spec.ts", specs }],
-      stats: { expected: specs.length, skipped: 0, unexpected: 0, flaky: 0 }
+      config: { workers: 1, projects: [{ name: project, retries: 0 }] },
+      suites: [suite],
+      stats: { expected: suite.specs.length, skipped: 0, unexpected: 0, flaky: 0 }
     }
   }));
   return verifyBrowserReports(project, reports);
