@@ -44,6 +44,8 @@ export default async function OwnerFundsPage({ params, searchParams }: {
     </form>
     <dl className="detail-grid">
       <div><dt>{owner("remainingPayable")}</dt><dd className="money">{formatCurrency(locale, value.payable)}</dd></div>
+      <div><dt>{t("allocated")}</dt><dd className="money">{formatCurrency(locale, value.allocated)}</dd></div>
+      <div><dt>{t("charges")}</dt><dd className="money">{formatCurrency(locale, value.charges)}</dd></div>
       <div><dt>{t("transferred")}</dt><dd className="money">{formatCurrency(locale, value.payments)}</dd></div>
       <div><dt>{t("direct")}</dt><dd>{t("directUnavailable")}</dd></div>
       <div><dt>{t("custody")}</dt><dd>{t("custodyUnavailable")}</dd></div>
@@ -59,7 +61,10 @@ export default async function OwnerFundsPage({ params, searchParams }: {
       <h2>{t("history")}</h2>
       {value.movements.length ? <ul className="resource-list">{value.movements.map(row => <li key={row.id} className="resource-row">
         <span><strong>{t("rails." + row.rail)}</strong><small>{formatDate(locale, row.occurredAt, { timeZone: value.timezone })}
-          {row.reversal ? " / " + owner("activity.reversal") : ""}</small></span>
+          {row.reversal ? " / " + owner("activity.reversal") : ""}</small>
+          {row.rail !== "ALVILLAS_PAYOUT" ? <Link href={property + "/activity?" + period + "&posting=" + row.id} prefetch={false}>
+            {t("openPosting")}
+          </Link> : null}</span>
         <span className="money">{formatCurrency(locale, row.amount)}</span>
       </li>)}</ul> : <EmptyState tone="motif">{t("empty")}</EmptyState>}
       <div className="form-actions">

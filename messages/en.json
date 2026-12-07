@@ -54,6 +54,7 @@
     "fieldSubtitle": "Use your phone and PIN to open your assigned work."
   },
   "AppShell": {
+    "reports": "Reports",
     "actions": "Workspace actions",
     "switch": {
       "en": "EN",
@@ -1205,12 +1206,23 @@
     "offlineProgress": "You can keep working offline. Finish the job to queue its completion.",
     "draftSaved": "Your changes are saved on this device."
   },
+  "ReportsWorkspace": {
+    "eyebrow": "Performance",
+    "title": "Reports",
+    "back": "Workspace",
+    "financialExports": "Financial exports",
+    "ownerReports": "Owner reports",
+    "empty": "There are no reports available with your current permissions."
+  },
   "OwnerPortal": {
     "preferences": {
       "title": "Portal preferences",
       "notifications": "Notification settings"
     },
     "reports": {
+      "settlements": "Settlements and custody",
+      "forecastUnavailable": "No verified payout forecast is available.",
+      "monthlyStatement": "Open monthly statement",
       "title": "Financial reports",
       "year": "Year",
       "annual": "Annual totals",
@@ -1302,6 +1314,9 @@
     "funds": {
       "title": "Money movements",
       "transferred": "Transfers by ALVILLAS",
+      "allocated": "Allocated to your balance",
+      "charges": "Expenses and fees charged to your balance",
+      "openPosting": "View ledger entry",
       "direct": "Direct platform payments",
       "directUnavailable": "Verified owner settlement evidence is unavailable.",
       "custody": "Current physical custody",

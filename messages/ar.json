@@ -54,6 +54,7 @@
     "fieldSubtitle": "استخدم الهاتف والرمز السري للوصول إلى مهامك المسندة."
   },
   "AppShell": {
+    "reports": "التقارير",
     "actions": "Workspace actions",
     "switch": {
       "en": "EN",
@@ -1205,12 +1206,23 @@
     "offlineProgress": "يمكنك مواصلة العمل دون اتصال. أنهِ المهمة لإضافة إكمالها إلى قائمة المزامنة.",
     "draftSaved": "تم حفظ تغييراتك على هذا الجهاز."
   },
+  "ReportsWorkspace": {
+    "eyebrow": "الأداء",
+    "title": "التقارير",
+    "back": "مساحة العمل",
+    "financialExports": "التصديرات المالية",
+    "ownerReports": "تقارير الملاك",
+    "empty": "لا توجد تقارير متاحة بالصلاحيات الحالية."
+  },
   "OwnerPortal": {
     "preferences": {
       "title": "تفضيلات البوابة",
       "notifications": "إعدادات الإشعارات"
     },
     "reports": {
+      "settlements": "التسويات والأموال المحتفظ بها",
+      "forecastUnavailable": "لا توجد توقعات موثقة للدفعات.",
+      "monthlyStatement": "فتح الكشف الشهري",
       "title": "التقارير المالية",
       "year": "السنة",
       "annual": "المجاميع السنوية",
@@ -1302,6 +1314,9 @@
     "funds": {
       "title": "حركات الأموال",
       "transferred": "تحويلات ALVILLAS",
+      "allocated": "المبلغ المخصص لرصيدك",
+      "charges": "المصروفات والرسوم المحمّلة على رصيدك",
+      "openPosting": "عرض القيد المحاسبي",
       "direct": "المدفوعات المباشرة من المنصات",
       "directUnavailable": "لا تتوفر أدلة تسوية مؤكدة للمالك.",
       "custody": "الحيازة الفعلية الحالية",

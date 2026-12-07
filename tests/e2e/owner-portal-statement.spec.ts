@@ -92,6 +92,21 @@ test.describe("owner portal live balance and statement", () => {
       await page.goto(propertyPath + "/" + path + (["activity", "funds", "payouts"].includes(path) ? "?" + periodQuery : ""));
       await expect(page.getByTestId(marker)).toBeVisible();
       await expect(page.getByText(scenario.bankCode)).toHaveCount(0);
+      if (path === "funds" || path === "reports") {
+        await expect(page.getByText(en.OwnerPortal.funds.allocated, { exact: true })).toBeVisible();
+        await expect(page.getByText(en.OwnerPortal.funds.charges, { exact: true })).toBeVisible();
+      }
+    }
+    for (const [locale, copy] of [["en", en], ["fr", fr], ["ar", ar]] as const) {
+      await page.goto(`/${locale}/app/reports`);
+      const reports = page.getByTestId("reports-workspace");
+      const approved = `/${locale}/app/owner-portal/properties/${scenario.propertyId}/reports`;
+      const foreign = `/${locale}/app/owner-portal/properties/${scenario.otherPropertyId}/reports`;
+      await expect(reports.getByRole("heading", { name: copy.ReportsWorkspace.title, exact: true })).toBeVisible();
+      await expect(reports.getByTestId("accountant-export-form")).toHaveCount(0);
+      await expect(reports.locator(`a[href="${foreign}"]`)).toHaveCount(0);
+      await reports.locator(`a[href="${approved}"]`).click();
+      await expect(page.getByTestId("owner-reports")).toBeVisible();
     }
     const denied = await page.request.get("/en/app/owner-portal/properties/" + scenario.otherPropertyId + "/statement-download?" + periodQuery + "&format=csv");
     expect(denied.status()).toBe(404);
