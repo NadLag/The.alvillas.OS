@@ -27,3 +27,9 @@ export function ownerPropertyAccessRows(tx: TenantTransaction, organizationId: s
       ${target} ${capability}
     ORDER BY p.name, access.created_at, o.id, p.id`);
 }
+
+export async function legacyDirectOwnerIds(tx: TenantTransaction, organizationId: string, userAccountId: string) {
+  const links = await tx.ownerPortalAccess.findMany({ where: { organizationId, userAccountId, archivedAt: null,
+    roleAssignmentId: null, representativeId: null }, select: { ownerId: true } });
+  return new Set(links.map(link => link.ownerId));
+}

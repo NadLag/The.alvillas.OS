@@ -90,16 +90,16 @@ async function portalAccounts(f: Fixture) {
     const representative = await tx.ownerRepresentative.create({ data: { organizationId: f.org, ownerId: owner.id,
       displayName: "Document representative", email: delegateEmail } });
     const accounts = [];
-    for (const roleKey of ["owner", "owner_representative"]) {
+    for (const roleKey of ["owner", "owner_representative", "legacy_owner"]) {
       const delegated = roleKey === "owner_representative";
-      const role = await tx.role.findFirstOrThrow({ where: { organizationId: f.org, key: roleKey } });
+      const role = roleKey === "legacy_owner" ? null : await tx.role.findFirstOrThrow({ where: { organizationId: f.org, key: roleKey } });
       const person = await tx.person.create({ data: { organizationId: f.org, displayName: roleKey } });
       const account = await tx.userAccount.create({ data: { organizationId: f.org, personId: person.id, status: "ACTIVE",
         email: delegated ? delegateEmail : randomUUID() + "@example.test" } });
-      const assignment = await tx.roleAssignment.create({ data: { organizationId: f.org, userAccountId: account.id,
-        personId: person.id, roleId: role.id, scopeType: "owner", scopeId: owner.id, validFrom: new Date("2020-01-01") } });
+      const assignment = role ? await tx.roleAssignment.create({ data: { organizationId: f.org, userAccountId: account.id,
+        personId: person.id, roleId: role.id, scopeType: "owner", scopeId: owner.id, validFrom: new Date("2020-01-01") } }) : null;
       await tx.ownerPortalAccess.create({ data: { organizationId: f.org, userAccountId: account.id, ownerId: owner.id,
-        roleAssignmentId: assignment.id, representativeId: delegated ? representative.id : null } });
+        roleAssignmentId: assignment?.id ?? null, representativeId: delegated ? representative.id : null } });
       accounts.push({ actorId: account.id, assignment, person });
     }
     return accounts;
@@ -116,7 +116,7 @@ async function multipart(f:Fixture,ctx:Actor,bytes=Buffer.alloc(documentUploadCh
 
 describe("native private document archive", () => {
   it("shares only the explicitly published effective archive version with current owners and permitted delegates", async () => {
-    const f = await fixture(), publisher = await actor(f), [owner, representative] = await portalAccounts(f);
+    const f = await fixture(), publisher = await actor(f), [owner, representative, legacy] = await portalAccounts(f);
     const privateFile = await uploaded(f, publisher);
     const sharedPolicy = policy();
     await withTenant(db, f.org, tx => new ConfigRuleRepository(tx, f.org).createVersion({
@@ -149,6 +149,15 @@ describe("native private document archive", () => {
     expect(audit.map(row => row.action).sort()).toEqual([
       "documents.owner_portal_read", "documents.owner_portal_read", "documents.version_downloaded", "documents.version_downloaded"
     ]);
+    expect(legacy.authContext.permissions.has("owner_portal_property:view")).toBe(false);
+    expect((await list(legacy)).items.map(file => file.versionId)).toEqual([restricted.version.id, shared.version.id]);
+    expect((await download(legacy, shared.version.id)).bytes).toEqual(bytes);
+    await expect(download(legacy, privateFile.version.id)).rejects.toThrow("document_unavailable");
+    await withTenant(db, f.org, tx => tx.ownerPortalAccess.updateMany({
+      where: { userAccountId: legacy.actorId }, data: { archivedAt: new Date() }
+    }));
+    await expect(download(legacy, shared.version.id)).rejects.toThrow("document_unavailable");
+    await expect(list(legacy)).rejects.toThrow("document_unavailable");
     const future = await uploaded(f, publisher, content("Private future version"), { documentId: shared.documentId,
       supersedesId: shared.version.id, effectiveFrom: "2099-01-01T00:00:00Z" });
     expect((await list(representative)).items.map(file => file.versionId)).toEqual([shared.version.id]);
