@@ -268,6 +268,8 @@ export async function recoverDocumentUpload(actor: DocumentActorContext, raw: un
 }
 
 const uploadReference = z.object({ admissionId: z.uuid() }).strict();
+// Guest publication seals the version, retention and audit together after object I/O.
+const guestIdentityPublicationTransaction = { timeout: 75_000 };
 export async function uploadDocumentBytes(actor: DocumentActorContext, raw: unknown, bytes: Uint8Array, deps: Dependencies) {
   if(deps.nativeGuestIdentity&&deps.nativeGuestIdentity.access!=="UPLOAD")throw new DocumentAccessError();
   const ctx = actorContext(actor), input = uploadReference.parse(raw);
@@ -302,7 +304,7 @@ export async function uploadDocumentBytes(actor: DocumentActorContext, raw: unkn
       const final = await admittedContext(ctx, tx, row, version.id,deps.env,deps.nativeGuestIdentity); if (current.fingerprint !== final.fingerprint) throw new DocumentConflictError();
     }
     const complete = await repository.admission(row.id); if (!complete?.version) throw new DocumentConflictError(); return admissionResult(ctx, tx, complete,deps.env,deps.nativeGuestIdentity);
-  });
+  }, deps.nativeGuestIdentity ? guestIdentityPublicationTransaction : undefined);
 }
 
 const partReference=z.object({admissionId:z.uuid(),index:z.number().int().min(0)}).strict();
