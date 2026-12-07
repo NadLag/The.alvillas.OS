@@ -143,6 +143,19 @@ async function runScheduledServices(services: Record<string, () => Promise<unkno
   if (failed.length) throw new Error(`Scheduled service failed: ${failed.join(", ")}`);
 }
 
+async function scheduleOperationsBatch(organizationId: string, properties: string[]) {
+  const started = performance.now();
+  const retry: string[] = [];
+  let processed = 0;
+  for (const propertyId of properties) {
+    try { await scheduleOperationTasks(organizationId, { propertyId }); }
+    catch { retry.push(propertyId); }
+    processed++;
+    if (performance.now() - started >= 90_000) break;
+  }
+  return { processed, retry };
+}
+
 export const scheduledBusinessWork = inngest.createFunction({
   id: "scheduled-business-work", name: "ALVILLAS OS scheduled business work", ...wakeRetry,
   // Include the final minute of the local day for quarter-hour UTC offsets.
@@ -152,23 +165,6 @@ export const scheduledBusinessWork = inngest.createFunction({
   const organizations = await step.run("list-organizations", () => OutboxRepository.organizations(prisma));
   const failures: string[] = [];
   for (const { id } of organizations) {
-    if (minute % 30 === 29) {
-      try {
-        const properties = await step.run(`operations-properties-${id}`, () => operationSchedulerProperties(id));
-        const completed = await Promise.allSettled(Array.from({ length: Math.ceil(properties.length / operationsBatchSize) }, (_, index) => {
-          const offset = index * operationsBatchSize;
-          return step.run(`schedule-operations-${id}-${offset}`, async () => {
-            let failed = false;
-            for (const propertyId of properties.slice(offset, offset + operationsBatchSize)) {
-              try { await scheduleOperationTasks(id, { propertyId }); }
-              catch { failed = true; }
-            }
-            if (failed) throw new Error("Scheduled property work failed");
-          });
-        }));
-        if (completed.some(result => result.status === "rejected")) failures.push("operations");
-      } catch { failures.push("operations"); }
-    }
     const completed = await Promise.allSettled([
       step.run(`schedule-reminders-${id}`, () => runScheduledServices({
         onboarding: () => recoverOnboardingActivationJobs(id, { db: prisma }),
@@ -189,6 +185,24 @@ export const scheduledBusinessWork = inngest.createFunction({
       }))
     ]);
     if (completed.some(result => result.status === "rejected")) failures.push("organization-services");
+
+    if (minute % 30 !== 29) continue;
+    try {
+      const properties = await step.run(`operations-properties-${id}`, () => operationSchedulerProperties(id));
+      const pages = await Promise.allSettled(Array.from({ length: Math.ceil(properties.length / operationsBatchSize) }, async (_, index) => {
+        const limit = Math.min((index + 1) * operationsBatchSize, properties.length);
+        const retry: string[] = [];
+        let offset = index * operationsBatchSize;
+        while (offset < limit) {
+          const batch = properties.slice(offset, limit);
+          const result = await step.run(`schedule-operations-${id}-${offset}`, () => scheduleOperationsBatch(id, batch));
+          offset += result.processed;
+          retry.push(...result.retry);
+        }
+        await Promise.all(retry.map(propertyId => step.run(`retry-operations-${id}-${propertyId}`, () => scheduleOperationTasks(id, { propertyId }))));
+      }));
+      if (pages.some(result => result.status === "rejected")) failures.push("operations");
+    } catch { failures.push("operations"); }
   }
   if (failures.length) throw new Error(`Scheduled work failed: ${[...new Set(failures)].join(", ")}`);
   return { organizations: organizations.length };

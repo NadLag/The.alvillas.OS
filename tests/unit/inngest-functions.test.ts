@@ -3,9 +3,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { NonRetriableError } from "inngest";
 import { createHmac } from "node:crypto";
-import { cleanupUploadParts, consumeAutomations, dispatchOutbox, dispatchRequestOrganization, inngestFunctions, outboxDispatchEvent, recognizeSupplierInvoices, failSupplierInvoiceRecognitions, generateDocuments, failDocumentGenerations, prepareSignatures, distributeSignatures, admitGuestAgreementSignatures, observeSignatureWebhooks, recoverSignatureIdentities, archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums } from "@/platform/events/inngest-functions";
+import { cleanupUploadParts, consumeAutomations, dispatchOutbox, dispatchRequestOrganization, inngestFunctions, outboxDispatchEvent, recognizeSupplierInvoices, failSupplierInvoiceRecognitions, generateDocuments, failDocumentGenerations, prepareSignatures, distributeSignatures, admitGuestAgreementSignatures, observeSignatureWebhooks, recoverSignatureIdentities, archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums, scheduledBusinessWork } from "@/platform/events/inngest-functions";
 import type { OutboxDatabase } from "@/platform/events/outbox-repository";
 import { inngestDispatchCadence, inngestSchedulesEnabled } from "@/platform/events/inngest-runtime";
+import * as operations from "@/modules/reservations/application/operation-automation";
 
 const organizationId = "018f0a0b-0000-7000-9000-000000000001";
 const outboxEventId = "018f0a0b-0000-7000-9000-000000000011";
@@ -135,6 +136,45 @@ describe("Inngest signed outbox dispatcher", () => {
     const { GET, PUT, POST } = await import("@/app/api/inngest/route");
     for (const [method, handler] of [["GET", GET], ["PUT", PUT], ["POST", POST]] as const) {
       expect((await handler(new NextRequest("http://localhost:3000/api/inngest", { method }), {})).status).toBe(404);
+    }
+  });
+
+  it("checkpoints slow property batches and retries only the property that failed", async () => {
+    const properties = ["018f0a0b-0000-7000-9000-000000000012", "018f0a0b-0000-7000-9000-000000000013"];
+    const schedule = vi.spyOn(operations, "scheduleOperationTasks")
+      .mockRejectedValueOnce(new Error("Temporary local failure"))
+      .mockResolvedValue({ generated: 1 });
+    const list = vi.spyOn(operations, "operationSchedulerProperties").mockResolvedValue(properties);
+    let tick = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => tick += 100_000);
+    const steps: string[] = [];
+    const handler = Reflect.get(scheduledBusinessWork, "fn") as (input: {
+      event: { ts: number };
+      step: { run: (name: string, execute: () => Promise<unknown>) => Promise<unknown> };
+    }) => Promise<unknown>;
+    try {
+      const result = await handler({ event: { ts: Date.parse("2026-12-07T12:29:00Z") }, step: {
+        run: async (name, execute) => {
+          steps.push(name);
+          if (name === "list-organizations") return [{ id: organizationId }];
+          if (name.startsWith("schedule-reminders-") || name.startsWith("schedule-finance-")) return undefined;
+          return execute();
+        }
+      } });
+      expect(result).toEqual({ organizations: 1 });
+      expect(steps).toEqual([
+        "list-organizations", `schedule-reminders-${organizationId}`, `schedule-finance-${organizationId}`,
+        `operations-properties-${organizationId}`, `schedule-operations-${organizationId}-0`,
+        `schedule-operations-${organizationId}-1`, `retry-operations-${organizationId}-${properties[0]}`
+      ]);
+      expect(schedule.mock.calls).toEqual([
+        [organizationId, { propertyId: properties[0] }], [organizationId, { propertyId: properties[1] }],
+        [organizationId, { propertyId: properties[0] }]
+      ]);
+    } finally {
+      clock.mockRestore();
+      list.mockRestore();
+      schedule.mockRestore();
     }
   });
 });
