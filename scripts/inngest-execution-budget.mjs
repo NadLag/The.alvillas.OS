@@ -1,3 +1,5 @@
+import console from "node:console";
+
 const minutesPerMonth = 30 * 24 * 60;
 const dispatchTicks = minutesPerMonth / 5;
 const businessTicks = minutesPerMonth / 15;
