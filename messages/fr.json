@@ -8029,7 +8029,7 @@
       "forbidden": "Votre accès actuel ne permet plus de consulter cet inventaire.",
       "unavailable": "L’inventaire est indisponible. Réessayez.",
       "validation": "Vérifiez les données d’origine, les quantités et le motif.",
-      "conflict": "Le stock ou l’accès a changé. Vérifiez à nouveau les quantités actuelles.",
+      "conflict": "Vérifiez que la dépense approuvée ou la facture fournisseur a été comptabilisée, puis contrôlez les quantités en stock.",
       "stock_held": "Le stock physique ou les réservations empêchent cette opération.",
       "uncertain": "Le résultat reste incertain. Résolvez la demande d’origine."
     }

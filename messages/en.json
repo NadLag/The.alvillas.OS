@@ -8029,7 +8029,7 @@
       "forbidden": "Your current access no longer permits this inventory.",
       "unavailable": "Inventory is unavailable. Try again.",
       "validation": "Check the original records, quantities and reason.",
-      "conflict": "Stock or access changed. Review the current quantities again.",
+      "conflict": "Check that Finance has posted the approved expense or supplier invoice, then review the current stock quantities.",
       "stock_held": "Original physical stock or commitments prevent this operation.",
       "uncertain": "The result is unconfirmed. Resolve the original request."
     }
