@@ -50,6 +50,7 @@ export async function dispatchOutboxBatch(
   options: {
     limit?: number;
     now?: Date;
+    timeBudgetMs?: number;
     errorReporter?: OutboxErrorReporter;
     retry?: OutboxRetryOptions;
   } = {}
@@ -90,8 +91,10 @@ export async function dispatchOutboxBatch(
     const now = options.now ?? new Date();
     const events = await repository.due(now, limit);
     const result: DispatchOutboxResult = { dispatched: 0, failed: 0, skipped: 0 };
+    const started = performance.now();
 
     for (const event of events) {
+      if (options.timeBudgetMs !== undefined && performance.now() - started >= options.timeBudgetMs) break;
       const handler = handlerFor(handlers, event.type);
       const processedAt = options.now ?? new Date();
 

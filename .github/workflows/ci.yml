@@ -426,7 +426,7 @@ jobs:
         id: staging_credentials
         run: |
           missing=""
-          for name in VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TOKEN STAGING_MIGRATION_DATABASE_URL STAGING_DATABASE_IDENTITY; do
+          for name in VERCEL_ORG_ID VERCEL_PROJECT_ID VERCEL_TOKEN STAGING_MIGRATION_DATABASE_URL STAGING_DATABASE_IDENTITY INNGEST_EVENT_KEY INNGEST_SIGNING_KEY; do
             value="${!name:-}"
             if [ -z "$value" ]; then
               missing="${missing}${missing:+, }${name}"
@@ -450,6 +450,8 @@ jobs:
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           STAGING_MIGRATION_DATABASE_URL: ${{ secrets.STAGING_MIGRATION_DATABASE_URL }}
+          INNGEST_EVENT_KEY: ${{ secrets.INNGEST_EVENT_KEY }}
+          INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}
       - name: Require current merged main
         if: steps.staging_credentials.outputs.ready == 'true'
         run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
@@ -501,12 +503,14 @@ jobs:
           VERCEL_ENV: preview
           VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
           VERCEL_GIT_COMMIT_REF: main
+          INNGEST_ENV: staging
+          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
       - name: Deploy staging
         if: steps.staging_credentials.outputs.ready == 'true'
         id: deploy
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          deployment_output="$(vercel deploy --prebuilt --yes --target=preview --scope "$VERCEL_ORG_ID" --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main)"
+          deployment_output="$(vercel deploy --prebuilt --yes --target=preview --scope "$VERCEL_ORG_ID" --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main --env INNGEST_ENV --env INNGEST_EVENT_KEY --env INNGEST_SIGNING_KEY --env ALVILLAS_INNGEST_SCHEDULES)"
           deployment_url="$(DEPLOYMENT_OUTPUT="$deployment_output" node --input-type=module -e '
             const output = process.env.DEPLOYMENT_OUTPUT ?? "";
             const urls = [...output.matchAll(/https:\/\/[a-z0-9.-]+\.vercel\.app/g)].map((match) => match[0]);
@@ -524,6 +528,10 @@ jobs:
           printf 'url=%s\n' "$deployment_url" >> "$GITHUB_OUTPUT"
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          INNGEST_ENV: staging
+          INNGEST_EVENT_KEY: ${{ secrets.INNGEST_EVENT_KEY }}
+          INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}
+          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
       - name: Smoke staging deployment
         if: steps.staging_credentials.outputs.ready == 'true'
         run: |

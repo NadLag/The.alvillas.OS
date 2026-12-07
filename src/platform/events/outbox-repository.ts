@@ -19,9 +19,16 @@ export class OutboxRepository {
     await this.tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`outbox:${this.organizationId}`}, 0))`);
   }
 
+  private dueWhere(now: Date): Prisma.OutboxEventWhereInput {
+    return { organizationId: this.organizationId, status: "PENDING", OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] };
+  }
+
   due(now: Date, limit: number) {
-    return this.tx.outboxEvent.findMany({ where: { organizationId: this.organizationId, status: "PENDING",
-      OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] }, orderBy: { occurredAt: "asc" }, take: limit });
+    return this.tx.outboxEvent.findMany({ where: this.dueWhere(now), orderBy: [{ occurredAt: "asc" }, { id: "asc" }], take: limit });
+  }
+
+  async hasDue(now: Date) {
+    return Boolean(await this.tx.outboxEvent.findFirst({ where: this.dueWhere(now), select: { id: true } }));
   }
 
   event(id: string) {
