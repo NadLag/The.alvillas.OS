@@ -32,7 +32,7 @@ export async function requireGuestHubAgreementStaffAuthority(actor:AccountActorC
  const target={...guestHubResource(actor.organizationId,source,link),type:"guest_hub_agreement"},personal={...guestHubResource(actor.organizationId,source),type:"guest",id:source.guestId,dataClass:"personal" as const,occurredAt:source.guestCreatedAt};
  await recheckAccountAuthorization(actor,tx,now,[{action,resource:target},{action:"view",resource:target},{action:"view",resource:personal},{action:"edit",resource:personal}],new GuestHubAgreementAccessError());return target;
 }
-export async function activeGuestHubAgreement(context:Pick<GuestHubCapabilityContext,"tx"|"actual">,documents:GuestHubAgreementDocumentAuthorityProvider,env:NodeJS.ProcessEnv=process.env){
+export async function activeGuestHubAgreement(context:Pick<GuestHubCapabilityContext,"tx"|"actual">,documents:Pick<GuestHubAgreementDocumentAuthorityProvider,"capture">,env:NodeJS.ProcessEnv=process.env){
  const{tx,actual}=context,{row,source}=actual,repository=new GuestHubAgreementRepository(tx,row.organizationId),release=await repository.releaseHead(row.id),now=await actual.repository.clock();if(!release)throw new GuestHubAgreementAccessError();
  const authenticated=authenticateGuestHubAgreementRelease(release,env);
  if(release.decision!=="GRANTED"||release.organizationId!==row.organizationId||release.linkId!==row.id||release.reservationId!==row.reservationId||release.propertyId!==row.propertyId||release.guestId!==row.guestId||release.linkTokenHash!==row.tokenHash||release.createdAt<row.createdAt||release.createdAt>now||release.expiresAt.getTime()!==row.expiresAt.getTime()||release.expiresAt<=now||!release.preparationId||!release.requestedLocale)throw new GuestHubAgreementAccessError();

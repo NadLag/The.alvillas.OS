@@ -2609,7 +2609,8 @@
       "notFound": "This record is unavailable in your workspace.",
       "conflict": "The booking changed or this action is not allowed in its current state. Refresh and review it.",
       "generic": "Reservations could not be updated. Your entries are kept; try again.",
-      "syncFailed": "The feed could not be synchronized. Check its private URL and sync health."
+      "syncFailed": "The feed could not be synchronized. Check its private URL and sync health.",
+      "guestCheckInPending": "The guest's required forms must be complete before check-in."
     },
     "blockKinds": {
       "OWNER": "Owner stay",
@@ -6878,6 +6879,22 @@
     }
   },
   "GuestLinkManagement": {
+    "progress": {
+      "refresh": "Refresh guest status",
+      "pending": "Required forms are still pending.",
+      "ready": "Required forms are complete.",
+      "lastOpened": "Guest last opened the link on {date} UTC",
+      "neverOpened": "The guest has not opened this link yet.",
+      "email": {
+        "QUEUED": "Email queued",
+        "ACCEPTED": "Email accepted by the provider",
+        "DELIVERED": "Email delivered",
+        "FAILED": "Email delivery failed",
+        "SUPPRESSED": "Email delivery withheld",
+        "BOUNCED": "Email bounced",
+        "COMPLAINED": "Recipient reported this email"
+      }
+    },
     "eyebrow": "Guest experience",
     "title": "Guest access",
     "guidance": "Manage private stay links for this reservation. Creating a link does not send it to the guest.",
@@ -6940,7 +6957,129 @@
       "storage_unavailable": "This browser cannot save your pending request. Allow session storage or use another browser before confirming."
     }
   },
+  "GuestLinkDelivery": {
+    "title": "Share private guest link",
+    "email": "Email",
+    "whatsapp": "WhatsApp",
+    "recipient": "Share with {recipient}",
+    "sendEmail": "Request email delivery",
+    "prepareWhatsapp": "Prepare WhatsApp draft",
+    "openWhatsapp": "Open WhatsApp",
+    "queued": "Email delivery requested.",
+    "failed": "The private link could not be shared. Refresh the workspace and try again.",
+    "close": "Close",
+    "message": {
+      "subject": "Your private ALVILLAS guest link",
+      "intro": "Open Guest Hub to prepare for your ALVILLAS stay.",
+      "open": "Open Guest Hub",
+      "private": "This link is for your stay. Keep it private."
+    }
+  },
+  "GuestServiceOrders": {
+    "viewStatus": "My service requests",
+    "refreshStatus": "Refresh request status",
+    "noRequests": "You have no service requests for this stay.",
+    "olderRequests": "Older requests",
+    "groceryList": "Grocery list",
+    "category": { "CLEANING": "Cleaning", "EXPERIENCE": "Experiences" },
+    "pickupDate": "Pickup date",
+    "chefMenu": {
+      "title": "Chef's menu",
+      "price": "Price",
+      "rate": {
+        "FIXED": "{amount} per menu unit",
+        "PER_GUEST": "{amount} per guest per menu unit",
+        "PER_DAY": "{amount} per day per menu unit"
+      },
+      "servingsPerUnit": "Servings per unit",
+      "ingredients": "Ingredients",
+      "allergens": "Listed allergens"
+    },
+    "title": "Villa services",
+    "loading": "Loading services…",
+    "pending": "This request may already have been received.",
+    "recover": "Check the original request",
+    "unrecorded": "No request was recorded. You can review a new request.",
+    "received": "Your service request was received.",
+    "browse": "Browse services",
+    "empty": "No services are available for this stay.",
+    "service": "Service",
+    "serviceDate": "First service date",
+    "lastServiceDate": "Last service date",
+    "quantity": "Quantity",
+    "guests": "Guests",
+    "review": "Review request",
+    "more": "More services",
+    "quoteRequired": "The team will confirm the price.",
+    "acknowledge": "I have read the service information.",
+    "submit": "Send request",
+    "edit": "Edit selection",
+    "orderState": {
+      "REQUESTED": "Requested",
+      "QUOTED": "Quoted",
+      "CONFIRMED": "Confirmed",
+      "IN_PROGRESS": "In progress",
+      "FULFILLED": "Completed",
+      "REJECTED": "Declined",
+      "CANCELLED": "Cancelled"
+    }
+  },
+  "GuestServiceOrderManagement": {
+    "title": "Guest service access",
+    "guidance": "Release the services approved for this stay or withdraw access to them.",
+    "loading": "Checking service access…",
+    "loaded": "Service access is ready.",
+    "lastDecision": "Last decision",
+    "decisions": {
+      "GRANTED": "Released",
+      "WITHDRAWN": "Withdrawn",
+      "NONE": "No decision recorded"
+    },
+    "decision": "Access",
+    "grant": "Release services",
+    "withdraw": "Withdraw access",
+    "reason": "Reason",
+    "review": "Review access",
+    "confirmTitle": "Review the access decision",
+    "expiresAt": "The guest link expires on {date}.",
+    "confirm": "Confirm decision",
+    "edit": "Edit decision",
+    "saved": "The access decision was recorded.",
+    "recovered": "The original decision was recovered.",
+    "unrecorded": "No decision was recorded.",
+    "uncertain": "Check whether the original decision was recorded.",
+    "recover": "Check the decision",
+    "unavailable": "No service access action is available.",
+    "refresh": "Refresh",
+    "close": "Close"
+  },
   "GuestStay": {
+    "checkIn": {
+      "title": "Check-in requirements",
+      "ready": "Your required forms are complete.",
+      "pending": "Complete the required forms before check-in.",
+      "complete": "Complete",
+      "required": "Required",
+      "forms": {
+        "PROFILE": "Guest profile",
+        "ARRIVAL_DETAILS": "Arrival details",
+        "DEPARTURE_DETAILS": "Departure details",
+        "HOUSE_RULES": "House rules",
+        "IDENTITY_DOCUMENTS": "Identity documents",
+        "SIGNED_AGREEMENT": "Signed guest agreement"
+      }
+    },
+    "propertyInformation": {
+      "title": "Villa information",
+      "wifi": "Wi-Fi network",
+      "wifiPassword": "Wi-Fi password",
+      "supportPhone": "Guest support",
+      "emergencyPhone": "Emergency contact",
+      "instructionsEn": "Guest instructions in English",
+      "instructionsFr": "Guest instructions in French",
+      "instructionsAr": "Guest instructions in Arabic",
+      "authoringHelp": "Publish the details guests need for this villa. Enter instructions in all three languages if you provide them. Wi-Fi appears from arrival day through departure day."
+    },
     "photo": "Photo of {property}",
     "photoUnavailable": "Photo unavailable for {property}",
     "dates": "Your stay dates",

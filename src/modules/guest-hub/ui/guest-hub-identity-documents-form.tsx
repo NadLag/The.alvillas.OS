@@ -1,5 +1,5 @@
 "use client";
-import {useCallback,useEffect,useRef,useState,type FormEvent} from "react";
+import {useCallback,useContext,useEffect,useRef,useState,type FormEvent} from "react";
 import {useTranslations} from "next-intl";
 import type {z} from "zod";
 import type {AppLocale} from "@/i18n/routing";
@@ -9,6 +9,7 @@ import {readCommandNonce,writeCommandNonce,clearCommandNonce} from "@/platform/h
 import {guestHubIdentityCaptureViewSchema,guestHubIdentityCaptureReviewSchema,guestHubIdentityCaptureReceiptSchema,guestHubIdentityCaptureRecoverySchema} from "../domain/guest-hub-identity-capture-read-model";
 import {guestHubIdentityFileStatusSchema} from "../domain/guest-hub-identity-file-read-model";
 import {guestHubRequest,GuestHubBrowserError,type GuestHubBrowserState} from "./guest-hub-browser";
+import {GuestHubCheckInRefresh} from "./guest-hub-check-in-refresh";
 import {prepareGuestHubIdentityFile,uploadGuestHubIdentityFile} from "./guest-hub-identity-files";
 
 type View=z.infer<typeof guestHubIdentityCaptureViewSchema>;
@@ -21,6 +22,7 @@ const slot=(item:{kind:string;part:string})=>item.kind+":"+item.part;
 /** Private file handles and descriptors live only in this mounted form. Recovery
  * retains an opaque command UUID; publication is shown only from native receipts. */
 export function GuestHubIdentityDocumentsForm({locale,linkId,onClose}:{locale:AppLocale;linkId:string;onClose:()=>void}){
+ const refreshCheckIn = useContext(GuestHubCheckInRefresh);
  const t=useTranslations("GuestIdentityDocuments"),[view,setView]=useState<View|null>(null),[capture,setCapture]=useState<Capture|null>(null),[statuses,setStatuses]=useState<Status[]>([]),[files,setFiles]=useState<Record<string,File>>({}),[review,setReview]=useState<Review|null>(null),[acknowledged,setAcknowledged]=useState(false),[replacement,setReplacement]=useState(false),[state,setState]=useState<GuestHubBrowserState|"storage_unavailable">("loading"),[busy,setBusy]=useState(true),[pending,setPending]=useState(false),[unrecorded,setUnrecorded]=useState(false),[notice,setNotice]=useState<"saved"|"recovered"|"replaced"|null>(null),[inputEpoch,setInputEpoch]=useState(0);
  const controller=useRef<AbortController|null>(null),epoch=useRef(0),busyRef=useRef(false),nonce=useRef<string|null>(null),key="alvillas:guest-identity-capture:"+linkId,path="links/"+linkId+"/identity-documents/";
  const active=useCallback((own:number)=>own===epoch.current&&!controller.current?.signal.aborted,[]);
@@ -37,8 +39,11 @@ export function GuestHubIdentityDocumentsForm({locale,linkId,onClose}:{locale:Ap
   const current=guestHubIdentityCaptureViewSchema.parse(await guestHubRequest(path+"view",{},signal));if(current.linkId!==linkId)throw new GuestHubBrowserError("link_unavailable");
   if(recovered){previousStatuses=await captureStatuses(recovered,signal);if(!active(own))return;if(previousStatuses.every(item=>item.state==="PUBLISHED")){forgetNonce();setNotice("recovered");}else if(previousStatuses.every(item=>!item.currentCapture)){forgetNonce();setNotice("replaced");recovered=null;}}
   const selected=current.originalCapture??recovered,metadata=selected?selected.id===recovered?.id&&previousStatuses?previousStatuses:await captureStatuses(selected,signal):[];if(!active(own))return;
-  if(selected&&metadata.every(item=>item.state==="PUBLISHED")&&(!original||recovered?.id===selected.id))forgetNonce();setView(current);setCapture(selected??null);setStatuses(metadata);setReplacement(false);setState("ready");
- },[active,captureStatuses,forgetNonce,key,linkId,path]);
+  const published = selected && metadata.every(item=>item.state==="PUBLISHED");
+  if (published && (!original || recovered?.id === selected.id)) forgetNonce();
+  setView(current);setCapture(selected??null);setStatuses(metadata);setReplacement(false);setState("ready");
+  if (published && recovered?.id === selected.id) refreshCheckIn("IDENTITY_DOCUMENTS");
+ },[active,captureStatuses,forgetNonce,key,linkId,path,refreshCheckIn]);
  const perform=useCallback(async(work:(signal:AbortSignal,own:number)=>Promise<void>)=>{
   if(busyRef.current)return;busyRef.current=true;setBusy(true);setState("loading");controller.current?.abort();const selected=new AbortController();controller.current=selected;const own=++epoch.current;
   try{await work(selected.signal,own);}catch(error){if(active(own)){clearPrivate();setState(error instanceof IdentityNonceStorageError?"storage_unavailable":error instanceof GuestHubBrowserError?error.state:"unavailable");}}finally{if(active(own)){busyRef.current=false;setBusy(false);}}
@@ -56,6 +61,7 @@ export function GuestHubIdentityDocumentsForm({locale,linkId,onClose}:{locale:Ap
  const sendFiles=async(selected:Capture,originals:Readonly<Record<string,File>>,signal:AbortSignal,own:number,initial:Status[]=[])=>{
   const complete=new Map(initial.map(item=>[item.fileId,item]));for(const item of selected.files){if(complete.get(item.id)?.state==="PUBLISHED")continue;const file=originals[slot(item)];if(!file)throw new GuestHubBrowserError("validation");const result=await uploadGuestHubIdentityFile(linkId,selected.id,item,file,signal);if(result.state!=="PUBLISHED")throw new GuestHubBrowserError("uncertain");complete.set(item.id,result);if(active(own))setStatuses([...complete.values()]);}
   if(!active(own))return;forgetNonce();clearFiles();setNotice("saved");setState("ready");
+  refreshCheckIn("IDENTITY_DOCUMENTS");
  };
  const confirm=()=>{if(!review||!view||busyRef.current)return;const checked=review,current=view;void perform(async(signal,own)=>{
   if(nonce.current&&nonce.current!==checked.value.idempotencyKey)throw new GuestHubBrowserError("uncertain");writeCommandNonce(key,checked.value.idempotencyKey);if(readCommandNonce(key)!==checked.value.idempotencyKey)throw new IdentityNonceStorageError();nonce.current=checked.value.idempotencyKey;setPending(true);clearFiles();

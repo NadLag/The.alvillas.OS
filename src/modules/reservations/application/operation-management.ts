@@ -21,6 +21,7 @@ import {
   type OperationDeps,
 } from "./operation-service";
 import {
+  operationAssignmentMinute,
   operationStartMinute,
   assignOperationTask,
   rescheduleOperationTask,
@@ -368,11 +369,16 @@ export async function bulkOperationTasks(
         },
       };
       const key = crypto.randomUUID();
-      const minute =
-        value.action === "ASSIGN" || value.action === "RESCHEDULE"
-          ? (value.startMinute ??
-            operationStartMinute(task, await repo.policy(task.propertyId)))
-          : undefined;
+      let minute: number | undefined;
+      if (value.action === "ASSIGN" || value.action === "RESCHEDULE") {
+        minute = value.startMinute;
+        if (minute === undefined) {
+          const fallback = operationStartMinute(task, await repo.policy(task.propertyId));
+          minute = value.action === "ASSIGN"
+            ? await operationAssignmentMinute(repo, ctx, task, fallback)
+            : fallback;
+        }
+      }
       if (value.action === "ASSIGN")
         await assignOperationTask(
           ctx,

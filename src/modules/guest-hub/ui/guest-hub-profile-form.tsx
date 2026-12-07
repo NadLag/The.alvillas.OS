@@ -1,5 +1,5 @@
 "use client";
-import {useCallback,useEffect,useRef,useState,type FormEvent} from "react";
+import {useCallback,useContext,useEffect,useRef,useState,type FormEvent} from "react";
 import {useTranslations} from "next-intl";
 import type {z} from "zod";
 import type {AppLocale} from "@/i18n/routing";
@@ -9,20 +9,45 @@ import {readCommandNonce,writeCommandNonce,clearCommandNonce} from "@/platform/h
 import {guestHubProfileViewSchema,guestHubProfileReviewSchema,guestHubProfileReceiptSchema,guestHubProfileRecoveryResultSchema} from "../domain/guest-hub-profile-contract";
 import {guestHubProfileValuesSchema,type GuestHubProfileValues} from "../domain/guest-hub-profile-policy";
 import {guestHubRequest,GuestHubBrowserError,type GuestHubBrowserState} from "./guest-hub-browser";
+import {GuestHubCheckInRefresh} from "./guest-hub-check-in-refresh";
 
 type View=z.infer<typeof guestHubProfileViewSchema>;
 type Review=z.infer<typeof guestHubProfileReviewSchema>;
 class ProfileNonceStorageError extends Error{}
 export function GuestHubProfileForm({locale,linkId,onClose}:{locale:AppLocale;linkId:string;onClose:()=>void}){
+ const refreshCheckIn = useContext(GuestHubCheckInRefresh);
  const t=useTranslations("GuestProfile"),access=useTranslations("GuestAccess"),[view,setView]=useState<View|null>(null),[values,setValues]=useState<GuestHubProfileValues>({}),[acknowledged,setAcknowledged]=useState(false),[review,setReview]=useState<Review|null>(null),[state,setState]=useState<GuestHubBrowserState|"storage_unavailable">("loading"),[busy,setBusy]=useState(true),[pending,setPending]=useState(false),[unrecorded,setUnrecorded]=useState(false),[notice,setNotice]=useState<"saved"|"recovered"|null>(null);
  const controller=useRef<AbortController|null>(null),epoch=useRef(0),busyRef=useRef(false),nonce=useRef<string|null>(null),key="alvillas:guest-profile:"+linkId,path="links/"+linkId+"/profile/";
  const active=useCallback((own:number)=>own===epoch.current&&!controller.current?.signal.aborted,[]);
  const invalidate=useCallback(()=>{controller.current?.abort();epoch.current++;busyRef.current=false;},[]);
  const clearPrivate=useCallback(()=>{setView(null);setValues({});setReview(null);setAcknowledged(false);},[]);
  const load=useCallback(async(signal:AbortSignal,own:number)=>{
-  const original=nonce.current??readCommandNonce(key);if(original){nonce.current=original;setPending(true);const recovered=guestHubProfileRecoveryResultSchema.parse(await guestHubRequest(path+"recover",{idempotencyKey:original},signal));if(recovered.linkId!==linkId||recovered.idempotencyKey!==original)throw new GuestHubBrowserError("uncertain");if(!active(own))return;if(recovered.recorded){clearCommandNonce(key,original);nonce.current=null;setPending(false);setUnrecorded(false);setNotice("recovered");}else setUnrecorded(true);}
-  const data=guestHubProfileViewSchema.parse(await guestHubRequest(path+"view",{},signal));if(data.linkId!==linkId)throw new GuestHubBrowserError("link_unavailable");if(active(own)){setView(data);setValues(data.values);setAcknowledged(false);setState("ready");}
- },[key,path,linkId,active]);
+  const original = nonce.current ?? readCommandNonce(key);
+  let recorded = false;
+  if (original) {
+   nonce.current = original;
+   setPending(true);
+   const recovered = guestHubProfileRecoveryResultSchema.parse(await guestHubRequest(path+"recover", {idempotencyKey:original}, signal));
+   if (recovered.linkId !== linkId || recovered.idempotencyKey !== original) throw new GuestHubBrowserError("uncertain");
+   if (!active(own)) return;
+   recorded = recovered.recorded;
+   if (recorded) {
+    clearCommandNonce(key, original);
+    nonce.current = null;
+    setPending(false);
+    setUnrecorded(false);
+    setNotice("recovered");
+   } else setUnrecorded(true);
+  }
+  const data = guestHubProfileViewSchema.parse(await guestHubRequest(path+"view", {}, signal));
+  if (data.linkId !== linkId) throw new GuestHubBrowserError("link_unavailable");
+  if (!active(own)) return;
+  setView(data);
+  setValues(data.values);
+  setAcknowledged(false);
+  setState("ready");
+  if (recorded) refreshCheckIn("PROFILE");
+ },[key,path,linkId,active,refreshCheckIn]);
  const perform=useCallback(async(work:(signal:AbortSignal,own:number)=>Promise<void>)=>{
   if(busyRef.current)return;busyRef.current=true;setBusy(true);setState("loading");controller.current?.abort();const selected=new AbortController();controller.current=selected;const own=++epoch.current;
   try{await work(selected.signal,own);}catch(error){if(active(own)){clearPrivate();setState(error instanceof ProfileNonceStorageError?"storage_unavailable":error instanceof GuestHubBrowserError?error.state:"unavailable");}}
@@ -34,6 +59,7 @@ export function GuestHubProfileForm({locale,linkId,onClose}:{locale:AppLocale;li
  const confirm=()=>{if(!review||busyRef.current)return;const checked=review;void perform(async(signal,own)=>{
   if(nonce.current&&nonce.current!==checked.idempotencyKey)throw new GuestHubBrowserError("uncertain");writeCommandNonce(key,checked.idempotencyKey);if(readCommandNonce(key)!==checked.idempotencyKey)throw new ProfileNonceStorageError();nonce.current=checked.idempotencyKey;setPending(true);setUnrecorded(false);clearPrivate();
   const receipt=guestHubProfileReceiptSchema.parse(await guestHubRequest(path+"admit",{idempotencyKey:checked.idempotencyKey,values:checked.values,acknowledged:checked.acknowledged,reviewFingerprint:checked.reviewFingerprint},signal));if(receipt.linkId!==linkId||receipt.idempotencyKey!==checked.idempotencyKey)throw new GuestHubBrowserError("uncertain");if(!active(own))return;clearCommandNonce(key,checked.idempotencyKey);nonce.current=null;setPending(false);setUnrecorded(false);setNotice("saved");await load(signal,own);
+  if (active(own)) refreshCheckIn("PROFILE");
  });};
  const locked=busy||Boolean(pending&&!unrecorded),field=(name:keyof GuestHubProfileValues)=>values[name]??"";
  return <section className="resource-form guest-profile-form" data-testid="guest-profile-form" aria-busy={busy}>
