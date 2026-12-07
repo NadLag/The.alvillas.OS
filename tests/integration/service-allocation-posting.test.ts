@@ -24,6 +24,7 @@ import {postEmployeeCompensationSettlement,voidEmployeeCompensationSettlement} f
 import {getOwnerLedger} from "@/modules/finance/application/owner-ledger-service";
 import {getOwnerMoneyMovements} from "@/modules/owner-portal/application/owner-money-movements";
 import {ownerPortalActorContextFromSession} from "@/modules/owner-portal/application/owner-portal-access";
+import {OwnerMoneyMovementRepository} from "@/modules/owner-portal/infrastructure/owner-money-movement-repository";
 import {postFinancialTransfer,voidFinancialTransfer} from "@/modules/finance/application/financial-transfer-service";
 import {getCompanyLedger} from "@/modules/finance/application/company-ledger-service";
 import {getPropertyFinance} from "@/modules/finance/application/property-finance-service";
@@ -77,7 +78,7 @@ describe("native exact service allocation journals",()=>{
    preferredLocale:"en",sessionId:randomUUID(),sessionRevoked:false,securitySetupRequired:false},expires:new Date(Date.now()+3600000).toISOString()},{db});
   if(!scope)throw Error("The current scoped owner access must exist");
   const handoverActor={...f.ctx,authContext:{...await authContextForAccount(f.org,f.account.id,{db}),personId:f.person.id}};
-  const get=()=>getOwnerMoneyMovements(scope,f.property.id,{currency:"MAD"},1,{db,requestId:randomUUID()});
+  const get=(page=1)=>getOwnerMoneyMovements(scope,f.property.id,{currency:"MAD"},page,{db,requestId:randomUUID()});
   const admission=await admit(f);
   const recognized=await recognizeServiceAllocation(f.ctx,command(admission),{db});
   const initial=await get();
@@ -85,6 +86,11 @@ describe("native exact service allocation journals",()=>{
   expect(JSON.stringify(initial.movements)).not.toContain(cash.collectorPersonId);
   expect(JSON.stringify(initial.movements)).not.toContain(cash.custodyAccountId);
   expect(initial.heldFieldCash?.toJSON().amount??null).toBe(fullyAttributed?"0.07":null);
+  const emptyPage=await get(2);
+  expect(emptyPage.movements).toEqual([]);
+  expect(emptyPage.more).toBe(false);
+  expect(emptyPage.collected).toEqual(initial.collected);
+  expect(emptyPage.payable.toJSON()).toEqual(initial.payable.toJSON());
   const before=await financial(f);
   const separateProperty=await fixture();
   await expect(getOwnerMoneyMovements(scope,separateProperty.property.id,{currency:"MAD"},1,{db,requestId:randomUUID()})).rejects.toThrow();
@@ -105,7 +111,19 @@ describe("native exact service allocation journals",()=>{
   expect((await get()).heldFieldCash?.toJSON().amount??null).toBe(fullyAttributed?"0.07":null);
   await reverseServiceAllocation(f.ctx,{postingId:recognized.postingId,expectedPostingVersion:1,idempotencyKey:randomUUID(),
    reason:"Append the opposite of the original full accounting attribution"},{db});
-  expect((await get()).heldFieldCash).toBeNull();
+  const reversed=await get();
+  expect(reversed.heldFieldCash).toBeNull();
+  expect(reversed.movements.map(row=>row.amount.toJSON().amount)).toEqual([fullyAttributed?"-0.07":"-0.04",fullyAttributed?"0.07":"0.04"]);
+  expect((await get(2)).collected.map(([rail,total])=>[rail,total.toJSON().amount])).toEqual([["SERVICE_CASH","0.00"]]);
+  const movementPage=(offset:bigint)=>withTenant(db,f.org,tx=>new OwnerMoneyMovementRepository(tx,f.org).movementPage({
+   ownerId:owner.ownerId,propertyId:f.property.id,currency:"MAD",periodStart:new Date(0),periodEnd:new Date(Date.now()+86_400_000)
+  },{offset,size:1}));
+  const [oppositePage,originalPage]=await Promise.all([movementPage(0n),movementPage(1n)]);
+  expect(oppositePage.rows.map(row=>row.id)).toEqual([reversed.movements[0].id]);
+  expect(originalPage.rows.map(row=>row.id)).toEqual([reversed.movements[1].id]);
+  expect(oppositePage.more).toBe(true);
+  expect(originalPage.more).toBe(false);
+  expect(originalPage.totals).toEqual(oppositePage.totals);
   await originalRows(f,before);
   await withTenant(db,f.org,tx=>tx.ownerPortalAccess.updateMany({where:{organizationId:f.org,ownerId:owner.ownerId,userAccountId:account.id},data:{archivedAt:new Date()}}));
   await expect(get()).rejects.toThrow();

@@ -3,15 +3,18 @@ import type { TenantTransaction } from "@/platform/db/tenant";
 
 export type OwnerMoneyRail = "BOOKING_RECEIPT" | "APPLIED_GUEST_PAYMENT" | "SERVICE_CASH" | "ALVILLAS_PAYOUT";
 export type OwnerMoneyLocation = "BANK" | "CASH" | "FIELD_CASH" | "WALLET" | "CHANNEL_CLEARING" | "OTHER";
-type Row = { id: string; reference: string; occurredAt: Date; side: "DEBIT" | "CREDIT"; amount: string; rail: OwnerMoneyRail;
+type Row = { id: string; reference: string; occurredAt: Date; amount: string; rail: OwnerMoneyRail;
   reversal: boolean; location: OwnerMoneyLocation | null; reservationReference: string | null; serviceTitle: unknown };
+type RailTotal = { rail: OwnerMoneyRail; amount: string };
+type PageResult = (Row | { id: null }) & { totals: RailTotal[] };
 type CashSource = { id: string; custodyAccountId: string; transactionId: string; currency: string; amount: string };
 
 export class OwnerMoneyMovementRepository {
   constructor(private readonly tx: TenantTransaction, private readonly organizationId: string) {}
 
-  movements(input: { ownerId: string; propertyId: string; currency: string; periodStart: Date; periodEnd: Date }) {
-    return this.tx.$queryRaw<Row[]>(Prisma.sql`
+  async movementPage(input: { ownerId: string; propertyId: string; currency: string; periodStart: Date; periodEnd: Date },
+    page: { offset: bigint; size: number }) {
+    const result = await this.tx.$queryRaw<PageResult[]>(Prisma.sql`
       WITH owner_posting AS (
         SELECT p.id, p.side, p.amount, p.bucket, p.dimensions, journal.reference,
           journal.occurred_at, journal.reverses_transaction_id IS NOT NULL AS reversal,
@@ -60,10 +63,22 @@ export class OwnerMoneyMovementRepository {
               AND receipt.property_id=${input.propertyId}::uuid AND receipt.currency=${input.currency}
           ) THEN 'SERVICE_CASH'
         END AS rail FROM owner_posting p
+      ), eligible AS (
+        SELECT line.*, CASE WHEN (line.rail='ALVILLAS_PAYOUT' AND line.side='DEBIT') OR
+          (line.rail<>'ALVILLAS_PAYOUT' AND line.side='CREDIT') THEN line.amount ELSE -line.amount END AS signed_amount
+        FROM classified line WHERE line.rail IS NOT NULL
+      ), rail_total AS (
+        SELECT rail, sum(signed_amount)::text AS amount, max(occurred_at) AS latest
+        FROM eligible GROUP BY rail
+      ), totals AS (
+        SELECT coalesce(jsonb_agg(jsonb_build_object('rail',rail,'amount',amount) ORDER BY latest DESC,rail),'[]'::jsonb) AS rails
+        FROM rail_total
+      ), visible AS (
+        SELECT * FROM eligible ORDER BY occurred_at DESC,id DESC OFFSET ${page.offset} LIMIT ${page.size + 1}
       )
-      SELECT line.id,line.reference,line.occurred_at AS "occurredAt",line.side,line.amount::text,line.rail,line.reversal,physical.location,
-        reservation.reference AS "reservationReference", service_order.title_translations AS "serviceTitle"
-      FROM classified line
+      SELECT line.id,line.reference,line.occurred_at AS "occurredAt",line.signed_amount::text AS amount,line.rail,line.reversal,physical.location,
+        reservation.reference AS "reservationReference", service_order.title_translations AS "serviceTitle", totals.rails AS totals
+      FROM totals LEFT JOIN visible line ON true
       LEFT JOIN guest_payment_receipt guest_receipt ON line.rail='APPLIED_GUEST_PAYMENT'
         AND guest_receipt.organization_id=${this.organizationId}::uuid AND guest_receipt.property_id=${input.propertyId}::uuid
         AND guest_receipt.currency=${input.currency} AND guest_receipt.transaction_id::text=line.dimensions->>'original_transaction_id'
@@ -126,7 +141,13 @@ export class OwnerMoneyMovementRepository {
             ) location
           )
       ) physical ON true
-      WHERE line.rail IS NOT NULL ORDER BY line.occurred_at DESC,line.id DESC`);
+      ORDER BY line.occurred_at DESC,line.id DESC`);
+    const rows = result.flatMap(row => {
+      if (row.id === null) return [];
+      const { id, reference, occurredAt, amount, rail, reversal, location, reservationReference, serviceTitle } = row;
+      return [{ id, reference, occurredAt, amount, rail, reversal, location, reservationReference, serviceTitle }];
+    });
+    return { rows: rows.slice(0, page.size), more: rows.length > page.size, totals: result[0]?.totals ?? [] };
   }
 
   attributedCashSources(input: { ownerId: string; propertyId: string; currency: string; periodEnd: Date }) {

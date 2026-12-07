@@ -6,6 +6,8 @@ import { CashCustodyRepository } from "@/modules/finance/infrastructure/cash-cus
 import { OwnerMoneyMovementRepository, type OwnerMoneyRail } from "../infrastructure/owner-money-movement-repository";
 import { readOwnerStatement } from "./owner-portal-service";
 
+const movementsPerPage = 40;
+
 export async function getOwnerMoneyMovements(
   ctx: Parameters<typeof readOwnerStatement>[0], propertyId: string, period: Parameters<typeof readOwnerStatement>[2],
   page: number, deps: Parameters<typeof readOwnerStatement>[3] = {}
@@ -20,10 +22,13 @@ export async function readOwnerMoneyMovementSnapshot(
   const sources = new OwnerMoneyMovementRepository(tx, organizationId);
   const scope = { ownerId: statement.ownerId, propertyId: statement.propertyId, currency: statement.currency,
     periodStart: statement.periodStart, periodEnd: statement.periodEnd };
-  const [rows, cashSources] = await Promise.all([sources.movements(scope), sources.attributedCashSources(scope)]);
+  const [history, cashSources] = await Promise.all([
+    sources.movementPage(scope, { size: movementsPerPage, offset: BigInt(page - 1) * BigInt(movementsPerPage) }),
+    sources.attributedCashSources(scope)
+  ]);
   const custody = new CashCustodyRepository(tx, organizationId);
   const cashBalances = await custody.handoverBalances(cashSources, scope.periodEnd);
-  const totals = new Map<OwnerMoneyRail, Money>();
+  const totals = new Map<OwnerMoneyRail, Money>(history.totals.map(row => [row.rail, Money.of(row.amount, statement.currency)]));
   const zero = Money.zero(statement.currency);
   const originalCash = new Map(cashSources.map(source => [source.id, Money.of(source.amount, statement.currency)]));
   const amounts = cashBalances.map(row => ({ original: originalCash.get(row.id)!, balance: Money.of(row.amount, statement.currency) }));
@@ -32,17 +37,13 @@ export async function readOwnerMoneyMovementSnapshot(
   const buckets = statement.bucketTotals;
   const allocated = buckets.OWNER_REVENUE.add(buckets.OWNER_SERVICES).add(buckets.REIMBURSEMENT);
   const charges = zero.subtract(buckets.OWNER_EXPENSE.add(buckets.COMMISSION).add(buckets.OTA_FEE));
-  const movements = rows.map(row => {
-    const money = Money.of(row.amount, statement.currency);
-    const positive = row.rail === "ALVILLAS_PAYOUT" ? row.side === "DEBIT" : row.side === "CREDIT";
-    const amount = positive ? money : zero.subtract(money);
-    totals.set(row.rail, (totals.get(row.rail) ?? zero).add(amount));
+  const movements = history.rows.map(row => {
     const service = localizedTextSchema.safeParse(row.serviceTitle);
     return { id: row.id, reference: row.reference, occurredAt: row.occurredAt, rail: row.rail, reversal: row.reversal, location: row.location,
-      reservationReference: row.reservationReference, serviceTitle: service.success ? service.data : null, amount };
+      reservationReference: row.reservationReference, serviceTitle: service.success ? service.data : null, amount: Money.of(row.amount, statement.currency) };
   });
   return { propertyName: statement.propertyName, from: statement.fromOn, to: statement.toOn, timezone: statement.timezone,
     currency: statement.currency, currencies: statement.currencies, payable: statement.closingBalance, allocated, charges, heldFieldCash,
     payments: totals.get("ALVILLAS_PAYOUT") ?? zero, collected: [...totals].filter(([rail]) => rail !== "ALVILLAS_PAYOUT"),
-    movements: movements.slice((page - 1) * 40, page * 40), more: movements.length > page * 40 };
+    movements, more: history.more };
 }
