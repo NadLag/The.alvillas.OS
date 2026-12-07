@@ -5,7 +5,7 @@ import {accountActorContextFromSession,type AccountActorContext} from "@/platfor
 import {isSameOriginContentType} from "@/platform/http/same-origin";
 import {readBoundedJsonRequest} from "@/platform/http/read-exact-response";
 import {captureException} from "@/platform/observability/sentry";
-import { InventoryCatalogRateLimitError } from "../domain/catalog-errors";
+import { InventoryCatalogConfigurationUnavailableError, InventoryCatalogRateLimitError } from "../domain/catalog-errors";
 import {InventoryItemAccessError,InventoryItemConflictError,InventoryItemDefinitionError,InventoryItemStockHeldError} from "../domain/item-catalog";
 export const inventoryPrivateHeaders={"Cache-Control":"private, no-store","Referrer-Policy":"no-referrer",Vary:"Cookie, Origin"};
 export const inventoryItemHttp=(request:NextRequest,work:(actor:AccountActorContext,input:unknown,requestId:string)=>Promise<unknown>)=>inventoryCatalogHttp(request,work);
@@ -25,6 +25,7 @@ export async function inventoryCatalogHttp(request:NextRequest,work:(actor:Accou
     });
   }
   if(error instanceof InventoryItemConflictError)return failure("conflict",409);
+  if(error instanceof InventoryCatalogConfigurationUnavailableError)return failure("configuration_unavailable",409);
   if(error instanceof InventoryItemStockHeldError)return failure("stock_held",409);
   if(error instanceof InventoryItemDefinitionError||error instanceof ZodError)return failure("validation",400);
   try{await captureException(new Error("Private inventory catalog request unavailable"),{source:"api",requestId,tags:{feature}});}catch{/* Preserve the private failure response if telemetry is unavailable. */}
