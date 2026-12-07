@@ -54,7 +54,7 @@ export const changeReservationSchema = z.object({
   }
 });
 export const blockInputSchema = z.object({ propertyId: z.uuid(), kind: z.enum(["OWNER", "MAINTENANCE"]), checkIn: stayDateSchema, checkOut: stayDateSchema, reason: z.string().trim().min(3).max(500), idempotencyKey: z.uuid() }).refine(value => value.checkOut > value.checkIn);
-export const calendarQuerySchema = z.object({ start: stayDateSchema, end: stayDateSchema, propertyId: z.uuid().optional(), page: z.coerce.number().int().min(1).default(1), feedPage: z.coerce.number().int().min(1).default(1) }).refine(v => v.end > v.start && (Date.parse(v.end) - Date.parse(v.start)) / 86400000 <= 93);
+export const calendarQuerySchema = z.object({ start: stayDateSchema, end: stayDateSchema, propertyId: z.uuid().optional(), exceptionId: z.uuid().optional(), page: z.coerce.number().int().min(1).default(1), feedPage: z.coerce.number().int().min(1).default(1) }).refine(v => v.end > v.start && (Date.parse(v.end) - Date.parse(v.start)) / 86400000 <= 93);
 export function sameGuest(left: string | null, right: string | null): boolean {
   return Boolean(left && right && left.normalize("NFKC").trim().toLocaleLowerCase() === right.normalize("NFKC").trim().toLocaleLowerCase());
 }

@@ -4,6 +4,7 @@ import { operationManagement } from "@/modules/reservations/application/operatio
 import { getCommandFinance } from "@/modules/finance/application/command-center-finance";
 import { commandExceptionsPage } from "@/platform/command-center/exceptions";
 import { getCommandCenterToday } from "@/modules/reservations/application/command-center-today";
+import { getReservationWorkspace } from "@/modules/reservations/application/reservation-management-service";
 import { tickScheduledReports } from "@/modules/finance/application/scheduled-report-job";
 import { ScheduledReportRepository } from "@/modules/finance/infrastructure/scheduled-report-repository";
 import { notificationDestination } from "@/platform/notifications/notification";
@@ -222,18 +223,37 @@ describe("actual property-attributed finance and immutable mortgage history",()=
  it("reads only open authorized booking conflicts and failed syncs in Command Center", async () => {
    const f = await fixture(), other = await fixture();
    const actor = { ...await grantPerformanceReports(f), personId: f.person.id };
-   await withTenant(db, f.org, async tx => {
+   const sources = await withTenant(db, f.org, async tx => {
      const source = { organizationId: f.org, propertyId: f.property.id, details: { private: "Private feed URL" } };
+     const linked = await tx.reservation.create({ data: { organizationId: f.org, propertyId: f.property.id, reference: randomUUID(),
+       source: "DIRECT", status: "CONFIRMED", guestName: "Original imported guest", checkIn: new Date("2026-03-09"), checkOut: new Date("2026-03-10"),
+       nights: 1, idempotencyKey: randomUUID() } });
+     const review = await tx.reservationException.create({ data: { ...source, reservationId: linked.id, kind: "MISSING_FEED_ENTRY",
+       key: randomUUID(), createdAt: new Date("2021-01-01") } });
      await tx.reservationException.createMany({ data: [
        { ...source, kind: "DOUBLE_BOOKING", key: randomUUID() },
        { ...source, kind: "FEED_SYNC_FAILED", key: randomUUID() },
        { ...source, kind: "DOUBLE_BOOKING", status: "RESOLVED", key: randomUUID() }
      ] });
+     return { review, linked };
    });
    const conflicts = await commandExceptionsPage(actor, { kind: "conflicts" }, db);
-   expect(conflicts).toMatchObject({ state: "ready", items: [{ kind: "DOUBLE_BOOKING", propertyName: f.property.name }] });
+   expect(conflicts).toMatchObject({ state: "ready", kind: "conflicts", next: null });
+   if (conflicts.state !== "ready" || conflicts.kind !== "conflicts") throw Error("Expected the authorized conflicts page");
+   expect(conflicts.items).toHaveLength(2);
+   expect(conflicts.items.find(row => row.kind === "DOUBLE_BOOKING")).toMatchObject({ propertyName: f.property.name });
+   expect(conflicts.items.find(row => row.id === sources.review.id)).toMatchObject({ kind: "MISSING_FEED_ENTRY", reservationId: sources.linked.id });
    expect(JSON.stringify(conflicts)).not.toContain("Private feed URL");
    expect(await commandExceptionsPage(actor, { kind: "sync" }, db)).toMatchObject({ state: "ready", items: [{ kind: "FEED_SYNC_FAILED" }] });
+   const calendar = { start: "2026-03-01", end: "2026-04-01", propertyId: f.property.id, exceptionId: sources.review.id };
+   expect((await getReservationWorkspace(actor, calendar, { db })).exceptions).toMatchObject([
+     { id: sources.review.id, kind: "MISSING_FEED_ENTRY", reservationId: sources.linked.id }
+   ]);
+   expect((await getReservationWorkspace(actor, { ...calendar, propertyId: other.property.id }, { db })).exceptions).toEqual([]);
+   const peer = { ...await grantPerformanceReports(other), personId: other.person.id };
+   expect((await getReservationWorkspace(peer, calendar, { db })).exceptions).toEqual([]);
+   await withTenant(db, f.org, tx => tx.reservationException.update({ where: { id: sources.review.id }, data: { status: "RESOLVED" } }));
+   expect((await getReservationWorkspace(actor, calendar, { db })).exceptions).toEqual([]);
    expect(await commandExceptionsPage({ ...other.ctx, personId: other.person.id }, { kind: "conflicts" }, db)).toEqual({ state: "denied" });
    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.grant.id }, data: { archivedAt: new Date() } }));
    expect(await commandExceptionsPage(actor, { kind: "conflicts" }, db)).toEqual({ state: "denied" });

@@ -71,7 +71,10 @@ export default async function ExceptionsPage({ params, searchParams }: {
           <li className="resource-row" key={row.id}><Link href={base + "/maintenance/issues/" + row.id}>{row.title}</Link></li>)}</ul> : null}
         {page.kind === "conflicts" || page.kind === "sync" ? <ul className="resource-list">{page.items.map(row =>
           <li className="resource-row" key={row.id}>
-            <Link href={row.reservationId ? base + "/reservations/" + row.reservationId : base + "/reservations/calendar?property=" + row.propertyId}>
+            <Link href={page.kind === "conflicts" && row.reservationId && ["DOUBLE_BOOKING", "BLOCK_OVERLAP"].includes(row.kind)
+              ? base + "/reservations/" + row.reservationId
+              : base + "/reservations/calendar?" + new URLSearchParams({ property: row.propertyId, exception: row.id }).toString()
+                + (page.kind === "sync" ? "#reservation-sync-health" : "#reservation-exception-" + row.id)}>
               {reservations("exceptionKinds." + row.kind)}
             </Link>
             {row.propertyName ? <span>{row.propertyName}</span> : null}

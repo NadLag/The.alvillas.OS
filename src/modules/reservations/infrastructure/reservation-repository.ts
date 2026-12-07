@@ -774,14 +774,14 @@ export class ReservationRepository {
   createBatch(data: { propertyId: string; source: string; contentHash: string; idempotencyKey: string; imported: number; modified: number; duplicates: number }, actorId: string) {
     return this.tx.reservationImportBatch.create({ data: { organizationId: this.organizationId, ...data, createdBy: actorId } });
   }
-  async workspace(propertyIds: string[], start: Date, end: Date, page: number, visibility: Prisma.ReservationWhereInput = {}, propertyWideIds: string[] = propertyIds, feedPage = 1) {
+  async workspace(propertyIds: string[], start: Date, end: Date, page: number, visibility: Prisma.ReservationWhereInput = {}, propertyWideIds: string[] = propertyIds, feedPage = 1, exceptionId?: string) {
     const where = { organizationId: this.organizationId, propertyId: { in: propertyIds }, archivedAt: null, checkIn: { lt: end }, checkOut: { gt: start }, AND: visibility };
     const [reservations, total, blocks, feeds, exceptions, batches, blockTotal, feedTotal] = await Promise.all([
       this.tx.reservation.findMany({ where, orderBy: [{ checkIn: "asc" }, { id: "asc" }], skip: (page - 1) * 50, take: 50, include: { property: { select: { name: true, timezone: true, city: true, cityId: true, region: true, regionId: true } } } }),
       this.tx.reservation.count({ where }),
       this.tx.calendarBlock.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds }, archivedAt: null, checkIn: { lt: end }, checkOut: { gt: start }, status: "ACTIVE" }, orderBy: [{ checkIn: "asc" }, { id: "asc" }], skip: (page - 1) * 50, take: 50 }),
       this.tx.reservationFeed.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds }, archivedAt: null }, select: { id: true, propertyId: true, source: true, name: true, enabled: true, lastSuccessAt: true, nextSyncAt: true, lastAttemptAt: true, consecutiveFailures: true, lastError: true, channel: { select: { status: true, importEnabled: true, syncMode: true } } }, orderBy: [{ name: "asc" }, { id: "asc" }], skip: (feedPage - 1) * 50, take: 50 }),
-      this.tx.reservationException.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyIds }, status: "OPEN", OR: [{ reservationId: null, propertyId: { in: propertyWideIds } }, { linkedreservationId: { is: visibility } }] }, orderBy: { createdAt: "desc" }, take: 100 }),
+      this.tx.reservationException.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyIds }, status: "OPEN", id: exceptionId, OR: [{ reservationId: null, propertyId: { in: propertyWideIds } }, { linkedreservationId: { is: visibility } }] }, orderBy: { createdAt: "desc" }, take: exceptionId ? 1 : 100 }),
       this.tx.reservationImportBatch.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds } }, orderBy: { createdAt: "desc" }, take: 10 }),
       this.tx.calendarBlock.count({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds }, archivedAt: null, status: "ACTIVE", checkIn: { lt: end }, checkOut: { gt: start } } }),
       this.tx.reservationFeed.count({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds }, archivedAt: null } })
