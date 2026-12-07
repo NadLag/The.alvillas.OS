@@ -1,18 +1,8 @@
 import { Prisma } from "@prisma/client";
+import { ownerPropertyAccessRows } from "@/platform/authz/owner-property-access-repository";
 import { OwnerStatementRepository } from "@/platform/ledger/owner-statement-repository";
 import type { RawOwnerLedgerPosting } from "@/modules/owner-portal/domain/owner-statement";
 import { LedgerCalendarRepository } from "@/platform/ledger/ledger-calendar-repository";
-
-type OwnerPropertyRow = {
-  ownerId: string;
-  ownerName: string;
-  propertyId: string;
-  propertyName: string;
-  city: string;
-  shareBps: number;
-  canViewFinances: boolean;
-};
-
 
 function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
@@ -24,7 +14,7 @@ export class OwnerPortalRepository extends LedgerCalendarRepository {
     propertyIds: string[];
     financialPropertyIds: string[];
   }> {
-    const rows = await this.ownerPropertyAccessRows(userAccountId);
+    const rows = await ownerPropertyAccessRows(this.tx, this.organizationId, userAccountId);
 
     return {
       ownerIds: unique(rows.map((row) => row.ownerId)),
@@ -33,16 +23,16 @@ export class OwnerPortalRepository extends LedgerCalendarRepository {
     };
   }
 
-  async listOwnerProperties(userAccountId: string): Promise<OwnerPropertyRow[]> {
-    return this.ownerPropertyAccessRows(userAccountId);
+  async listOwnerProperties(userAccountId: string) {
+    return ownerPropertyAccessRows(this.tx, this.organizationId, userAccountId);
   }
 
   async findOwnerPropertyAccess(
     userAccountId: string,
     propertyId: string,
     financialOnly = false
-  ): Promise<OwnerPropertyRow | null> {
-    const rows = await this.ownerPropertyAccessRows(userAccountId, propertyId, financialOnly);
+  ) {
+    const rows = await ownerPropertyAccessRows(this.tx, this.organizationId, userAccountId, propertyId, financialOnly);
     return rows.find((row) => row.propertyId === propertyId) ?? null;
   }
 
@@ -98,19 +88,4 @@ export class OwnerPortalRepository extends LedgerCalendarRepository {
     });
   }
 
-  private ownerPropertyAccessRows(userAccountId: string, propertyId?: string, financialOnly = false) {
-    const target = propertyId ? Prisma.sql`AND p.id = ${propertyId}::uuid` : Prisma.empty;
-    const capability = financialOnly ? Prisma.sql`AND access.can_view_finances` : Prisma.empty;
-    return this.tx.$queryRaw<OwnerPropertyRow[]>(Prisma.sql`
-      SELECT o.id AS "ownerId", o.display_name AS "ownerName", p.id AS "propertyId", p.name AS "propertyName",
-        p.city, link.share_bps AS "shareBps", access.can_view_finances AS "canViewFinances"
-      FROM active_owner_portal_access access
-      JOIN owner o ON o.organization_id = access.organization_id AND o.id = access.owner_id
-      JOIN property_owner link ON link.organization_id = access.organization_id AND link.owner_id = access.owner_id
-        AND link.archived_at IS NULL
-      JOIN property p ON p.organization_id = link.organization_id AND p.id = link.property_id AND p.archived_at IS NULL
-      WHERE access.organization_id = ${this.organizationId}::uuid AND access.user_account_id = ${userAccountId}::uuid
-        ${target} ${capability}
-      ORDER BY p.name, access.created_at, o.id, p.id`);
-  }
 }

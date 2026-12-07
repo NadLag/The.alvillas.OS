@@ -1337,7 +1337,9 @@
     "documents": {
       "title": "Documents",
       "back": "Retour au logement",
-      "open": "Ouvrir les archives privées",
+      "more": "Autres documents",
+      "reload": "Recharger les documents",
+      "download": "Télécharger {fileName}",
       "empty": "Aucun document n’est accessible avec vos droits."
     },
     "approvals": {
@@ -5348,6 +5350,10 @@
     "reload": "Recharger l’accès",
     "newDocument": "Archiver un document",
     "saveOriginal": "Archiver le fichier original",
+    "ownerPortalAudience": "Accès à cette version dans le portail propriétaire",
+    "ownerPortalAudience_private": "Conserver dans les archives internes",
+    "ownerPortalAudience_OWNER": "Partager avec le propriétaire",
+    "ownerPortalAudience_OWNER_AND_REPRESENTATIVES": "Partager avec le propriétaire et ses représentants autorisés",
     "originalFile": "Fichier original",
     "language": "Langue du document",
     "language_en": "English",

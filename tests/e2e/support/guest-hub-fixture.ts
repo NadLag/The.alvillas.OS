@@ -3,7 +3,7 @@ import {promisify} from "node:util";
 import {resolve} from "node:path";
 import {readFile} from "node:fs/promises";
 import {z} from "zod";
-import {expect,type BrowserContext,type Page,type Request} from "@playwright/test";
+import {expect,type BrowserContext,type Page,type Request,type Response} from "@playwright/test";
 import {guestHubLinkPolicySchema} from "@/modules/guest-hub/domain/guest-hub-policy";
 import {guestHubWorkspaceSchema} from "@/modules/guest-hub/domain/guest-hub-contract";
 import {forwardBrowserPostOnce} from "./forward-browser-post";
@@ -28,13 +28,27 @@ export async function retainNativeGuestHubResponses(context:BrowserContext){
  await context.route("**/api/guest-hub/**",async route=>{
   const request=route.request(),target=new URL(request.url());if(request.method()!=="POST"||!["localhost","127.0.0.1"].includes(target.hostname))throw Error("Observed owned Guest Hub POST required");
   let body:Buffer=Buffer.alloc(0),headers:Record<string,string>={};
-  const status=await forwardBrowserPostOnce({url:()=>request.url(),method:()=>request.method(),postDataBuffer:()=>request.postDataBuffer(),allHeaders:async()=>({...await request.allHeaders(),"accept-encoding":"identity"})},(bytes,actual)=>{body=bytes;headers=Object.fromEntries(Object.entries(actual).filter(([key,value])=>value!==undefined&&!["connection","keep-alive","transfer-encoding","content-length","content-encoding"].includes(key)).map(([key,value])=>[key,Array.isArray(value)?value.join("\n"):String(value)]));});
+  const completionTimeout=target.pathname.includes("/identity-documents/")&&target.pathname.endsWith("/complete")?90_000:undefined;
+  const status=await forwardBrowserPostOnce({url:()=>request.url(),method:()=>request.method(),postDataBuffer:()=>request.postDataBuffer(),allHeaders:async()=>({...await request.allHeaders(),"accept-encoding":"identity"})},(bytes,actual)=>{body=bytes;headers=Object.fromEntries(Object.entries(actual).filter(([key,value])=>value!==undefined&&!["connection","keep-alive","transfer-encoding","content-length","content-encoding"].includes(key)).map(([key,value])=>[key,Array.isArray(value)?value.join("\n"):String(value)]));},completionTimeout);
   nativeResponses.set(request,{status,body});await route.fulfill({status,headers,body});
  });
  retainedContexts.add(context);
 }
 /** Page-level loss/race handlers retain precedence; ordinary replies use the exact original native bytes. */
 export async function nativeGuestHubResponse(page:Page,path:string){
- const response=await page.waitForResponse(value=>new URL(value.url()).pathname==="/api/guest-hub/"+path&&value.request().method()==="POST",{timeout:30000}),retained=nativeResponses.get(response.request());if(retained)expect(retained.status).toBe(response.status());
+ const response=await page.waitForResponse(value=>new URL(value.url()).pathname==="/api/guest-hub/"+path&&value.request().method()==="POST",{timeout:30000});
+ return retainedGuestHubResponse(response);
+}
+
+/** Resume transfers finish sending their original parts before requesting publication. */
+export async function nativeGuestHubPublicationAfterParts(page:Page,path:string){
+ const request=await page.waitForRequest(value=>new URL(value.url()).pathname==="/api/guest-hub/"+path&&value.method()==="POST",{timeout:90_000});
+ const response=await request.response();
+ if(!response)throw new Error("The original Guest Hub publication request did not return an acknowledgement");
+ return retainedGuestHubResponse(response);
+}
+
+function retainedGuestHubResponse(response:Response){
+ const retained=nativeResponses.get(response.request());if(retained)expect(retained.status).toBe(response.status());
  return{status:()=>response.status(),headers:()=>response.headers(),json:async():Promise<unknown>=>retained?JSON.parse(retained.body.toString("utf8"))as unknown:await response.json()as unknown};
 }

@@ -506,7 +506,9 @@ jobs:
         id: deploy
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          deployment_output="$(vercel deploy --prebuilt --yes --target=preview --scope "$VERCEL_ORG_ID" --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main)"
+          deployment_output="$(vercel deploy --prebuilt --archive=tgz --yes --target=preview --scope "$VERCEL_ORG_ID" \
+            --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main \
+            --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main)"
           deployment_url="$(DEPLOYMENT_OUTPUT="$deployment_output" node --input-type=module -e '
             const output = process.env.DEPLOYMENT_OUTPUT ?? "";
             const urls = [...output.matchAll(/https:\/\/[a-z0-9.-]+\.vercel\.app/g)].map((match) => match[0]);

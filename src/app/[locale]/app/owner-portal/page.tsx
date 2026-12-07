@@ -97,7 +97,11 @@ export default async function OwnerPortalPage({
               <Link className="secondary-button" href={`/${appLocale}/app/owner-portal/properties/${property.propertyId}/reservations`}>
                 {t("reservationList.title")}
               </Link>
-              ) : null}
+              ) : (
+              <Link className="secondary-button" href={`/${appLocale}/app/owner-portal/properties/${property.propertyId}/documents`}>
+                {t("documents.title")}
+              </Link>
+              )}
               </li>
             ))}
           </ul>
