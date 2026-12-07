@@ -305,12 +305,8 @@ jobs:
           APP_URL: http://localhost:3000
       - name: Run the assigned browser tests
         run: |
-          if [ "$CI_BROWSER_PROJECT" = "field-mobile" ]; then
-            node scripts/ci/plan-field-mobile-shards.mjs
-            npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project "$CI_BROWSER_PROJECT" --test-list ci-evidence/field-mobile-files.txt
-          else
-            npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project "$CI_BROWSER_PROJECT" --shard "$CI_BROWSER_SHARD/2"
-          fi
+            node scripts/ci/plan-browser-shards.mjs
+            npm run test:e2e -- --retries=0 --config playwright.ci.config.ts --project "$CI_BROWSER_PROJECT" --test-list ci-evidence/browser-files.txt
         env:
           PLAYWRIGHT_PRODUCTION: "1"
           NODE_ENV: production
