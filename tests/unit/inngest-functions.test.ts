@@ -137,6 +137,12 @@ describe("Inngest signed outbox dispatcher", () => {
     for (const [method, handler] of [["GET", GET], ["PUT", PUT], ["POST", POST]] as const) {
       expect((await handler(new NextRequest("http://localhost:3000/api/inngest", { method }), {})).status).toBe(404);
     }
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("VERCEL_TARGET_ENV", "production");
+    vi.stubEnv("INNGEST_ENV", "production");
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("PLAYWRIGHT_PRODUCTION", "1");
+    expect((await POST(new NextRequest("http://localhost:3000/api/inngest", { method: "POST" }), {})).status).toBe(404);
   });
 
   it("checkpoints slow property batches and retries only the property that failed", async () => {

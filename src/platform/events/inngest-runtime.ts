@@ -1,12 +1,16 @@
 type InngestEnv = Record<string, string | undefined>;
 
 export function inngestRuntime(env: InngestEnv = process.env) {
+  const hostedDeployment = env.VERCEL_ENV === "preview" || env.VERCEL_ENV === "production";
+  const localExecution = env.NODE_ENV === "development" || env.NODE_ENV === "test" || env.PLAYWRIGHT_PRODUCTION === "1";
+  if (hostedDeployment && localExecution) return "disabled";
   if (env.VERCEL_ENV === "preview") {
     return env.VERCEL_GIT_COMMIT_REF === "main" && env.INNGEST_ENV === "staging" &&
       (!env.VERCEL_TARGET_ENV || env.VERCEL_TARGET_ENV === "preview") ? "hosted" : "disabled";
   }
   if (env.VERCEL_ENV === "production") {
-    return env.INNGEST_ENV === "production" ? "hosted" : "disabled";
+    return env.INNGEST_ENV === "production" &&
+      (!env.VERCEL_TARGET_ENV || env.VERCEL_TARGET_ENV === "production") ? "hosted" : "disabled";
   }
   return "local";
 }

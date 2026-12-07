@@ -89,7 +89,11 @@ describe("Inngest outbox forwarding", () => {
       { ...staging, VERCEL_GIT_COMMIT_REF: "qa-test" },
       { ...staging, VERCEL_TARGET_ENV: "qa-acceptance" },
       { ...staging, INNGEST_ENV: "production" },
-      { ...staging, VERCEL_ENV: "production" }
+      { ...staging, VERCEL_ENV: "production" },
+      { ...staging, NODE_ENV: "development" },
+      { VERCEL_ENV: "production", INNGEST_ENV: "production", VERCEL_TARGET_ENV: "qa-acceptance" },
+      { VERCEL_ENV: "production", INNGEST_ENV: "production", NODE_ENV: "test" },
+      { VERCEL_ENV: "production", INNGEST_ENV: "production", NODE_ENV: "production", PLAYWRIGHT_PRODUCTION: "1" }
     ]) {
       expect(() => createInngestOutboxHandler({ ...env, INNGEST_EVENT_KEY: "cloud-fixture" }, transport)).toThrow(InngestConfigurationError);
     }
