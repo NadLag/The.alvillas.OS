@@ -22,9 +22,11 @@ const event = {
   updatedAt: new Date("2026-10-11T00:00:00.000Z")
 };
 
+const staging = { VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
+
 describe("Inngest outbox forwarding", () => {
   it("requires an event key", () => {
-    expect(() => createInngestOutboxHandler({})).toThrow(InngestConfigurationError);
+    expect(() => createInngestOutboxHandler(staging)).toThrow(InngestConfigurationError);
   });
 
   it("posts outbox events to the Inngest Event API", async () => {
@@ -38,9 +40,8 @@ describe("Inngest outbox forwarding", () => {
     );
     const handler = createInngestOutboxHandler(
       {
-        INNGEST_EVENT_KEY: "event-key",
-        INNGEST_EVENT_URL: "https://inn.gs",
-        INNGEST_ENV: "staging"
+        ...staging,
+        INNGEST_EVENT_KEY: "event-key"
       },
       transport
     );
@@ -70,6 +71,29 @@ describe("Inngest outbox forwarding", () => {
       ts: new Date("2026-10-11T00:00:00.000Z").getTime()
     });
     expect((JSON.parse(transportCall?.[1].body) as { data: unknown }).data).toEqual({ organizationId: event.organizationId, outboxEventId: event.id });
+  });
+
+  it("uses only loopback in development or CI even when inherited cloud credentials exist", async () => {
+    const transport = vi.fn<InngestTransport>(() => Promise.resolve({
+      ok: true, status: 200, json: () => Promise.resolve({ ids: ["local_ack"], status: 200 }), text: () => Promise.resolve("")
+    }));
+    const inherited = { INNGEST_EVENT_KEY: "cloud-fixture", INNGEST_ENV: "production" };
+    await createInngestOutboxHandler(inherited, transport)(event);
+    expect(transport).toHaveBeenCalledWith("http://127.0.0.1:8288/e/local", expect.objectContaining({
+      redirect: "error", headers: { "Content-Type": "application/json" }
+    }));
+    for (const origin of ["https://inn.gs", "http://127.0.0.1.example.com:8288", "http://127.0.0.1:8288/another-path"]) {
+      expect(() => createInngestOutboxHandler({ ...inherited, INNGEST_BASE_URL: origin }, transport)).toThrow(InngestConfigurationError);
+    }
+    for (const env of [
+      { ...staging, VERCEL_GIT_COMMIT_REF: "qa-test" },
+      { ...staging, VERCEL_TARGET_ENV: "qa-acceptance" },
+      { ...staging, INNGEST_ENV: "production" },
+      { ...staging, VERCEL_ENV: "production" }
+    ]) {
+      expect(() => createInngestOutboxHandler({ ...env, INNGEST_EVENT_KEY: "cloud-fixture" }, transport)).toThrow(InngestConfigurationError);
+    }
+    expect(transport).toHaveBeenCalledOnce();
   });
 
   it("scopes duplicate keys to the immutable tenant event and excludes payload secrets and forged references", async () => {
@@ -103,6 +127,8 @@ describe("Inngest outbox forwarding", () => {
     const handlers = createInngestOutboxHandlers({ INNGEST_EVENT_KEY: "event-key" }, transport);
 
     await expect(handlers["*"]?.(event)).resolves.toBeUndefined();
+    expect(transport).toHaveBeenCalledOnce();
+    await expect(handlers["alvillas/outbox.dispatch.requested"]?.(event)).resolves.toBeUndefined();
     expect(transport).toHaveBeenCalledOnce();
   });
 });

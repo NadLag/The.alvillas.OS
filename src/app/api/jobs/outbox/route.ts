@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
 import { createInngestOutboxHandlers, InngestConfigurationError } from "@/platform/events/inngest";
+import { inngestRuntime } from "@/platform/events/inngest-runtime";
 import {
   dispatchOutboxBatch,
   dispatchOutboxForAllOrganizations
@@ -43,6 +44,7 @@ function authorized(request: NextRequest, signingKey: string | undefined): boole
 export async function POST(request: NextRequest) {
   const env = readEnv();
   const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
+  if (inngestRuntime(env) === "disabled") return new NextResponse(null, { status: 404 });
 
   if (!authorized(request, env.INNGEST_SIGNING_KEY)) {
     logger.warn("outbox job unauthorized", { requestId });

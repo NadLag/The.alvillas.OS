@@ -726,7 +726,12 @@ export class ReservationRepository {
   syncRun(feedId: string, status: string, counts: { imported: number; modified: number; suspected: number }, errorCode: string | null, actorId: string | null) {
     return this.tx.feedSyncRun.create({ data: { organizationId: this.organizationId, feedId, status, ...counts, errorCode, createdBy: actorId } });
   }
-  dueFeeds(now: Date) { return this.tx.reservationFeed.findMany({ where: { organizationId: this.organizationId, enabled: true, archivedAt: null, channel: { status: "ACTIVE", importEnabled: true, syncMode: "ICAL", archivedAt: null }, nextSyncAt: { lte: now } }, orderBy: { nextSyncAt: "asc" }, take: 100 }); }
+  private dueFeedWhere(now: Date): Prisma.ReservationFeedWhereInput {
+    return { organizationId: this.organizationId, enabled: true, archivedAt: null, channel: { status: "ACTIVE", importEnabled: true, syncMode: "ICAL", archivedAt: null },
+      nextSyncAt: { lte: now }, OR: [{ leasedUntil: null }, { leasedUntil: { lte: now } }] };
+  }
+  dueFeeds(now: Date) { return this.tx.reservationFeed.findMany({ where: this.dueFeedWhere(now), orderBy: [{ nextSyncAt: "asc" }, { id: "asc" }], take: 100 }); }
+  async hasDueFeeds(now: Date) { return Boolean(await this.tx.reservationFeed.findFirst({ where: this.dueFeedWhere(now), select: { id: true } })); }
   createBlock(input: { propertyId: string; source: string; kind: string; checkIn: string; checkOut: string; reason?: string; externalId?: string | null; idempotencyKey: string }, actorId: string) {
     return this.tx.calendarBlock.upsert({ where: { organizationId_idempotencyKey: { organizationId: this.organizationId, idempotencyKey: input.idempotencyKey } }, update: {}, create: { ...input, organizationId: this.organizationId, checkIn: dateToUtc(input.checkIn), checkOut: dateToUtc(input.checkOut), createdBy: actorId } });
   }

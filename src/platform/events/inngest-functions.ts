@@ -14,6 +14,8 @@ import {tickRecurringPayouts} from "@/modules/finance/application/recurring-payo
 import { Inngest, NonRetriableError } from "inngest";
 import { z } from "zod";
 import { prisma } from "@/platform/db/client";
+import { ReservationRepository } from "@/modules/reservations/infrastructure/reservation-repository";
+import { inngestDispatchCadence, inngestRuntime, inngestSchedulesEnabled, localInngestOrigin } from "./inngest-runtime";
 import { withTenant } from "@/platform/db/tenant";
 import { readEnv } from "@/platform/env/env";
 import { createInngestOutboxHandlers } from "./inngest";
@@ -54,9 +56,17 @@ import {executeDocumentGenerationReference,failDocumentGenerationReference} from
 export { outboxDispatchEvent };
 export const outboxDispatchInput = z.object({ organizationId: z.string().uuid(), outboxEventId: z.string().uuid() }).strict();
 
-// Cloud mode is explicit: a deployed endpoint never silently disables signatures.
-export const inngest = new Inngest({ id: "alvillas-os", env: process.env.INNGEST_ENV,
-  isDev: process.env.INNGEST_DEV === "1" && !["preview", "production"].includes(process.env.VERCEL_ENV ?? "") });
+const runtime = inngestRuntime();
+const schedulesEnabled = inngestSchedulesEnabled();
+const dispatchCadence = inngestDispatchCadence();
+export const inngest = new Inngest({
+  id: "alvillas-os",
+  isDev: runtime === "local" && (process.env.NODE_ENV === "development" || process.env.INNGEST_DEV === "1"),
+  ...(runtime === "hosted" ? { env: process.env.INNGEST_ENV } : {
+    baseUrl: localInngestOrigin() ?? "http://127.0.0.1:8288",
+    eventKey: "local"
+  })
+});
 
 export async function dispatchRequestOrganization(input: unknown, db: OutboxDatabase = prisma) {
   const parsed = outboxDispatchInput.safeParse(input);
@@ -67,44 +77,121 @@ export async function dispatchRequestOrganization(input: unknown, db: OutboxData
   return organizationId;
 }
 
-export async function dispatchOrganization(organizationId: string, db: OutboxDatabase = prisma) {
-  return dispatchOutboxBatch(db, organizationId, createInngestOutboxHandlers(readEnv(), undefined, undefined, { db }), { limit: 25 });
-}
+const outboxBatchSize = 25;
+const operationsBatchSize = 100;
+const wakeRetry = { concurrency: { limit: 1 }, retries: 3 } as const;
 
-// This is infrastructure polling cadence; business schedules and push retry policy
-// continue to resolve through their existing configuration/consumer paths.
-export const dispatchOutbox = inngest.createFunction({ id: "dispatch-outbox", name: "ALVILLAS OS outbox dispatcher",
-  // Timer events have no event.id: function-level admission deduplication would
-  // suppress subsequent cron ticks. Stable Event API IDs and the database guard
-  // duplicate forwarding and delivery without blocking recurring recovery.
-  triggers: [{ cron: "* * * * *" }, { event: outboxDispatchEvent }], concurrency: { limit: 1 }, retries: 3
-}, async ({ event, step }) => {
-  const organizations = event.name === "inngest/scheduled.timer"
-    ? await step.run("list-organizations", () => OutboxRepository.organizations(prisma))
-    : [{ id: await step.run("validate-dispatch-reference", () => dispatchRequestOrganization(event.data)) }];
-  const total: DispatchOutboxResult & { organizations: number } = { organizations: organizations.length, dispatched: 0, failed: 0, skipped: 0 };
-  for (const { id } of organizations) {
-    await step.run(`recover-native-onboarding-${id}`,()=>recoverOnboardingActivationJobs(id,{db:prisma}));
-    await step.run(`sync-reservation-feeds-${id}`, () => scheduleReservationSyncs(id));
-    const operationProperties=await step.run(`operations-properties-${id}`,()=>operationSchedulerProperties(id));
-    for(const propertyId of operationProperties)await step.run(`schedule-operations-${id}-${propertyId}`,()=>scheduleOperationTasks(id,{propertyId}));
-    await step.run(`schedule-staff-documents-${id}`, () => scheduleTeamDocumentReminders(id));
-    if (event.name === "inngest/scheduled.timer") await step.run(`schedule-asset-warranty-${id}`, () => tickAssetWarrantyReminders(id));
-    if (event.name === "inngest/scheduled.timer") await step.run(`schedule-supplier-alerts-${id}`, () => tickSupplierAlerts(id));
-    await step.run(`schedule-document-expiry-${id}`,()=>tickDocumentExpiryReminders(id));
-    await step.run(`schedule-lead-work-reminders-${id}`,()=>tickLeadWorkReminders(id));
-    await step.run(`schedule-receivable-reminders-${id}`,()=>tickReceivableReminders(id));
-    await step.run(`schedule-recurring-expenses-${id}`,()=>tickRecurringExpenses(id));
-    await step.run(`schedule-recurring-company-expenses-${id}`,()=>tickRecurringCompanyExpenses(id));
-    await step.run(`schedule-ledger-integrity-${id}`,()=>tickLedgerIntegrity(id));
-    await step.run(`schedule-digests-${id}`, () => scheduleDigests(id));
-    await step.run(`schedule-recurring-payouts-${id}`,()=>tickRecurringPayouts(id));
-    await step.run(`create-recurring-payout-drafts-${id}`,()=>tickRecurringPayoutDrafts(id));
-    await step.run(`automation-recovery-${id}`, () => automationTick(id));
-    const result = await step.run(`dispatch-${id}`, () => dispatchOrganization(id));
-    total.dispatched += result.dispatched; total.failed += result.failed; total.skipped += result.skipped;
+export async function dispatchOrganization(organizationId: string, db: OutboxDatabase = prisma) {
+  const handlers = createInngestOutboxHandlers(readEnv(), undefined, undefined, { db });
+  const total: DispatchOutboxResult = { dispatched: 0, failed: 0, skipped: 0 };
+  for (let batch = 0; batch < 4; batch++) {
+    const result = await dispatchOutboxBatch(db, organizationId, handlers, { limit: outboxBatchSize, timeBudgetMs: 15_000 });
+    total.dispatched += result.dispatched;
+    total.failed += result.failed;
+    total.skipped += result.skipped;
+    if (result.dispatched + result.failed + result.skipped < outboxBatchSize) break;
   }
   return total;
+}
+
+async function dueOrganizations(includeFeeds: boolean) {
+  const now = new Date();
+  const organizations = await OutboxRepository.organizations(prisma);
+  const due: Array<{ id: string; outbox: boolean; feeds: boolean }> = [];
+  for (const { id } of organizations) {
+    const [outbox, feeds] = await withTenant(prisma, id, tx => Promise.all([
+      new OutboxRepository(tx, id).hasDue(now),
+      includeFeeds ? new ReservationRepository(tx, id).hasDueFeeds(now) : false
+    ]));
+    if (outbox || feeds) due.push({ id, outbox, feeds });
+  }
+  return due;
+}
+
+export const dispatchOutbox = inngest.createFunction({
+  id: "dispatch-outbox", name: "ALVILLAS OS outbox dispatcher", ...wakeRetry,
+  triggers: [{ event: outboxDispatchEvent }]
+}, async ({ event, step }) => {
+  const id = await step.run("validate-dispatch-reference", () => dispatchRequestOrganization(event.data));
+  return { organizations: 1, ...await step.run(`dispatch-${id}`, () => dispatchOrganization(id)) };
+});
+
+const outboxRecovery = dispatchCadence ? inngest.createFunction({
+  id: "recover-due-outbox", name: "ALVILLAS OS due outbox and reservation feed recovery", ...wakeRetry,
+  triggers: [{ cron: dispatchCadence }]
+}, async ({ step }) => {
+  const organizations = await step.run("find-due-organizations", () => dueOrganizations(schedulesEnabled));
+  const total = { organizations: organizations.length, dispatched: 0, failed: 0, skipped: 0 };
+  for (const { id, outbox, feeds } of organizations) {
+    if (outbox) {
+      const dispatch = await step.run(`drain-due-outbox-${id}`, () => dispatchOrganization(id));
+      total.dispatched += dispatch.dispatched;
+      total.failed += dispatch.failed;
+      total.skipped += dispatch.skipped;
+    }
+    if (feeds) await step.run(`sync-reservation-feeds-${id}`, () => scheduleReservationSyncs(id));
+  }
+  return total;
+}) : null;
+
+// These services commit independently and use their existing database claims,
+// policy checks and occurrence keys. A failing service does not skip its peers.
+async function runScheduledServices(services: Record<string, () => Promise<unknown>>) {
+  const entries = Object.entries(services);
+  const outcomes = await Promise.allSettled(entries.map(([, run]) => run()));
+  const failed = entries.filter((_, index) => outcomes[index].status === "rejected").map(([name]) => name);
+  if (failed.length) throw new Error(`Scheduled service failed: ${failed.join(", ")}`);
+}
+
+export const scheduledBusinessWork = inngest.createFunction({
+  id: "scheduled-business-work", name: "ALVILLAS OS scheduled business work", ...wakeRetry,
+  // Include the final minute of the local day for quarter-hour UTC offsets.
+  triggers: [{ cron: "14-59/15 * * * *" }]
+}, async ({ event, step }) => {
+  const minute = new Date(event.ts ?? Date.now()).getUTCMinutes();
+  const organizations = await step.run("list-organizations", () => OutboxRepository.organizations(prisma));
+  const failures: string[] = [];
+  for (const { id } of organizations) {
+    if (minute % 30 === 29) {
+      try {
+        const properties = await step.run(`operations-properties-${id}`, () => operationSchedulerProperties(id));
+        const completed = await Promise.allSettled(Array.from({ length: Math.ceil(properties.length / operationsBatchSize) }, (_, index) => {
+          const offset = index * operationsBatchSize;
+          return step.run(`schedule-operations-${id}-${offset}`, async () => {
+            let failed = false;
+            for (const propertyId of properties.slice(offset, offset + operationsBatchSize)) {
+              try { await scheduleOperationTasks(id, { propertyId }); }
+              catch { failed = true; }
+            }
+            if (failed) throw new Error("Scheduled property work failed");
+          });
+        }));
+        if (completed.some(result => result.status === "rejected")) failures.push("operations");
+      } catch { failures.push("operations"); }
+    }
+    const completed = await Promise.allSettled([
+      step.run(`schedule-reminders-${id}`, () => runScheduledServices({
+        onboarding: () => recoverOnboardingActivationJobs(id, { db: prisma }),
+        automation: () => automationTick(id),
+        staffDocuments: () => scheduleTeamDocumentReminders(id),
+        documentExpiry: () => tickDocumentExpiryReminders(id),
+        leadWork: () => tickLeadWorkReminders(id),
+        assetWarranty: () => tickAssetWarrantyReminders(id),
+        supplierAlerts: () => tickSupplierAlerts(id),
+        receivables: () => tickReceivableReminders(id),
+        digests: () => scheduleDigests(id)
+      })),
+      step.run(`schedule-finance-${id}`, () => runScheduledServices({
+        propertyExpenses: () => tickRecurringExpenses(id),
+        companyExpenses: () => tickRecurringCompanyExpenses(id),
+        payouts: async () => { await tickRecurringPayouts(id); await tickRecurringPayoutDrafts(id); },
+        ledgerIntegrity: () => tickLedgerIntegrity(id)
+      }))
+    ]);
+    if (completed.some(result => result.status === "rejected")) failures.push("organization-services");
+  }
+  if (failures.length) throw new Error(`Scheduled work failed: ${[...new Set(failures)].join(", ")}`);
+  return { organizations: organizations.length };
 });
 
 export async function consumeAutomationReference(input: unknown, eventType: string, db: OutboxDatabase = prisma) {
@@ -125,12 +212,12 @@ export const consumeAutomations = triggerGroups.map((triggers,index)=>inngest.cr
   return {runs:runs.length};
 }));
 export const cleanupUploadParts = inngest.createFunction({ id: "cleanup-field-upload-parts", name: "ALVILLAS OS temporary upload cleanup",
-  triggers: [{ cron: "* * * * *" }], concurrency: { limit: 1 }, retries: 3
+  triggers: [{ cron: "7 * * * *" }], concurrency: { limit: 1 }, retries: 3
 }, async ({ step }) => {
   const organizations = await step.run("list-organizations", () => OutboxRepository.organizations(prisma));
   let cleaned = 0, failed = false;
   for (const { id } of organizations) {
-    try { cleaned += (await step.run(`cleanup-${id}`, () => cleanupFieldUploadParts(id))).cleaned; }
+    try { cleaned += (await step.run(`cleanup-${id}`, () => cleanupFieldUploadParts(id, { limit: 100 }))).cleaned; }
     catch { failed = true; }
   }
   if (failed) throw new Error("Temporary upload cleanup unavailable");
@@ -191,4 +278,4 @@ export const advanceNativeOnboarding=inngest.createFunction({id:"native-onboardi
 export const reconcileInventoryMinimums=inngest.createFunction({id:"native-inventory-minimum-reconciliation",name:"ALVILLAS OS original inventory minimum reconciliation",triggers:[{event:inventoryReorderConfigurationRequested}],concurrency:{limit:1},retries:3},async({event,step})=>{
  const source=outboxDispatchInput.safeParse(event.data);if(!source.success)throw new NonRetriableError("inventory_reorder_reference_invalid");return step.run("reconcile-original-configured-inventory",()=>consumeInventoryReorderConfiguration(source.data.organizationId,source.data.outboxEventId));
 });
-export const inngestFunctions = [dispatchOutbox,...consumeAutomations,cleanupUploadParts,recognizeSupplierInvoices,failSupplierInvoiceRecognitions,generateDocuments,failDocumentGenerations,prepareSignatures,distributeSignatures,admitGuestAgreementSignatures,observeSignatureWebhooks,recoverSignatureIdentities,archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums];
+export const inngestFunctions = [dispatchOutbox,...consumeAutomations,...(outboxRecovery ? [outboxRecovery] : []),...(schedulesEnabled ? [scheduledBusinessWork, cleanupUploadParts] : []),recognizeSupplierInvoices,failSupplierInvoiceRecognitions,generateDocuments,failDocumentGenerations,prepareSignatures,distributeSignatures,admitGuestAgreementSignatures,observeSignatureWebhooks,recoverSignatureIdentities,archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums];

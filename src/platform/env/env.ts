@@ -40,8 +40,12 @@ export const envSchema = z.object({
   PDF_RENDERER_ENDPOINT: optionalUrl,
   PDF_RENDERER_TOKEN: z.string().optional(),
   INNGEST_EVENT_URL: optionalUrl,
+  INNGEST_BASE_URL: optionalUrl,
   INNGEST_ENV: z.string().optional(),
   INNGEST_DEV: z.enum(["0", "1"]).optional().or(z.literal("")),
+  VERCEL_ENV: z.string().optional(),
+  VERCEL_TARGET_ENV: z.string().optional(),
+  VERCEL_GIT_COMMIT_REF: z.string().optional(),
   ALVILLAS_STRICT_READINESS: z.enum(["0", "1"]).optional()
 });
 

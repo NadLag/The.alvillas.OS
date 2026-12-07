@@ -5,6 +5,7 @@ import { NonRetriableError } from "inngest";
 import { createHmac } from "node:crypto";
 import { cleanupUploadParts, consumeAutomations, dispatchOutbox, dispatchRequestOrganization, inngestFunctions, outboxDispatchEvent, recognizeSupplierInvoices, failSupplierInvoiceRecognitions, generateDocuments, failDocumentGenerations, prepareSignatures, distributeSignatures, admitGuestAgreementSignatures, observeSignatureWebhooks, recoverSignatureIdentities, archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums } from "@/platform/events/inngest-functions";
 import type { OutboxDatabase } from "@/platform/events/outbox-repository";
+import { inngestDispatchCadence, inngestSchedulesEnabled } from "@/platform/events/inngest-runtime";
 
 const organizationId = "018f0a0b-0000-7000-9000-000000000001";
 const outboxEventId = "018f0a0b-0000-7000-9000-000000000011";
@@ -17,7 +18,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("Inngest signed outbox dispatcher", () => {
   it("registers the dispatcher and durable automation consumer", () => {
-    expect(inngestFunctions).toHaveLength(19);
+    expect(inngestFunctions).toHaveLength(21);
     expect(inngestFunctions).toContain(admitGuestAgreementSignatures);
     expect(admitGuestAgreementSignatures.opts.id).toBe("native-guest-agreement-signature-admission");
     expect(admitGuestAgreementSignatures.opts.triggers).toEqual([{event:"guest_hub.agreement_signature_requested"}]);
@@ -41,9 +42,9 @@ describe("Inngest signed outbox dispatcher", () => {
     expect(failSupplierInvoiceRecognitions.opts.retries).toBe(3);
     for(const consumer of consumeAutomations) expect(consumer.opts.triggers!.length).toBeLessThanOrEqual(10);
     expect(consumeAutomations.flatMap(consumer=>consumer.opts.triggers!.map(trigger=>"event" in trigger?trigger.event:undefined))).toEqual([...automationEvents]);
-    expect(dispatchOutbox.opts.triggers).toEqual([{ cron: "* * * * *" }, { event: outboxDispatchEvent }]);
+    expect(dispatchOutbox.opts.triggers).toEqual([{ event: outboxDispatchEvent }]);
     expect(dispatchOutbox.opts.concurrency).toEqual({ limit: 1 });
-    expect(cleanupUploadParts.opts.triggers).toEqual([{ cron: "* * * * *" }]);
+    expect(cleanupUploadParts.opts.triggers).toEqual([{ cron: "7 * * * *" }]);
     expect(cleanupUploadParts.opts.concurrency).toEqual({ limit: 1 });
     expect(cleanupUploadParts.opts.retries).toBe(3);
   });
@@ -59,9 +60,11 @@ describe("Inngest signed outbox dispatcher", () => {
       "content-type": "application/json", "x-inngest-sync-kind": "in_band", "x-inngest-signature": `t=${seconds}&s=${digest}`
     } }), {});
     expect(response.status).toBe(200);
-    const registration = await response.json() as { functions: Array<{ id: string; triggers: Array<{event?: string}>; idempotency?: string; rateLimit?: unknown; concurrency?: { limit: number } | Array<{ limit: number }>; steps: { step: { retries: { attempts: number } } } }> };
+    const registration = await response.json() as { functions: Array<{ id: string; triggers: Array<{event?: string; cron?: string}>; idempotency?: string; rateLimit?: unknown; concurrency?: { limit: number } | Array<{ limit: number }>; steps: { step: { retries: { attempts: number } } } }> };
     // The terminal-failure consumer has its own explicit concurrency limit.
-    expect(registration.functions).toHaveLength(19);
+    expect(registration.functions).toHaveLength(21);
+    expect(registration.functions.find(fn => fn.id === "alvillas-os-recover-due-outbox")?.triggers).toEqual([{ cron: "*/5 * * * *" }]);
+    expect(registration.functions.find(fn => fn.id === "alvillas-os-scheduled-business-work")?.triggers).toEqual([{ cron: "14-59/15 * * * *" }]);
     expect(registration.functions.find(fn=>fn.id==="alvillas-os-native-inventory-minimum-reconciliation")).toMatchObject({triggers:[{event:"inventory.reorder.configuration.requested"}],concurrency:{limit:1},steps:{step:{retries:{attempts:3}}}});
     expect(registration.functions.find(fn=>fn.id==="alvillas-os-native-guest-agreement-signature-admission")).toMatchObject({
       triggers:[{event:"guest_hub.agreement_signature_requested"}],
@@ -107,7 +110,7 @@ describe("Inngest signed outbox dispatcher", () => {
     expect((await GET(new NextRequest("http://localhost:3000/api/inngest"), {})).status).toBe(401);
     const discovery = await GET(new NextRequest("http://localhost:3000/api/inngest", { headers: signature("") }), {});
     expect(discovery.status).toBe(200);
-    const body = await discovery.json() as { function_count: number }; expect(body.function_count).toBe(19);
+    const body = await discovery.json() as { function_count: number }; expect(body.function_count).toBe(21);
     expect(JSON.stringify(body)).not.toContain(process.env.INNGEST_SIGNING_KEY!);
     const execution = await POST(new NextRequest("http://localhost:3000/api/inngest?fnId=alvillas-os-dispatch-outbox&stepId=step", { method: "POST", body: "{}" }), {});
     expect(execution.status).toBe(401);
@@ -115,5 +118,23 @@ describe("Inngest signed outbox dispatcher", () => {
     expect(expired.status).toBe(401);
     const tampered = await POST(new NextRequest("http://localhost:3000/api/inngest?fnId=alvillas-os-dispatch-outbox&stepId=step", { method: "POST", body: '{"forged":true}', headers: signature("{}") }), {});
     expect(tampered.status).toBe(401);
+  });
+
+  it("keeps sandbox builds out of hosted scheduling and signed execution", async () => {
+    const staging = { VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
+    expect(inngestDispatchCadence(staging)).toBe("*/15 * * * *");
+    expect(inngestSchedulesEnabled(staging)).toBe(false);
+    expect(inngestDispatchCadence({ ...staging, ALVILLAS_INNGEST_SCHEDULES: "on" })).toBe("*/5 * * * *");
+    expect(inngestDispatchCadence({ ...staging, ALVILLAS_INNGEST_SCHEDULES: "event-only" })).toBeUndefined();
+    expect(inngestDispatchCadence({ ...staging, VERCEL_TARGET_ENV: "qa-acceptance", ALVILLAS_INNGEST_SCHEDULES: "on" })).toBeUndefined();
+
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("VERCEL_GIT_COMMIT_REF", "main");
+    vi.stubEnv("VERCEL_TARGET_ENV", "qa-acceptance");
+    vi.stubEnv("INNGEST_ENV", "staging");
+    const { GET, PUT, POST } = await import("@/app/api/inngest/route");
+    for (const [method, handler] of [["GET", GET], ["PUT", PUT], ["POST", POST]] as const) {
+      expect((await handler(new NextRequest("http://localhost:3000/api/inngest", { method }), {})).status).toBe(404);
+    }
   });
 });
