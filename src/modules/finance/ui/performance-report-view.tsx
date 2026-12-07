@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { getTranslations } from "next-intl/server";
 import { formatCurrency, formatPercentageAmount } from "@/i18n/format";
 import type { AppLocale } from "@/i18n/routing";
+import { hasArabicPdfRenderer } from "@/platform/exports/pdf-renderer-mode";
 import type { AccountantExportFormat } from "../domain/accountant-export";
 import type { PerformanceMetric } from "../domain/performance-report";
 
@@ -11,8 +12,7 @@ export async function PerformanceReportFilters({ report, locale, download, filte
   filters?: Record<string, string>; fields?: ReactNode }) {
   const t = await getTranslations("PerformanceReports");
   const query = new URLSearchParams({ ...filters, fromOn: report.fromOn, toOn: report.toOn, currency: report.currency });
-  const formats = report.formats.filter(value => value !== "PDF" || locale !== "ar" ||
-    Boolean(process.env.PDF_RENDERER_ENDPOINT && process.env.PDF_RENDERER_TOKEN));
+  const formats = report.formats.filter(value => value !== "PDF" || locale !== "ar" || hasArabicPdfRenderer());
   return <>
     <form className="statement-filters">
       {fields}

@@ -15,7 +15,8 @@ import ar from "../../messages/ar.json" with{type:"json"};
 test.use({serviceWorkers:"allow",timezoneId:"UTC",actionTimeout:30000,navigationTimeout:60000});
 for(const locale of["en","fr","ar"]as const)test(`Native property mortgage positions preserve exact source and opposite history in ${locale}`,async({page,context,browser},info)=>{
  test.skip(!process.env.DATABASE_URL,"Real local PostgreSQL required");test.setTimeout(240000);
- const f=await openFieldFixture(page,info,locale),marker=randomUUID().slice(0,8),messages={en,fr,ar}[locale].PropertyFinance,origin=new URL(page.url()).origin,endpoint="/api/finance/property-finance/read",anonymous=await browser.newContext({baseURL:origin,storageState:{cookies:[],origins:[]}});
+ const catalog={en,fr,ar}[locale];
+ const f=await openFieldFixture(page,info,locale),marker=randomUUID().slice(0,8),messages=catalog.PropertyFinance,origin=new URL(page.url()).origin,endpoint="/api/finance/property-finance/read",anonymous=await browser.newContext({baseURL:origin,storageState:{cookies:[],origins:[]}});
  try{
   const source=await withTenant(f.db,f.organizationId,async tx=>{
    const task=await tx.operationTask.findUniqueOrThrow({where:{id:f.taskId}}),account=await tx.userAccount.findUniqueOrThrow({where:{id:task.assignedToUserAccountId!}});await tx.property.update({where:{id:task.propertyId},data:{timezone:"UTC"}});
@@ -33,6 +34,29 @@ for(const locale of["en","fr","ar"]as const)test(`Native property mortgage posit
   const response=await page.request.post(endpoint,{headers:{origin},data:input});expect(response.status()).toBe(200);expect(response.headers()["cache-control"]).toBe("private, no-store");const actual=propertyFinanceViewSchema.parse(await response.json());expect(actual.items).toHaveLength(2);expect(actual.items.every(item=>item.expenseId===expenseId&&item.amount==="0.07")).toBe(true);expect(actual.accounts.find(account=>account.id===source.bankId)?.closing).toBe("-0.07");
   await page.goto(path);await expect(page.getByTestId("property-finance-history").getByTestId("property-finance-movement")).toHaveCount(2);const bank=page.getByTestId("property-finance-account").filter({hasText:source.bankName});await expect(bank.getByTestId("property-finance-closing")).toHaveText(formatCurrencyAmount(locale,"-0.07","MAD"));expect(await financial()).toEqual(original);
   const filters=page.getByTestId("property-finance-filters");await filters.locator('[name="fromOn"]').fill(source.on);await filters.locator('[name="toOn"]').fill(source.on);await filters.getByRole("button").click();await expect(page.getByTestId("property-finance-history").getByTestId("property-finance-movement")).toHaveCount(2);expect(await financial()).toEqual(original);
+  const reportLink=page.getByRole("link",{name:catalog.PerformanceReports.propertyTitle,exact:true});
+  await reportLink.click();
+  const report=page.getByTestId("property-performance-report");
+  await expect(report.getByRole("heading",{name:catalog.PerformanceReports.profitAndLoss,exact:true})).toBeVisible();
+  const reportFilters=report.locator("form");
+  await reportFilters.locator('[name="fromOn"]').fill(source.on);
+  await reportFilters.locator('[name="toOn"]').fill(source.on);
+  await reportFilters.getByRole("button",{name:catalog.PerformanceReports.apply,exact:true}).click();
+  const cost=report.locator("dt").filter({hasText:catalog.PerformanceReports.metric.ownerExpenses}).locator("xpath=following-sibling::dd[1]");
+  await expect(cost).toHaveText(formatCurrencyAmount(locale,"0.07","MAD"));
+  await expect(report.getByRole("heading",{name:catalog.PerformanceReports.stayPerformance,exact:true})).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("dir",locale==="ar"?"rtl":"ltr");
+  const privateReport=await anonymous.newPage();
+  await privateReport.goto(page.url());
+  await expect(privateReport).toHaveURL(new RegExp("/"+locale+"/login(?:\\?|$)","u"));
+  await expect(privateReport.getByTestId("property-performance-report")).toHaveCount(0);
+  await privateReport.close();
+  const witnessed=await withTenant(f.db,f.organizationId,tx=>tx.auditLog.findFirst({where:{organizationId:f.organizationId,
+    actorId:source.accountId,resourceId:source.propertyId,propertyScopeId:source.propertyId,action:"finance.property_report.viewed",
+    after:{path:["fromOn"],equals:source.on}},select:{id:true}}));
+  expect(witnessed).toBeTruthy();
+  expect(await financial()).toEqual(original);
+  await page.goto(path);
   for(const link of await page.getByTestId("property-finance-source").all())await expect(link).toHaveAttribute("href",`/${locale}/app/expenses/${expenseId}`);await page.getByTestId("property-finance-source").first().click();await expect(page.getByTestId("expense-detail-page")).toBeVisible();await page.getByTestId("expense-void-reason").fill("Append the actual property mortgage opposite and retain originals "+marker);await page.getByTestId("expense-void").click();await expect(page.getByTestId("expense-void-form")).toHaveCount(0);
   const after=await financial();expect(after.filter(row=>original.some(sourceRow=>sourceRow.kind===row.kind&&sourceRow.id===row.id))).toEqual(original);await page.goto(path);await expect(page.getByTestId("property-finance-history").getByTestId("property-finance-movement")).toHaveCount(4);await expect(bank.getByTestId("property-finance-closing")).toHaveText(formatCurrencyAmount(locale,"0.00","MAD"));expect(await financial()).toEqual(after);
   await page.goto(`/${locale}/app/field/${f.taskId}`);const cashForm=page.getByTestId("field-cash");await expect(cashForm.getByTestId("field-cash-amount")).toBeEnabled();await cashForm.getByTestId("field-cash-amount").fill(locale==="ar"?"٠٫٠٩":"0,09");await cashForm.getByTestId("field-cash-payer").fill("Actual property guest "+marker);await cashForm.getByTestId("field-cash-purpose").fill("Actual native property service collection "+marker);await cashForm.getByTestId("field-cash-save").click();await expect.poll(()=>withTenant(f.db,f.organizationId,tx=>tx.cashCollection.count({where:{taskId:f.taskId}}))).toBe(1);await expect(cashForm.getByTestId("field-cash-receipt")).toHaveCount(1);
