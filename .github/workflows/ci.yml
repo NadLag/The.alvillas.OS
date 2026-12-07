@@ -502,6 +502,13 @@ jobs:
           INNGEST_ENV: staging
           ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
           PDF_RENDERER_MODE: chromium
+      - name: Verify the Prisma engine in the prebuilt Preview
+        if: steps.staging_credentials.outputs.ready == 'true'
+        run: |
+          engine='libquery_engine-rhel-openssl-3.0.x.so.node'
+          test -s "node_modules/.prisma/client/$engine"
+          bundled_engine="$(find .vercel/output/functions -name "$engine" -print -quit)"
+          test -n "$bundled_engine" && test -s "$bundled_engine"
       - name: Deploy staging
         if: steps.staging_credentials.outputs.ready == 'true'
         id: deploy
