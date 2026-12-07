@@ -4,8 +4,9 @@ import { ExpenseRepository } from "@/modules/finance/infrastructure/expense-repo
 import { SupplierInvoiceRepository } from "@/modules/finance/infrastructure/supplier-invoice-repository";
 import { ExpenseAllocationConfigurationError } from "@/modules/finance/domain/configured-finance-rules";
 import { ExpensePolicyUnavailableError, preparePropertyCostSubmissionPolicy } from "@/modules/finance/application/expense-submission-policy";
+import { FinanceConfigNotFoundError } from "@/modules/finance/application/finance-config-service";
 import { WorkOrderConflictError } from "@/modules/maintenance/domain/work-order";
-import type { WorkOrderFinanceIntent } from "@/modules/maintenance/domain/work-order-finance";
+import { WorkOrderFinanceConfigurationError, type WorkOrderFinanceIntent } from "@/modules/maintenance/domain/work-order-finance";
 import type { Resource } from "@/platform/authz/authorize";
 import type { AccountActorContext } from "@/platform/authz/session-context";
 import type { TenantTransaction } from "@/platform/db/tenant";
@@ -21,6 +22,7 @@ export async function workOrderCostPolicy(actor: AccountActorContext, tx: Tenant
       occurredOn: new Date(fields.occurredOn), purpose: fields.purpose, emergency: false, property: task.property
     }, resource, tx, now, { taskId: task.id, estimateRevision: revision }, { discloseOwnerSlice: true });
   } catch (error) {
+    if (error instanceof FinanceConfigNotFoundError) throw new WorkOrderFinanceConfigurationError();
     if (error instanceof ExpensePolicyUnavailableError || error instanceof ExpenseAllocationConfigurationError || error instanceof z.ZodError)
       throw new WorkOrderConflictError();
     throw error;

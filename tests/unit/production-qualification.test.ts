@@ -37,7 +37,8 @@ const steps = ["Apply verified preview migrations", "Smoke staging deployment", 
 const successfulRun = () => ({
   headSha: sha, headBranch: "main", event: "push", name: "CI", status: "completed", conclusion: "success",
   jobs: ["static", "unit", "postgres", "restore-build", "playwright (chromium)", "playwright (chromium, shard 2)",
-    "playwright (field-mobile)", "playwright (field-mobile, shard 2)", "checks",
+    "playwright (field-mobile)", "playwright (field-mobile, shard 2)", "postgres-execution (shard 1)",
+    "postgres-execution (shard 2)", "checks",
     "deploy-staging"].map(name => ({ name, status: "completed", conclusion: "success", steps: name === "deploy-staging" ? steps : [] }))
 });
 
@@ -54,7 +55,8 @@ describe("production release qualification", () => {
       run.jobs.map(job => job.name === "playwright (field-mobile)" ? { ...job, conclusion: "failure" } : job)]) {
       expect(() => assertQualifiedMain({ ...run, jobs })).toThrow(/required main job/i);
     }
-    for (const shard of ["playwright (chromium, shard 2)", "playwright (field-mobile, shard 2)"]) {
+    for (const shard of ["playwright (chromium, shard 2)", "playwright (field-mobile, shard 2)",
+      "postgres-execution (shard 1)", "postgres-execution (shard 2)"]) {
       expect(() => assertQualifiedMain({ ...run, jobs: run.jobs.filter(job => job.name !== shard) }))
         .toThrow(shard);
       expect(() => assertQualifiedMain({ ...run, jobs: run.jobs.map(job => job.name === shard ? { ...job, conclusion: "failure" } : job) }))

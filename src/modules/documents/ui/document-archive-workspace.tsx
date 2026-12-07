@@ -10,7 +10,7 @@ import { documentSourceChoicesSchema,documentSourceWorkspaceSchema,documentEffec
   type documentItemSchema,type documentVersionItemSchema } from "../domain/document-read-model";
 import { DocumentFileEditor,type DocumentFileDraft } from "./document-file-editor";
 import { DocumentHistoryPanel } from "./document-history-panel";
-import { DocumentBrowserError,documentRequest,rejectDocumentResponse,readDocumentNonce,writeDocumentNonce,clearDocumentNonce,type DocumentBrowserState } from "./document-browser";
+import { DocumentBrowserError,documentRequest,rejectDocumentResponse,readDocumentNonce,writeDocumentNonce,clearDocumentNonce,saveDocumentBlob,type DocumentBrowserState } from "./document-browser";
 import { documentUploadChunkBytes,documentSingleBodyBytes } from "../domain/document-upload-parts";
 import { DocumentTemplateEditor,type AuthoredTemplateDraft } from "./document-template-editor";
 import { documentTemplateAdmissionSchema,documentTemplateDraftSchema } from "../domain/document-template-command";
@@ -125,7 +125,8 @@ export function DocumentArchiveWorkspace({locale,scope,initialReference,initialS
       const bytes=new Uint8Array(await file.arrayBuffer()),parts=bytes.length>documentSingleBodyBytes?{schemaVersion:1,chunkBytes:documentUploadChunkBytes,
         hashes:await Promise.all(Array.from({length:Math.ceil(bytes.length/documentUploadChunkBytes)},(_,index)=>digest(bytes.subarray(index*documentUploadChunkBytes,(index+1)*documentUploadChunkBytes))))}:undefined;
       const metadata=documentUploadReviewInput.parse({documentId:amendment?.document.id??null,source,typeKey:draft.typeKey,kind:draft.kind,locale:draft.locale,title:draft.title,
-        fileName:file.name,contentType:file.type,fileSize:file.size,sha256:await digest(bytes),supersedesId:amendment?.version.id??null,effectiveFrom:draft.effectiveFrom,templateKey:draft.templateKey,...parts?{parts}:{}});
+        fileName:file.name,contentType:file.type,fileSize:file.size,sha256:await digest(bytes),supersedesId:amendment?.version.id??null,effectiveFrom:draft.effectiveFrom,templateKey:draft.templateKey,...parts?{parts}:{},
+        ...draft.ownerPortalAudience ? { ownerPortalAudience: draft.ownerPortalAudience } : {} });
       const review=reviewSchema.parse(await(await documentRequest(scope,"review",metadata,abort.signal)).json());if(!active(own))return;
       nonce.current??=crypto.randomUUID();writeDocumentNonce(storageKey,nonce.current);setHasPending(true);setUnrecorded(false);
       const input=documentUploadInput.parse({...metadata,idempotencyKey:nonce.current,reviewFingerprint:review.reviewFingerprint,reason:draft.reason});intent.current=input;originalFile.current=file;templateIntent.current=null;setCanRetry(true);
@@ -167,7 +168,7 @@ export function DocumentArchiveWorkspace({locale,scope,initialReference,initialS
   const download=async(version:Version,refresh=true)=>{
     if(busyRef.current)return;const own=generation.current,token=++operation.current,abort=controller();busyRef.current=true;setBusy(true);setState("loading");setHistory(null);
     try{const response=await documentRequest(scope,"download",{versionId:version.id},abort.signal),blob=await response.blob();if(!active(own))return;
-      const url=URL.createObjectURL(blob),link=document.createElement("a");link.href=url;link.download=version.fileName;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),0);
+      saveDocumentBlob(blob, version.fileName);
       if(refresh&&view.current.documentId)await loadHistory(view.current.documentId);setState("ready");}
     catch(error){if(active(own)&&!abort.signal.aborted)failed(error);}finally{requests.current.delete(abort);if(operation.current===token){busyRef.current=false;setBusy(false);}}
   };

@@ -3,6 +3,7 @@ import { canReadAssetWarrantyAlert } from "@/modules/assets/domain/warranty-aler
 import { z } from "zod";
 import { authorize, type AuthContext, type Resource } from "@/platform/authz/authorize";
 import { authorizeApprovalResource } from "@/platform/approvals/approval";
+import { laundryPricingSupplierId } from "@/platform/config/laundry-pricing-policy";
 import {receivableReminderNoticeSchema} from "@/modules/finance/domain/receivable-reminder-notice";
 import {canReadReceivableReminder} from "@/modules/finance/domain/receivable-reminder-notification";
 import {canReadLedgerIntegrityFailure,ledgerIntegrityNoticeSchema} from "@/modules/finance/domain/ledger-integrity-notification";
@@ -78,8 +79,12 @@ export function notificationDestination(
   if(input.kind==="receivable_reminder")return canReadReceivableReminder(ctx,target,new Date())?`/${locale}/app/finance/receivables`:null;
   if(input.kind==="ledger_integrity_failed")return canReadLedgerIntegrityFailure(ctx,target,new Date())?`/${locale}/app/audit`:null;
   if (!(input.kind==="approval_requested"||input.kind==="approval_decided"?authorizeApprovalResource:authorize)(ctx, "view", target)) return null;
-  if (input.kind === "supplier_prices_changed" || input.kind === "supplier_performance_alert")
-    return canReadSupplierAlert(ctx, input.kind, target) ? `/${locale}/app/finance/suppliers/${target.id}` : null;
+  if (input.kind === "supplier_prices_changed" || input.kind === "supplier_performance_alert") {
+    if (!canReadSupplierAlert(ctx, input.kind, target)) return null;
+    if (input.kind === "supplier_prices_changed" && target.ruleKey && laundryPricingSupplierId(target.ruleKey) === target.id)
+      return `/${locale}/app/inventory/supplier-prices?version=${input.targetId}`;
+    return `/${locale}/app/finance/suppliers/${target.id}`;
+  }
   if (input.kind === "asset_warranty_expiring") return canReadAssetWarrantyAlert(ctx, target) ? `/${locale}/app/assets/${target.id}` : null;
   if (input.kind === "expense_emergency") return target.type === "expense" ? `/${locale}/app/expenses/${target.id}` : null;
   if (input.kind === "supplier_invoice_emergency") return target.type === "supplier_invoice" ? `/${locale}/app/finance/supplier-invoice-notices/${input.targetId}` : null;

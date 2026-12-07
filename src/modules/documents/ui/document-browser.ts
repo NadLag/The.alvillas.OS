@@ -12,6 +12,16 @@ export async function rejectDocumentResponse(response:Response):Promise<never>{
   let code:unknown;try{const value:unknown=await response.json();code=value&&typeof value==="object"&&"error"in value?value.error:null;}catch{/* Preserve a private generic failure. */}
   throw new DocumentBrowserError(code==="conflict"||code==="configuration_unavailable"||code==="storage_unavailable"||code==="rate_limited"?code:"unavailable");
 }
+export function saveDocumentBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+}
 export function readDocumentNonce(key:string){try{const parsed=z.uuid().safeParse(sessionStorage.getItem(key));return parsed.success?parsed.data:null;}catch{return null;}}
 export function writeDocumentNonce(key:string,value:string){try{sessionStorage.setItem(key,z.uuid().parse(value));}catch{/* The same nonce remains available in memory. */}}
 export function clearDocumentNonce(key:string,value:string){try{if(sessionStorage.getItem(key)===value)sessionStorage.removeItem(key);}catch{/* Storage is optional. */}}

@@ -2,14 +2,20 @@ import createNextIntlPlugin from "next-intl/plugin";
 import process from "node:process";
 
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
+const pdfRenderAssets = ["./node_modules/@sparticuz/chromium/bin/*.br", "./src/platform/exports/fonts/*.ttf"];
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   allowedDevOrigins: ["127.0.0.1"],
   poweredByHeader: false,
   reactStrictMode: true,
-  serverExternalPackages: ["pdfjs-dist"],
+  serverExternalPackages: ["pdfjs-dist", "@sparticuz/chromium", "puppeteer-core"],
   outputFileTracingIncludes: {
+    "/api/finance/accountant-exports/download": pdfRenderAssets,
+    "/api/documents/generation/complete": pdfRenderAssets,
+    "/*/app/owner-portal/properties/*/statement-download": pdfRenderAssets,
+    "/*/app/properties/*/reports/download/*": pdfRenderAssets,
+    "/*/app/reports/{company,team,inventory}/download/*": pdfRenderAssets,
     "/api/inngest": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
     "/api/documents/signatures/preparation/*": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
     "/api/documents/signatures/distribution/*": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],

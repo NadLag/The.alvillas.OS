@@ -9,6 +9,8 @@ const reference = { job: "checks", stage: "start", sourceHead, expectedHead: sou
 const names = {
   static: "static",
   "restore-build": "restore-build",
+  "postgres-execution-1": "postgres-execution (shard 1)",
+  "postgres-execution-2": "postgres-execution (shard 2)",
   "playwright-chromium-1": "playwright (chromium)",
   "playwright-chromium-2": "playwright (chromium, shard 2)",
   "playwright-field-mobile-1": "playwright (field-mobile)",
@@ -30,28 +32,7 @@ function select(jobs = [...original, ...carried], retained = artifacts) {
     { encoding: "utf8", windowsHide: true })) as { error?: string; selected?: Record<string, { runAttempt: string; artifactId: number }> };
 }
 
-function verifyBrowserShards(change?: "duplicate" | "missing" | "retry" | "wrong-shard" | "partial-discovery") {
-  const project = "chromium";
-  const spec = (line: number, retry = 0) => ({
-    file: "journey.spec.ts", line, column: 1, title: `Journey ${line}`,
-    tests: [{ projectName: project, expectedStatus: "passed", status: "expected", results: [{ status: "passed", retry }] }]
-  });
-  const full = { config: {}, suites: [{ title: "journey.spec.ts", specs: [spec(1), spec(2), spec(3)] }] };
-  const reports = [
-    { shard: 1, expected: full, specs: [spec(1)] },
-    {
-      shard: 2,
-      expected: change === "partial-discovery" ? { ...full, suites: [{ title: "journey.spec.ts", specs: [spec(2)] }] } : full,
-      specs: change === "missing" ? [spec(2)] : [spec(2, change === "retry" ? 1 : 0), spec(change === "duplicate" ? 1 : 3)]
-    }
-  ].map(({ shard, expected, specs }) => ({
-    shard, expected, runAttempt: "1",
-    report: {
-      config: { workers: 1, projects: [{ name: project, retries: 0 }], shard: { current: change === "wrong-shard" ? 1 : shard, total: 2 } },
-      suites: [{ title: "journey.spec.ts", specs }],
-      stats: { expected: specs.length, skipped: 0, unexpected: 0, flaky: 0 }
-    }
-  }));
+function verifyBrowserReports(project: string, reports: unknown) {
   const module = pathToFileURL(resolve("scripts/ci/check-browser-coverage.mjs")).href;
   const code = `import { verifyBrowserProject } from ${JSON.stringify(module)};
     try { console.log(JSON.stringify(verifyBrowserProject(...JSON.parse(process.argv[1])))); }
@@ -60,11 +41,41 @@ function verifyBrowserShards(change?: "duplicate" | "missing" | "retry" | "wrong
     { encoding: "utf8", windowsHide: true })) as { error?: string; cases?: number; browserRetries?: number };
 }
 
+function verifyBrowserShards(change?: "duplicate" | "missing" | "retry" | "wrong-shard" | "partial-discovery") {
+  const project = "chromium";
+  const first = "new-journey-a.spec.ts", second = "new-journey-b.spec.ts";
+  const spec = (file: string, line: number, retry = 0) => ({
+    file, line, column: 1, title: `Journey ${line}`,
+    tests: [{ projectName: project, expectedStatus: "passed", status: "expected", results: [{ status: "passed", retry }] }]
+  });
+  const heavy = { title: first, specs: [spec(first, 1), spec(first, 2)] };
+  const light = { title: second, specs: [spec(second, 3)] };
+  const full = { config: {}, suites: [heavy, light] };
+  const heavyActual = { ...heavy, specs: change === "missing" ? [spec(first, 1)] :
+    [spec(first, 1, change === "retry" ? 1 : 0), spec(first, change === "duplicate" ? 1 : 2)] };
+  const reports = [
+    { shard: 1, expected: full, suite: change === "wrong-shard" ? light : heavyActual },
+    {
+      shard: 2,
+      expected: change === "partial-discovery" ? { ...full, suites: [light] } : full,
+      suite: change === "wrong-shard" ? heavy : light
+    }
+  ].map(({ shard, expected, suite }) => ({
+    shard, expected, runAttempt: "1",
+    report: {
+      config: { workers: 1, projects: [{ name: project, retries: 0 }] },
+      suites: [suite],
+      stats: { expected: suite.specs.length, skipped: 0, unexpected: 0, flaky: 0 }
+    }
+  }));
+  return verifyBrowserReports(project, reports);
+}
+
 describe("same-run evidence for targeted CI retries", () => {
   it("retains original successful coverage when another gate is retried", () => {
     const result = select();
     expect(result.error).toBeUndefined();
-    expect(Object.values(result.selected ?? {}).map(value => value.runAttempt)).toEqual(["1", "1", "1", "1", "1", "1"]);
+    expect(Object.values(result.selected ?? {}).map(value => value.runAttempt)).toEqual(Object.keys(names).map(() => "1"));
   });
 
   it("requires the new artifact when a coverage producer actually runs again", () => {
@@ -95,6 +106,41 @@ describe("same-run evidence for targeted CI retries", () => {
     const jobName = names["playwright-field-mobile-2"];
     expect(select([...original, ...carried].filter(job => job.name !== jobName)).error).toContain(jobName);
   });
+
+  it("rejects an otherwise complete run missing one PostgreSQL shard", () => {
+    const jobName = names["postgres-execution-2"];
+    expect(select([...original, ...carried].filter(job => job.name !== jobName)).error).toContain(jobName);
+  });
+});
+
+function verifyPostgresReports(change?: "duplicate" | "unexpected" | "partial" | "skipped") {
+  const first = "/runner/repo/tests/integration/example-one.test.ts";
+  const second = "/runner/repo/tests/integration/example-two.test.ts";
+  const discovered = [first, second].map(file => ({ file }));
+  const executions = [first, change === "duplicate" ? first : second].map((file, index) => ({
+    shard: index + 1, runAttempt: "1", original: change === "partial" && index === 1 ? [{ file }] : discovered,
+    report: {
+      success: true, numTotalTests: 1, numPassedTests: 1, numFailedTests: 0, numPendingTests: 0,
+      testResults: [{ name: change === "unexpected" && index === 1 ? first.replace("-one", "-three") : file,
+        status: "passed", assertionResults: [{ status: change === "skipped" ? "skipped" : "passed" }] }]
+    }
+  }));
+  const module = pathToFileURL(resolve("scripts/ci/check-postgres-coverage.mjs")).href;
+  const code = `import { verifyPostgresCoverage } from ${JSON.stringify(module)};
+    try { console.log(JSON.stringify(verifyPostgresCoverage(JSON.parse(process.argv[1])))); }
+    catch (error) { console.log(JSON.stringify({ error: error.message })); }`;
+  return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", code, JSON.stringify(executions)],
+    { encoding: "utf8", windowsHide: true })) as { error?: string; files?: number; tests?: number };
+}
+
+describe("complete original PostgreSQL coverage", () => {
+  it("accepts all original assigned files from both independent databases", () => {
+    expect(verifyPostgresReports()).toMatchObject({ files: 2, tests: 2 });
+  });
+
+  it.each(["duplicate", "unexpected", "partial", "skipped"] as const)("rejects %s evidence", change => {
+    expect(verifyPostgresReports(change).error).toBeDefined();
+  });
 });
 
 describe("complete browser coverage across isolated shards", () => {
@@ -107,4 +153,22 @@ describe("complete browser coverage across isolated shards", () => {
       expect(verifyBrowserShards(change).error).toBeDefined();
     }
   );
+
+  it("requires each Field Mobile file to appear in its planned job", () => {
+    const project = "field-mobile";
+    const suites = ["new-journey-a.spec.ts", "new-journey-b.spec.ts"].map(file => ({
+      title: file,
+      specs: [{ file, line: 1, column: 1, title: "Field visit", tests: [{
+        projectName: project, expectedStatus: "passed", status: "expected", results: [{ status: "passed", retry: 0 }],
+      }] }],
+    }));
+    const expected = { config: {}, suites };
+    const report = (swap: boolean) => [1, 2].map(shard => ({ shard, expected, runAttempt: "1", report: {
+      config: { workers: 1, projects: [{ name: project, retries: 0 }] },
+      suites: [suites[swap ? 2 - shard : shard - 1]],
+      stats: { expected: 1, skipped: 0, unexpected: 0, flaky: 0 },
+    } }));
+    expect(verifyBrowserReports(project, report(false))).toMatchObject({ cases: 2, browserRetries: 0 });
+    expect(verifyBrowserReports(project, report(true)).error).toContain("assigned files");
+  });
 });

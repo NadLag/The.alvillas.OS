@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { documentTemplateMediaType,documentTemplateMaximumBytes } from "./document-template-format";
-import { documentContentTypes, documentSourceKinds } from "./document-policy";
+import { documentContentTypes, documentSourceKinds, ownerPortalDocumentAudience } from "./document-policy";
 import { documentUploadPartsSchema,documentSingleBodyBytes,documentUploadChunkBytes } from "./document-upload-parts";
 
 export const documentSourceReferenceSchema = z.object({ kind: z.enum(documentSourceKinds), id: z.uuid() }).strict();
@@ -16,13 +16,17 @@ export const documentFileNameSchema = z.string().min(1).max(240).refine(value =>
 export const documentUploadReviewInput = z.object({ documentId: z.uuid().nullable(), source: documentSourceReferenceSchema,
   typeKey: z.string().regex(/^[a-z][a-z0-9_]{0,119}$/u), kind: z.enum(["FILE", "TEMPLATE"]), locale: z.enum(["en", "fr", "ar"]), title: z.string().trim().min(1).max(500),
   fileName: documentFileNameSchema, contentType: z.enum(documentContentTypes), fileSize: z.number().int().min(1).max(10 * 1024 * 1024), sha256: z.string().regex(/^[a-f0-9]{64}$/u),
-  supersedesId: z.uuid().nullable(), effectiveFrom: z.iso.datetime({ offset: true }).nullable(), templateKey: z.string().regex(/^[a-z][a-z0-9_]{0,119}$/u).nullable(),parts:documentUploadPartsSchema.optional()
+  supersedesId: z.uuid().nullable(), effectiveFrom: z.iso.datetime({ offset: true }).nullable(), templateKey: z.string().regex(/^[a-z][a-z0-9_]{0,119}$/u).nullable(),parts:documentUploadPartsSchema.optional(),
+  ownerPortalAudience: ownerPortalDocumentAudience.optional()
 }).strict().superRefine((value, ctx) => {
   if (!value.documentId && value.supersedesId) ctx.addIssue({ code: "custom", message: "original_document_required" });
   if ((value.kind === "TEMPLATE") !== Boolean(value.templateKey)) ctx.addIssue({ code: "custom", message: "explicit_template_identity_required" });
   if(value.fileSize>documentSingleBodyBytes&&!value.parts)ctx.addIssue({code:"custom",message:"bounded_document_parts_required"});
   if(value.parts&&value.parts.hashes.length!==Math.ceil(value.fileSize/documentUploadChunkBytes))ctx.addIssue({code:"custom",message:"exact_document_part_count_required"});
   if(value.contentType===documentTemplateMediaType&&(value.kind!=="TEMPLATE"||value.parts||value.fileSize>documentTemplateMaximumBytes))ctx.addIssue({code:"custom",message:"durable_template_definition_protocol_required"});
+  if (value.ownerPortalAudience && (value.kind !== "FILE" || !["PROPERTY", "OWNER"].includes(value.source.kind))) {
+    ctx.addIssue({ code: "custom", path: ["ownerPortalAudience"], message: "owner_portal_document_source_required" });
+  }
 });
 export const documentUploadInput = documentUploadReviewInput.safeExtend({ idempotencyKey: z.uuid(), reviewFingerprint: z.string().regex(/^[a-f0-9]{64}$/u), reason: z.string().trim().min(8).max(1000) });
 export const documentRecoveryInput = z.object({ idempotencyKey: z.uuid() }).strict();

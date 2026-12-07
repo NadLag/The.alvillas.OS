@@ -6,11 +6,19 @@ import { fileURLToPath, URL } from "node:url";
 
 export const browserProjects = Object.freeze(["chromium", "field-mobile"]);
 export const browserShards = Object.freeze([1, 2]);
+export const postgresShards = Object.freeze([1, 2]);
 export const browserJobName = (project, shard) => shard === 1 ? `playwright (${project})` : `playwright (${project}, shard ${shard})`;
+export const postgresJobName = shard => `postgres-execution (shard ${shard})`;
 
 const sources = {
   static: { job: "static", name: "static", manifest: "static", artifact: "static" },
   "restore-build": { job: "restore-build", name: "restore-build", manifest: "restore-build", artifact: "restore-build" },
+  ...Object.fromEntries(postgresShards.map(postgresShard => [
+    `postgres:${postgresShard}`, {
+      job: "postgres-execution", postgresShard, name: postgresJobName(postgresShard),
+      manifest: `postgres-execution-${postgresShard}`, artifact: `postgres-execution-${postgresShard}`
+    }
+  ])),
   ...Object.fromEntries(browserProjects.flatMap(project => browserShards.map(shard => [
     `playwright:${project}:${shard}`, {
       job: "playwright", project, shard,
@@ -84,6 +92,7 @@ export function readSelectedEvidence(reference, directory) {
       assert.equal(manifest.job, source.job);
       assert.equal(manifest.browserProject, source.project ?? null);
       assert.equal(manifest.browserShard, source.shard ?? null);
+      assert.equal(manifest.postgresShard ?? null, source.postgresShard ?? null);
       assert.equal(manifest.runAttempt, selected.runAttempt);
       for (const field of sourceFields) assert.equal(manifest[field], reference[field], `Exact ${field} required for ${key}`);
       if (stage === "end") assert.equal(manifest.status, "success");

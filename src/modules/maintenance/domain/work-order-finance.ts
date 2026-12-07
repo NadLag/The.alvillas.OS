@@ -1,4 +1,7 @@
 import {z} from "zod";
+
+export class WorkOrderFinanceConfigurationError extends Error {}
+
 const id=z.uuid(),money=z.object({amount:z.string().regex(/^-?\d+\.\d{2}$/u),currency:z.string().regex(/^[A-Z]{3}$/u)}).strict();
 /** References an original financial source; this record cannot post or pay it. */
 export const workOrderExpenseSelectionSchema=z.object({taskId:id,expenseId:id}).strict();

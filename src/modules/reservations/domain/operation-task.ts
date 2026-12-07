@@ -313,6 +313,10 @@ export function parseOperationForm(
     const value = form.get(key);
     return typeof value === "string" ? value : "";
   };
+  const localizedTitle = () => {
+    const arabic = text("titleAr").trim();
+    return { en: text("titleEn"), fr: text("titleFr"), ...(arabic ? { ar: arabic } : {}) };
+  };
   const common = {
     reason: text("reason"),
     idempotencyKey: text("idempotencyKey"),
@@ -334,7 +338,7 @@ export function parseOperationForm(
         definition: {
           key: text("seriesKey"),
           type: text("type"),
-          title: { en: text("titleEn"), fr: text("titleFr") },
+          title: localizedTitle(),
           checklist_template_key: text("checklistTemplateKey"),
           starts_on: text("startsOn"),
           ends_on: text("endsOn") || null,
@@ -439,7 +443,7 @@ export function parseOperationForm(
         ...common,
         propertyId: text("propertyId"),
         type: text("type"),
-        title: { en: text("titleEn"), fr: text("titleFr") },
+        title: localizedTitle(),
         dueDate: text("dueDate"),
         priority: text("priority"),
         checklistTemplateKey: text("checklistTemplateKey"),

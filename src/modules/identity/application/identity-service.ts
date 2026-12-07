@@ -1,3 +1,4 @@
+import { OwnerPortalInvitationRepository } from "../infrastructure/owner-portal-invitation-repository";
 import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { recheckAccountAuthorization,assertAccountAuthorization } from "@/platform/authz/current-authority";
@@ -1058,6 +1059,15 @@ export async function listInvitationJobScopeChoices(ctx: IdentityActorContext, i
   });
 }
 
+function isOwnerPortalRole(roleKey: string) {
+  return roleKey === "owner" || roleKey === "owner_representative";
+}
+
+function assertOwnerInvitationScope(ctx: IdentityActorContext, ownerId: string | undefined) {
+  if (!ownerId) throw new IdentityNotFoundError();
+  assertAuthorizationAllowed(ctx, "view", { type: "owner", organizationId: ctx.organizationId, id: ownerId, ownerId });
+}
+
 export async function createInvitation(
   ctx: IdentityActorContext,
   input: InvitationInput,
@@ -1083,12 +1093,22 @@ export async function createInvitation(
     if (teamAssignmentScopeTypes.has(value.scopeType) && !scope) throw new IdentityNotFoundError("Assignment scope was not found");
     assertPermissionGrantAllowed(ctx, role.permissionKeys, role.id, assignmentResource);
 
+    const portalRole = isOwnerPortalRole(role.key);
+    if (portalRole) assertOwnerInvitationScope(ctx, value.scopeType === "owner" ? value.scopeId : undefined);
     const code = newInviteCode();
     if (value.personId) await team.lock(value.personId);
     const person = value.personId
       ? await getInvitationProfile(ctx, value.personId, { ...deps, db: { $transaction: callback => callback(tx) } })
       : await repository.createStandalonePerson({ displayName: value.displayName, email: value.email, phone: value.phone, preferredLocale: value.preferredLocale ?? "en" });
     if (person.email && await repository.accountEmailExists(person.email)) throw new IdentityConflictError("Use the existing account for this email");
+    if (portalRole) {
+      if (!value.scopeId || !person.email) throw new IdentityNotFoundError();
+      const portal = new OwnerPortalInvitationRepository(tx, ctx.organizationId);
+      const target = role.key === "owner"
+        ? await portal.owner(value.scopeId, person.email)
+        : await portal.representative(value.scopeId, person.email);
+      if (!target) throw new IdentityNotFoundError();
+    }
     const expiresAt = new Date(Date.now() + value.expiresInHours * 60 * 60 * 1000);
     const invitation = await repository.createInvitation({
       personId: person.id,
@@ -1102,7 +1122,7 @@ export async function createInvitation(
       actorId: ctx.actorId
     });
     const recipientLocale = safeLocale(person.preferredLocale);
-    const activationUrl = identityUrl(deps, `/${recipientLocale}/activate/${code}`);
+    const activationUrl = identityUrl(deps, `/${recipientLocale}/activate/${code}${portalRole ? "?surface=owner" : ""}`);
 
     await enqueueIdentityDelivery(tx, {
       organizationId: ctx.organizationId,
@@ -1155,7 +1175,7 @@ export async function createInvitation(
 export async function activateInvitation(
   input: ActivationInput,
   deps: IdentityServiceDeps = {}
-): Promise<{ userAccountId: string }> {
+): Promise<{ userAccountId: string; ownerPortal?: true }> {
   const parsed = activationInputSchema.parse(input);
   const organizationId = bootstrapOrganizationId;
   const rateLimit = await withTenant(db(deps), organizationId, (tx) => consumeRateLimit(tx, organizationId, {
@@ -1200,6 +1220,18 @@ export async function activateInvitation(
     if (teamAssignmentScopeTypes.has(invitation.scopeType) && !await team.assignmentScope(invitation.scopeType, invitation.scopeId)) {
       throw new IdentityConflictError("Invitation role scope is unavailable");
     }
+    const portalRole = isOwnerPortalRole(invitation.role.key);
+    const ownerScope = invitation.scopeType === "owner" ? invitation.scopeId : null;
+    const portal = new OwnerPortalInvitationRepository(tx, organizationId);
+    let representativeId: string | null = null;
+    if (portalRole) {
+      if (!parsed.password) throw new IdentityConflictError("Owner portal activation requires a password");
+      if (!ownerScope || !invitation.email || invitation.role.archivedAt) throw new IdentityNotFoundError();
+      const direct = invitation.role.key === "owner";
+      const target = direct ? await portal.owner(ownerScope, invitation.email) : await portal.representative(ownerScope, invitation.email);
+      if (!target) throw new IdentityNotFoundError();
+      if (!direct) representativeId = target.id;
+    }
     const account = await repository.createInvitationAccount({ personId: person.id, email: invitation.email, phone: parsed.phone });
 
     await tx.authCredential.create({
@@ -1229,7 +1261,7 @@ export async function activateInvitation(
       });
     }
 
-    await repository.assignRole({
+    const assignment = await repository.assignRole({
       personId: invitation.personId,
       userAccountId: account.id,
       roleId: invitation.roleId,
@@ -1237,6 +1269,19 @@ export async function activateInvitation(
       scopeId: invitation.scopeId,
       actorId: invitation.createdBy
     });
+
+    if (ownerScope && portalRole) {
+      const grant = await portal.activate({ ownerId: ownerScope, accountId: account.id, representativeId,
+        assignmentId: assignment.id, actorId: invitation.createdBy });
+      await writeAuditEvent(tx, {
+        organizationId, actorId: null, action: "owner_portal.access.activate", resourceType: "owner_portal",
+        resourceId: grant.id, ipAddress: deps.ipAddress ?? null,
+        after: { ownerId: ownerScope, representativeId, assignmentId: assignment.id, userAccountId: account.id,
+          invitationId: invitation.id },
+        reason: "Activated the scoped owner portal invitation",
+        requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: new Date()
+      });
+    }
 
     await tx.invitation.update({
       where: { id: invitation.id },
@@ -1264,7 +1309,7 @@ export async function activateInvitation(
       occurredAt: new Date()
     });
 
-    return { userAccountId: account.id };
+    return { userAccountId: account.id, ...(portalRole ? { ownerPortal: true as const } : {}) };
   }).catch(invitationConflict);
 }
 

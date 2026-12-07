@@ -8,10 +8,8 @@ test("Inngest authenticates discovery and denies unsigned execution", async ({ r
   const digest = createHmac("sha256", key!.replace(/^signkey-\w+-/u, "")).update(seconds).digest("hex");
   const discovery = await request.get("/api/inngest", { headers: { "x-inngest-signature": `t=${seconds}&s=${digest}` } });
   expect(discovery.status()).toBe(200);
-  // The original nine consumers, document generation and its failure consumer,
-  // plus private preparation, explicit distribution, authenticated observation,
-  // native activation and purpose-fenced guest agreement admission workers.
-  expect(await discovery.json()).toMatchObject({ function_count: 19 });
+  // Includes the dedicated scheduled business workflow and the existing event consumers.
+  expect(await discovery.json()).toMatchObject({ function_count: 21 });
   const invalidDigest=(digest.startsWith("0")?"1":"0")+digest.slice(1);
   expect((await request.get("/api/inngest",{headers:{"x-inngest-signature":`t=${seconds}&s=${invalidDigest}`}})).status()).toBe(401);
   const response = await request.post("/api/inngest?fnId=alvillas-os-dispatch-outbox&stepId=step", { data: {} });

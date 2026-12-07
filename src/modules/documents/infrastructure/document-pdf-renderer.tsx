@@ -3,6 +3,8 @@ import type { PdfRenderer } from "@/platform/providers";
 import { HttpPdfRenderer } from "@/platform/providers/real";
 import { alvillasPdfFontFamily, registerAlvillasPdfFonts } from "@/platform/exports/pdf-fonts";
 import { readBoundedResponseBytes } from "@/platform/http/read-exact-response";
+import { renderChromiumPdf } from "@/platform/exports/chromium-pdf";
+import { hasArabicPdfRenderer, usesChromiumPdf } from "@/platform/exports/pdf-renderer-mode";
 import { documentPdfTemplate, documentPdfInputSchema, DocumentPdfConfigurationError, validateGeneratedPdf } from "../domain/document-pdf";
 
 const styles = StyleSheet.create({
@@ -15,7 +17,7 @@ const styles = StyleSheet.create({
 
 /** Plain native values become text nodes; no HTML, remote images, links or executable templates. */
 export class DocumentPdfRenderer implements PdfRenderer {
-  constructor(private readonly arabicRenderer?: PdfRenderer) {}
+  constructor(private readonly arabicRenderer?: PdfRenderer | "chromium") {}
   async render(input: Parameters<PdfRenderer["render"]>[0]): Promise<Uint8Array> {
     if (input.template !== documentPdfTemplate) throw new DocumentPdfConfigurationError();
     const parsed = documentPdfInputSchema.safeParse(input.data);
@@ -23,7 +25,14 @@ export class DocumentPdfRenderer implements PdfRenderer {
     const payload = parsed.data, source = payload.source;
     if (input.locale === "ar" || /\p{Script=Arabic}/u.test(JSON.stringify({ title: source.title, blocks: source.blocks }))) {
       if (!this.arabicRenderer) throw new DocumentPdfConfigurationError();
-      try { return validateGeneratedPdf(await this.arabicRenderer.render({ ...input, data: payload }), payload.maximumBytes); }
+      try {
+        const bytes = this.arabicRenderer === "chromium"
+          ? await renderChromiumPdf({ locale: input.locale, title: source.title, blocks: source.blocks.map(block => ({
+            text: block.text, kind: block.kind === "HEADING" ? "heading" : block.kind === "BULLET" ? "bullet" : "paragraph"
+          })) })
+          : await this.arabicRenderer.render({ ...input, data: payload });
+        return validateGeneratedPdf(bytes, payload.maximumBytes);
+      }
       catch { throw new DocumentPdfConfigurationError(); }
     }
     await registerAlvillasPdfFonts();
@@ -40,7 +49,8 @@ export class DocumentPdfRenderer implements PdfRenderer {
 }
 
 export function configuredDocumentPdfRenderer(env: Record<string, string | undefined> = process.env): PdfRenderer {
-  const arabic: PdfRenderer | undefined = env.PDF_RENDERER_ENDPOINT && env.PDF_RENDERER_TOKEN ? { async render(input) {
+  if (usesChromiumPdf(env)) return new DocumentPdfRenderer("chromium");
+  const arabic: PdfRenderer | undefined = hasArabicPdfRenderer(env) ? { async render(input) {
     const payload = documentPdfInputSchema.parse(input.data), renderer = new HttpPdfRenderer(env, async (url, init) => {
       const response = await fetch(url, init);
       if (!response.ok || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/pdf") {

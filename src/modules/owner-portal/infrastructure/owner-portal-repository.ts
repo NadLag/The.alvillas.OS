@@ -1,70 +1,38 @@
 import { Prisma } from "@prisma/client";
+import { ownerPropertyAccessRows } from "@/platform/authz/owner-property-access-repository";
 import { OwnerStatementRepository } from "@/platform/ledger/owner-statement-repository";
 import type { RawOwnerLedgerPosting } from "@/modules/owner-portal/domain/owner-statement";
 import { LedgerCalendarRepository } from "@/platform/ledger/ledger-calendar-repository";
 
-type OwnerPropertyRow = {
-  ownerId: string;
-  ownerName: string;
-  propertyId: string;
-  propertyName: string;
-  city: string;
-  shareBps: number;
-};
-
-
 function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
-}
-
-function ownerPropertyRows(
-  rows: Array<{
-    ownerId: string;
-    ownerName: string;
-    propertyOwners: Array<{
-      shareBps: number;
-      property: {
-        id: string;
-        name: string;
-        city: string;
-      };
-    }>;
-  }>
-): OwnerPropertyRow[] {
-  return rows.flatMap((access) =>
-    access.propertyOwners.map((link) => ({
-      ownerId: access.ownerId,
-      ownerName: access.ownerName,
-      propertyId: link.property.id,
-      propertyName: link.property.name,
-      city: link.property.city,
-      shareBps: link.shareBps
-    }))
-  );
 }
 
 export class OwnerPortalRepository extends LedgerCalendarRepository {
   async listAccessForUser(userAccountId: string): Promise<{
     ownerIds: string[];
     propertyIds: string[];
+    financialPropertyIds: string[];
   }> {
-    const rows = await this.ownerPropertyAccessRows(userAccountId);
+    const rows = await ownerPropertyAccessRows(this.tx, this.organizationId, userAccountId);
 
     return {
       ownerIds: unique(rows.map((row) => row.ownerId)),
-      propertyIds: unique(rows.map((row) => row.propertyId))
+      propertyIds: unique(rows.map((row) => row.propertyId)),
+      financialPropertyIds: unique(rows.filter((row) => row.canViewFinances).map((row) => row.propertyId))
     };
   }
 
-  async listOwnerProperties(userAccountId: string): Promise<OwnerPropertyRow[]> {
-    return this.ownerPropertyAccessRows(userAccountId);
+  async listOwnerProperties(userAccountId: string) {
+    return ownerPropertyAccessRows(this.tx, this.organizationId, userAccountId);
   }
 
   async findOwnerPropertyAccess(
     userAccountId: string,
-    propertyId: string
-  ): Promise<OwnerPropertyRow | null> {
-    const rows = await this.ownerPropertyAccessRows(userAccountId, propertyId);
+    propertyId: string,
+    financialOnly = false
+  ) {
+    const rows = await ownerPropertyAccessRows(this.tx, this.organizationId, userAccountId, propertyId, financialOnly);
     return rows.find((row) => row.propertyId === propertyId) ?? null;
   }
 
@@ -77,8 +45,7 @@ export class OwnerPortalRepository extends LedgerCalendarRepository {
         FROM property p
         JOIN property_owner po ON po.organization_id = p.organization_id AND po.property_id = p.id AND po.archived_at IS NULL
         JOIN owner o ON o.organization_id = p.organization_id AND o.id = po.owner_id AND o.archived_at IS NULL
-        JOIN owner_portal_access a ON a.organization_id = p.organization_id AND a.owner_id = o.id AND a.archived_at IS NULL
-        JOIN user_account u ON u.organization_id = a.organization_id AND u.id = a.user_account_id AND u.status = 'ACTIVE'
+        JOIN active_owner_portal_access a ON a.organization_id = p.organization_id AND a.owner_id = o.id
         WHERE p.organization_id = ${this.organizationId}::uuid AND p.archived_at IS NULL
           AND a.user_account_id = ${userAccountId}::uuid AND p.id = ANY(${[...propertyIds]}::uuid[])
       ), issue_signals AS (
@@ -121,45 +88,4 @@ export class OwnerPortalRepository extends LedgerCalendarRepository {
     });
   }
 
-  private async ownerPropertyAccessRows(userAccountId: string, propertyId?: string): Promise<OwnerPropertyRow[]> {
-    const rows = await this.tx.ownerPortalAccess.findMany({
-      where: {
-        organizationId: this.organizationId,
-        userAccountId,
-        userAccount: { status: "ACTIVE", organizationId: this.organizationId },
-        archivedAt: null,
-        owner: {
-          archivedAt: null
-        }
-      },
-      include: {
-        owner: {
-          include: {
-            propertyOwners: {
-              where: {
-                archivedAt: null,
-                propertyId,
-                property: {
-                  archivedAt: null
-                }
-              },
-              include: {
-                property: true
-              },
-              orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }]
-            }
-          }
-        }
-      },
-      orderBy: [{ createdAt: "asc" }]
-    });
-
-    return ownerPropertyRows(
-      rows.map((row) => ({
-        ownerId: row.owner.id,
-        ownerName: row.owner.displayName,
-        propertyOwners: row.owner.propertyOwners
-      }))
-    ).sort((a, b) => a.propertyName.localeCompare(b.propertyName));
-  }
 }

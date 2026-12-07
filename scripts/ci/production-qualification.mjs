@@ -3,10 +3,11 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
-import { browserJobName, browserProjects, browserShards } from "./workflow-evidence.mjs";
+import { browserJobName, browserProjects, browserShards, postgresJobName, postgresShards } from "./workflow-evidence.mjs";
 
 const requiredJobs = [
   "static", "unit", "postgres", "restore-build",
+  ...postgresShards.map(postgresJobName),
   ...browserProjects.flatMap(project => browserShards.map(shard => browserJobName(project, shard))),
   "checks",
   "deploy-staging"

@@ -79,7 +79,16 @@ export async function readDocumentSourceWorkspace(actor: DocumentActorContext, r
     if([ctx.authContext,stored].some(authority=>!authority.permissions.has("document:view")))throw new DocumentAccessError();
     for(const type of base.policy.value.types.filter(type=>type.sources.includes(input.source.kind))){
       const privacy=retainDocumentPrivacy([],type.privacy,input.source.kind),required=documentAuthorityChecks(base.native,privacy,"create",{kind:input.kind,createdBy:ctx.actorId});
-      if(!base.native.archived&&[ctx.authContext,stored].every(authority=>allowed(authority,required,base.now))){checks.push(...required);types.push({key:type.key,...type.category?{category:type.category}:{},labels:type.labels,contentTypes:type.content_types,maxBytes:type.max_bytes});}
+      if(!base.native.archived&&[ctx.authContext,stored].every(authority=>allowed(authority,required,base.now))){
+        checks.push(...required);
+        const exportChecks = input.kind === "FILE" && type.owner_portal_visibility
+          ? documentAuthorityChecks(base.native, privacy, "export", { kind: "FILE", createdBy: ctx.actorId }) : null;
+        const ownerPortalVisibility = exportChecks && [ctx.authContext, stored].every(authority => allowed(authority, exportChecks, base.now))
+          ? type.owner_portal_visibility : undefined;
+        if (exportChecks && ownerPortalVisibility) checks.push(...exportChecks);
+        types.push({key:type.key,...type.category?{category:type.category}:{},labels:type.labels,contentTypes:type.content_types,maxBytes:type.max_bytes,
+          ...ownerPortalVisibility ? { ownerPortalVisibility } : {} });
+      }
     }
     const rows=await base.repository.roots(input.source,after,input.typeKey,input.locale);
     for(const root of rows.slice(0,50)){
