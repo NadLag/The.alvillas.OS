@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 const names = ["application", "unit", "browser-and-tools", "postgres-1", "postgres-2"], plan = { projects: names.map(name => ({ name })), nativeRootCount: 2, unitRootCount: 2, originalRoots: Array.from({ length: 20 }, (_, index) => String(index)), shared: ["ambient.d.ts"] },
   reference = { version: 1, stage: "start", job: "checks", event: "push", browserProject: null, browserShard: null, sourceHead: "a".repeat(40), expectedHead: "a".repeat(40), sourceTree: "b".repeat(40), testContentSha256: "c".repeat(64), lockSha256: "d".repeat(64), runId: "1234", runAttempt: "1" },
   staticReport = { ...reference, job: "static", stage: "typecheck-complete", status: "success", checkedProjects: names, compilerResults: names.map(name => ({ name, exitCode: 0, roots: 5, elapsedMs: 1 })), nativeRootCount: 2, unitRootCount: 2, originalRoots: 20, sharedContextFiles: 1, allOriginalInputs: true },
-  builds = [["restore-build", null, null], ["playwright", "chromium", 1], ["playwright", "chromium", 2], ["playwright", "field-mobile", 1], ["playwright", "field-mobile", 2]].map(([job, browserProject, browserShard]) => ({ ...reference, job, browserProject, browserShard, stage: "build-typecheck", status: "success", mode: "application", applicationChecked: true, nativeRootCount: 2, unitRootCount: 2, independentlyCheckedProjects: names.filter(name => name !== "application") }));
+  builds = [["restore-build", null, null], ["playwright", "chromium", 1], ["playwright", "chromium", 2], ["playwright", "chromium", 3], ["playwright", "field-mobile", 1], ["playwright", "field-mobile", 2], ["playwright", "field-mobile", 3]].map(([job, browserProject, browserShard]) => ({ ...reference, job, browserProject, browserShard, stage: "build-typecheck", status: "success", mode: "application", applicationChecked: true, nativeRootCount: 2, unitRootCount: 2, independentlyCheckedProjects: names.filter(name => name !== "application") }));
 function run(operation: string, args: unknown[]) {
   const url = pathToFileURL(join(process.cwd(), "scripts/ci/typecheck-evidence.mjs")).href,
     code = `import * as evidence from ${JSON.stringify(url)};const input=JSON.parse(process.argv[1]);try{console.log(JSON.stringify({result:evidence[input.operation](...input.args)}));}catch(error){console.log(JSON.stringify({error:String(error)}));}`;
@@ -72,7 +72,7 @@ describe("independent mandatory compiler and production-build evidence", () => {
   });
   it("binds retained complete coverage to the verified attempt of each original producer", () => {
     const checks = { ...reference, runAttempt: "2" };
-    const attempts = { static: "1", "restore-build": "2", "playwright:chromium:1": "1", "playwright:chromium:2": "1", "playwright:field-mobile:1": "1", "playwright:field-mobile:2": "1" };
+    const attempts = { static: "1", "restore-build": "2", "playwright:chromium:1": "1", "playwright:chromium:2": "1", "playwright:chromium:3": "1", "playwright:field-mobile:1": "1", "playwright:field-mobile:2": "1", "playwright:field-mobile:3": "1" };
     const evidence = [{ ...builds[0], runAttempt: "2" }, ...builds.slice(1)];
     expect(run("requireCompleteTypecheckCoverage", [checks, staticReport, evidence, attempts])).toMatchObject({ result: { status: "success", executionAttempts: attempts } });
     expect(run("requireCompleteTypecheckCoverage", [checks, staticReport, builds, attempts]).error).toContain("execution attempt");
