@@ -5,6 +5,7 @@ import {withTenant} from "@/platform/db/tenant";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {FinanceRepository} from "@/modules/finance/infrastructure/finance-repository";
 import {propertyFinanceViewSchema} from "@/modules/finance/domain/property-finance";
+import {accountantExportPolicyKey} from "@/modules/finance/domain/accountant-export-policy";
 import {formatCurrencyAmount} from "@/i18n/format";
 import {openFieldFixture} from "./support/field-fixture";
 import {selectPaymentAccount} from "./support/payment-account-picker";
@@ -23,7 +24,18 @@ for(const locale of["en","fr","ar"]as const)test(`Native property mortgage posit
    const owner=await tx.owner.create({data:{organizationId:f.organizationId,displayName:"Actual property mortgage owner "+marker}});await tx.propertyOwner.create({data:{organizationId:f.organizationId,propertyId:task.propertyId,ownerId:owner.id}});
    const bank=await new FinanceRepository(tx,f.organizationId).ensureLedgerAccount({code:"PROPERTY_FINANCE_"+marker.toUpperCase(),name:"Actual mortgage bank "+marker,accountType:"ASSET_LOCATION",normalSide:"DEBIT"}),rules=new ConfigRuleRepository(tx,f.organizationId);
    for(const[key,value]of[["finance.expense_treatment",{default_treatment:"OWNER_PAID"}],["finance.approval_thresholds",{thresholds:[]}]]as const)await rules.createVersion({key,scopeType:"property",scopeId:task.propertyId,effectiveFrom:new Date("2020-01-01"),createdBy:account.id,value,reason:"Actual configured property mortgage accounting source"});
-   await rules.createVersion({key:"finance.accounting_periods",scopeType:"organization",effectiveFrom:new Date("2020-01-01"),createdBy:account.id,value:{timezone:"UTC",allow_early_close:false,max_reopen_seconds:60},reason:"Actual property financial calendar for native posting"});const now=await new FinanceRepository(tx,f.organizationId).clock();return{propertyId:task.propertyId,accountId:account.id,bankId:bank.id,bankName:bank.name,on:now.toISOString().slice(0,10)};
+   await rules.createVersion({key:"finance.accounting_periods",scopeType:"organization",effectiveFrom:new Date("2020-01-01"),createdBy:account.id,value:{timezone:"UTC",allow_early_close:false,max_reopen_seconds:60},reason:"Actual property financial calendar for native posting"});
+   await rules.createVersion({
+     key: accountantExportPolicyKey, scopeType: "organization", effectiveFrom: new Date("2020-01-01"), createdBy: account.id,
+     value: { source: "ORIGINAL_POSTED_FINANCIAL_SOURCES", reports: ["OWNER_STATEMENTS"], formats: ["CSV"],
+       classifications: { income: { buckets: ["OWNER_REVENUE"], account_types: ["CLAIM_OWNERSHIP"], sides: ["CREDIT"] },
+         expenses: { buckets: ["OWNER_EXPENSE"], account_types: ["CLAIM_OWNERSHIP"], sides: ["DEBIT"] } },
+       capacity: { CSV: 1000, EXCEL: 1000, PDF: 1000 }, rate_limit: { requests: 20, window_seconds: 300 } },
+     reason: "Explicit native KPI export authorization for the original property posting",
+   });
+   const now = await new FinanceRepository(tx, f.organizationId).clock();
+   return { propertyId: task.propertyId, accountId: account.id, ownerId: owner.id, bankId: bank.id, bankName: bank.name,
+     on: now.toISOString().slice(0, 10) };
   });
   const input={propertyId:source.propertyId,fromOn:source.on,toOn:source.on,currency:"MAD"},path=`/${locale}/app/properties/${source.propertyId}/finance`;
   expect((await anonymous.request.post(endpoint,{headers:{origin},data:input})).status()).toBe(401);expect((await page.request.post(endpoint,{headers:{origin:"https://foreign.example"},data:input})).status()).toBe(403);expect((await page.request.post(endpoint,{headers:{origin},data:{...input,organizationId:randomUUID()}})).status()).toBe(400);
@@ -55,12 +67,38 @@ for(const locale of["en","fr","ar"]as const)test(`Native property mortgage posit
     actorId:source.accountId,resourceId:source.propertyId,propertyScopeId:source.propertyId,action:"finance.property_report.viewed",
     after:{path:["fromOn"],equals:source.on}},select:{id:true}}));
   expect(witnessed).toBeTruthy();
-  const reportsPath = `/${locale}/app/reports`;
-  await page.goto(reportsPath);
+
+  const reportPath = `/${locale}/app/reports`;
+  await page.goto(reportPath);
   const inventoryLink = page.getByRole("link", { name: catalog.ReportsWorkspace.inventoryReports, exact: true });
-  await expect(inventoryLink).toHaveAttribute("href", reportsPath + "/inventory");
+  await expect(inventoryLink).toHaveAttribute("href", reportPath + "/inventory");
   await inventoryLink.click();
   await expect(page.getByTestId("inventory-performance-report").getByRole("heading", { name: catalog.PerformanceReports.inventoryTitle, exact: true })).toBeVisible();
+  await page.goto(reportPath);
+  await page.getByRole("link", { name: catalog.ReportsWorkspace.kpiReports, exact: true }).click();
+  const kpiPath = reportPath + "/kpis";
+  const kpi = page.getByTestId("kpi-performance-report");
+  const kpiFilters = kpi.locator("form");
+  const period = source.on.slice(0, 7);
+  await kpiFilters.locator('[name="propertyId"]').selectOption(source.propertyId);
+  await kpiFilters.locator('[name="ownerId"]').selectOption(source.ownerId);
+  await kpiFilters.locator('[name="period"]').fill(period);
+  await kpiFilters.getByRole("button", { name: catalog.PerformanceReports.apply, exact: true }).click();
+  await expect(kpiFilters.locator('[name="fromOn"]')).toHaveValue(period + "-01");
+  const ownerResult = kpi.locator("dt").filter({ hasText: catalog.PerformanceReports.metric.ownerResult }).locator("xpath=following-sibling::dd[1]");
+  await expect(ownerResult).toHaveText(formatCurrencyAmount(locale, "-0.07", "MAD"));
+  const exportLink = kpi.locator(`a[href^="${kpiPath}/download/CSV?"]`);
+  const href = await exportLink.getAttribute("href");
+  if (!href) throw new Error("The native KPI report did not expose its authorized CSV download");
+  const denied = await anonymous.request.get(href, { maxRedirects: 0 });
+  expect(denied.status()).toBe(404);
+  const download = page.waitForEvent("download");
+  await exportLink.click();
+  expect((await download).suggestedFilename()).toBe("alvillas-kpi-performance.csv");
+  const exported = await withTenant(f.db, f.organizationId, tx => tx.auditLog.findFirst({ where: { organizationId: f.organizationId,
+    actorId: source.accountId, resourceId: source.propertyId, propertyScopeId: source.propertyId, action: "finance.kpi_report.exported",
+    after: { path: ["dimensions", "ownerId"], equals: source.ownerId } }, select: { id: true } }));
+  expect(exported).toBeTruthy();
   expect(await financial()).toEqual(original);
   await page.goto(path);
   for(const link of await page.getByTestId("property-finance-source").all())await expect(link).toHaveAttribute("href",`/${locale}/app/expenses/${expenseId}`);await page.getByTestId("property-finance-source").first().click();await expect(page.getByTestId("expense-detail-page")).toBeVisible();await page.getByTestId("expense-void-reason").fill("Append the actual property mortgage opposite and retain originals "+marker);await page.getByTestId("expense-void").click();await expect(page.getByTestId("expense-void-form")).toHaveCount(0);
