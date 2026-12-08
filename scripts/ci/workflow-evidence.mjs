@@ -5,7 +5,7 @@ import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 
 export const browserProjects = Object.freeze(["chromium", "field-mobile"]);
-export const browserShards = Object.freeze([1, 2]);
+export const browserShards = Object.freeze([1, 2, 3]);
 export const postgresShards = Object.freeze([1, 2]);
 
 const sources = {
