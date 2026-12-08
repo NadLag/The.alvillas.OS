@@ -24,7 +24,7 @@ const event = {
 };
 
 const host = { VERCEL: "1", VERCEL_REGION: "iad1", VERCEL_DEPLOYMENT_ID: "dpl_testWitness" };
-const staging = { ...host, VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
+const staging = { ...host, NODE_ENV: "production" as const, VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
 
 describe("Inngest outbox forwarding", () => {
   it("requires an event key", () => {
