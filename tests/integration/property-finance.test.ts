@@ -350,10 +350,13 @@ describe("actual property-attributed finance and immutable mortgage history",()=
        location("OTA_CLEARING_BOOKING"), finance.ensureLedgerAccount({ code: "OWNER_PAYABLE", name: "Private owner payable",
          normalSide: "CREDIT", accountType: "CLAIM_OWNERSHIP" })
      ]);
-     const record = async (debit: string, credit: string, amount: string, propertyId?: string, currency = "MAD") => {
+     const wallet = (code: string) => finance.ensureLedgerAccount({ code, name: code, normalSide: "DEBIT", accountType: "STAFF_WALLET" });
+     const [linked, unlinked] = await Promise.all([wallet("WALLET_ORIGINAL_REPORT"), wallet("WALLET_UNLINKED_REPORT")]);
+     await tx.teamWallet.create({ data: { organizationId: f.org, personId: f.person.id, ledgerAccountId: linked.id, createdBy: f.account.id } });
+     const record = async (debit: string, credit: string, amount: string, propertyId?: string, currency = "MAD", occurredAt = "2026-03-08T12:00:00Z") => {
        const value = Money.of(amount, currency), dimensions = propertyId ? { property_id: propertyId } : {};
        await finance.createFinancialTransaction({ reference: randomUUID(), description: "Native source of company performance",
-         idempotencyKey: randomUUID(), occurredAt: new Date("2026-03-08T12:00:00Z"), createdBy: f.account.id, postings: [
+         idempotencyKey: randomUUID(), occurredAt: new Date(occurredAt), createdBy: f.account.id, postings: [
            { ledgerAccountId: debit, side: "DEBIT", amount: value, bucket: "REPORT_TEST", dimensions },
            { ledgerAccountId: credit, side: "CREDIT", amount: value, bucket: "REPORT_TEST", dimensions }
          ] });
@@ -366,6 +369,8 @@ describe("actual property-attributed finance and immutable mortgage history",()=
      await record(custody.id, claim.id, "100.00", f.property.id);
      await record(clearing.id, claim.id, "200.00", f.property.id);
      await record(bank.id, commission.id, "55.25", f.property.id, "EUR");
+     await record(linked.id, bank.id, "7.31", undefined, "MAD", "2026-03-07T12:00:00Z");
+     await record(unlinked.id, bank.id, "2.05");
      await tx.reservation.create({ data: { organizationId: f.org, propertyId: f.property.id, reference: randomUUID(),
        source: "DIRECT", status: "CHECKED_OUT", guestName: "Private individual", checkIn: new Date("2026-03-08"), checkOut: new Date("2026-03-09"),
        nights: 1, idempotencyKey: randomUUID() } });
@@ -374,14 +379,14 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    const original = await financial(f), report = await getCompanyPerformanceReport(ctx, filter, { db });
    expect(report.revenue.toJSON().amount).toBe("1000.01");
    expect(report.profit.toJSON().amount).toBe("739.91");
-   expect(report.cashPosition.toJSON().amount).toBe("1517.68");
+   expect(report.cashPosition.toJSON().amount).toBe("1515.63");
    expect(report.outsidePortfolio.toJSON().amount).toBe("-9.99");
    const asRole = (roleKey: string) => ({ ...ctx.authContext, assignments: ctx.authContext.assignments?.map(grant => ({ ...grant, roleKey })) });
    expect(dashboardAccess(asRole("finance")).profiles).toEqual(["finance"]);
    expect(dashboardAccess(asRole("operations_manager")).profiles).toEqual(["manager", "operations"]);
    const dashboard = await getCommandFinance(ctx, filter, { db });
    expect([dashboard.revenue, dashboard.expenses, dashboard.cash, dashboard.ownerPayable, dashboard.companyBalance]
-     .map(value => value.toJSON().amount)).toEqual(["1000.01", "260.10", "1517.68", "1077.77", "739.91"]);
+     .map(value => value.toJSON().amount)).toEqual(["1000.01", "260.10", "1515.63", "1077.77", "739.91"]);
    const euroDashboard = await getCommandFinance(ctx, { ...filter, currency: "EUR" }, { db });
    expect(euroDashboard.ownerPayable.toJSON()).toEqual({ amount: "0.00", currency: "EUR" });
    await expect(getCommandFinance(f.ctx, filter, { db })).rejects.toBeInstanceOf(PerformanceReportAccessError);
@@ -395,7 +400,7 @@ describe("actual property-attributed finance and immutable mortgage history",()=
      return performanceReportFile({ ...original, organizationId: f.org, kind: "COMPANY_PERFORMANCE", propertyId: null,
        metrics: [...metrics.financial, ...metrics.cash] }, "CSV", "en", policy, "companyTitle");
    } }, { db });
-   expect(new TextDecoder().decode(bytes)).toContain("1517.68");
+   expect(new TextDecoder().decode(bytes)).toContain("1515.63");
    await expect(getCompanyPerformanceReport(f.ctx, filter, { db })).rejects.toBeInstanceOf(PerformanceReportAccessError);
    expect(await financial(f)).toEqual(original);
  });
