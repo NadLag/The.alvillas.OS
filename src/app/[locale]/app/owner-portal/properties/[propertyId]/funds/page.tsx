@@ -4,6 +4,7 @@ import { getTranslations, setRequestLocale } from "next-intl/server";
 import { z } from "zod";
 import { EmptyState, OwnerShell, ShellHeader } from "@/design-system/shells";
 import { formatCurrency, formatDate } from "@/i18n/format";
+import { localizedText } from "@/i18n/content";
 import { safeLocale } from "@/i18n/routing";
 import { auth } from "@/platform/auth/session";
 import { ownerPortalActorContextFromSession } from "@/modules/owner-portal/application/owner-portal-access";
@@ -48,7 +49,9 @@ export default async function OwnerFundsPage({ params, searchParams }: {
       <div><dt>{t("charges")}</dt><dd className="money">{formatCurrency(locale, value.charges)}</dd></div>
       <div><dt>{t("transferred")}</dt><dd className="money">{formatCurrency(locale, value.payments)}</dd></div>
       <div><dt>{t("direct")}</dt><dd>{t("directUnavailable")}</dd></div>
-      <div><dt>{t("custody")}</dt><dd>{t("custodyUnavailable")}</dd></div>
+      <div><dt>{t("custody")}</dt><dd className={value.heldFieldCash ? "money" : undefined}>
+        {value.heldFieldCash ? formatCurrency(locale, value.heldFieldCash) : t("custodyUnavailable")}
+      </dd>{value.heldFieldCash ? <dd className="field-hint">{t("custodyBasis")}</dd> : null}</div>
     </dl>
     <section className="panel">
       <h2>{t("collected")}</h2>
@@ -62,6 +65,9 @@ export default async function OwnerFundsPage({ params, searchParams }: {
       {value.movements.length ? <ul className="resource-list">{value.movements.map(row => <li key={row.id} className="resource-row">
         <span><strong>{t("rails." + row.rail)}</strong><small>{formatDate(locale, row.occurredAt, { timeZone: value.timezone })}
           {row.reversal ? " / " + owner("activity.reversal") : ""}</small>
+          {row.reservationReference ? <small>{t.rich("reservationSource", { reference: () => <bdi>{row.reservationReference}</bdi> })}</small> : null}
+          {row.serviceTitle ? <small dir="auto">{localizedText(row.serviceTitle, locale)}</small> : null}
+          {row.location ? <small>{t("movementLocation", { location: t("locations." + row.location) })}</small> : null}
           {row.rail !== "ALVILLAS_PAYOUT" ? <Link href={property + "/activity?" + period + "&posting=" + row.id} prefetch={false}>
             {t("openPosting")}
           </Link> : null}</span>

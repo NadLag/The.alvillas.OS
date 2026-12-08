@@ -51,7 +51,9 @@ export default async function OwnerReportsPage({ params, searchParams }: {
         <div><dt>{labels("funds.charges")}</dt><dd className="money">{formatCurrency(locale, report.funds.charges)}</dd></div>
         <div><dt>{labels("funds.transferred")}</dt><dd className="money">{formatCurrency(locale, report.funds.transferred)}</dd></div>
         <div><dt>{labels("funds.direct")}</dt><dd>{labels("funds.directUnavailable")}</dd></div>
-        <div><dt>{labels("funds.custody")}</dt><dd>{labels("funds.custodyUnavailable")}</dd></div>
+        <div><dt>{labels("funds.custody")}</dt><dd data-testid="owner-report-field-cash" className={report.funds.heldFieldCash ? "money" : undefined}>
+          {report.funds.heldFieldCash ? formatCurrency(locale, report.funds.heldFieldCash) : labels("funds.custodyUnavailable")}
+        </dd>{report.funds.heldFieldCash ? <dd className="field-hint">{labels("funds.custodyBasis")}</dd> : null}</div>
         <div><dt>{labels("payouts.forecast")}</dt><dd>{
           report.payouts.forecast === null ? t("forecastUnavailable") : formatCurrency(locale, report.payouts.forecast)
         }</dd></div>

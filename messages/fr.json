@@ -1746,8 +1746,19 @@
       "openPosting": "Voir l’écriture comptable",
       "direct": "Paiements directs des plateformes",
       "directUnavailable": "Aucun justificatif de règlement au propriétaire n’est disponible.",
-      "custody": "Détention physique actuelle",
-      "custodyUnavailable": "Les références conservées ne permettent pas de rapprocher les fonds détenus pour ce propriétaire.",
+      "custody": "Espèces détenues sur le terrain",
+      "custodyUnavailable": "Aucune détention d’espèces n’a pu être vérifiée pour votre part.",
+      "custodyBasis": "Espèces vérifiées et attribuées à votre part du bien à la fin de la période sélectionnée.",
+      "movementLocation": "Emplacement enregistré : {location}",
+      "reservationSource": "Réservation <reference></reference>",
+      "locations": {
+        "BANK": "Compte bancaire",
+        "CASH": "Compte de caisse",
+        "FIELD_CASH": "Espèces sur le terrain",
+        "WALLET": "Portefeuille du personnel",
+        "CHANNEL_CLEARING": "Compte de compensation de la plateforme de réservation",
+        "OTHER": "Autre compte de paiement"
+      },
       "collected": "Encaissements attribués à ce propriétaire",
       "attribution": "Les encaissements indiquent la part comptabilisée du propriétaire sur les fonds vérifiés.",
       "history": "Historique des encaissements et règlements",
@@ -8490,7 +8501,7 @@
       "forbidden": "Votre accès actuel ne permet plus de consulter cet inventaire.",
       "unavailable": "L’inventaire est indisponible. Réessayez.",
       "validation": "Vérifiez les données d’origine, les quantités et le motif.",
-      "conflict": "Le stock ou l’accès a changé. Vérifiez à nouveau les quantités actuelles.",
+      "conflict": "Vérifiez que la dépense approuvée ou la facture fournisseur a été comptabilisée, puis contrôlez les quantités en stock.",
       "stock_held": "Le stock physique ou les réservations empêchent cette opération.",
       "uncertain": "Le résultat reste incertain. Résolvez la demande d’origine."
     }

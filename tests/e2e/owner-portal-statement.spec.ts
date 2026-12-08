@@ -107,6 +107,7 @@ test.describe("owner portal live balance and statement", () => {
       await expect(reports.locator(`a[href="${foreign}"]`)).toHaveCount(0);
       await reports.locator(`a[href="${approved}"]`).click();
       await expect(page.getByTestId("owner-reports")).toBeVisible();
+      await expect(page.getByTestId("owner-report-field-cash")).toHaveText(copy.OwnerPortal.funds.custodyUnavailable);
     }
     const denied = await page.request.get("/en/app/owner-portal/properties/" + scenario.otherPropertyId + "/statement-download?" + periodQuery + "&format=csv");
     expect(denied.status()).toBe(404);
