@@ -312,11 +312,11 @@ F-RPT-07 | TODO |
 F-RPT-08 | TODO |
 F-RPT-09 | TODO |
 F-CMD-01 | TODO |
-F-CMD-02 | TODO |
+F-CMD-02 | DONE | Authenticated staging 610cc749808c35c6e3cfef2dffbde24a989251e6 on dpl_7qx7k9tnkaYf9Jo6aSxdrAsqAhKT passed the required main run 48013423132. Native Command Center queues opened original approvals, finance variances, maintenance issues and failed reservation syncs in EN, FR and AR. The original stock threshold exposed a shortage at its scoped location. A booking conflict opened its original review, retained its attributed resolution, and left reservation and Finance history intact. Signed-out access was denied. Receipt staging-command-center-exceptions-610cc749808c-dec08.json SHA-256 746e4242bf2ef0819da1ec975d12e169629a30a0d1f7ef6d4d5a65a827ea46a2.
 F-CMD-03 | TODO |
-F-CMD-04 | TODO |
-F-CMD-05 | TODO |
-F-CMD-06 | TODO |
+F-CMD-04 | DONE | Authenticated staging 610cc749808c35c6e3cfef2dffbde24a989251e6 on dpl_7qx7k9tnkaYf9Jo6aSxdrAsqAhKT passed the required main run 48013423132. The native operations workspace displayed workload, property readiness and delayed tasks in EN, FR and AR. The original scoped property and delayed task routes remained available at 390 pixels. Signed-out access was denied. Receipt staging-command-center-dashboards-610cc749808c-dec08.json SHA-256 d68a507a625b01801a40b06bda7aa3a4de1aec50dd9ffc6a5ceee0f874603b07.
+F-CMD-05 | DONE | Authenticated staging 610cc749808c35c6e3cfef2dffbde24a989251e6 on dpl_7qx7k9tnkaYf9Jo6aSxdrAsqAhKT passed the required main run 48013423132. The native Command Center returned and opened the original synthetic property for the full-text query and a transposed spelling in EN, FR and AR. Signed-out access was denied. The required browser suite verified that a property-scoped actor could see only the assigned property and was denied Finance data. Receipt staging-command-center-dashboards-610cc749808c-dec08.json SHA-256 d68a507a625b01801a40b06bda7aa3a4de1aec50dd9ffc6a5ceee0f874603b07.
+F-CMD-06 | DONE | Authenticated staging 610cc749808c35c6e3cfef2dffbde24a989251e6 on dpl_7qx7k9tnkaYf9Jo6aSxdrAsqAhKT passed the required main run 48013423132. Authenticated staging displayed the native manager, operations and finance profiles at 390 pixels in EN, FR and AR. Operations showed readiness and Today without finance links, and Finance displayed its authorized sources without the operational Today panel. Signed-out access was denied. The required PostgreSQL suite verified the allowed finance and operations-manager profile sets. Receipt staging-command-center-dashboards-610cc749808c-dec08.json SHA-256 d68a507a625b01801a40b06bda7aa3a4de1aec50dd9ffc6a5ceee0f874603b07.
 F-WEB-01 | TODO |
 F-WEB-02 | TODO |
 F-WEB-03 | TODO |
