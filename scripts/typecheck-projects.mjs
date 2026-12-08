@@ -62,7 +62,7 @@ export async function runTypecheckProjects(plan, projects = plan.projects, onRes
   const heap = project => {
     if (isNative(project)) return 6144;
     if (project.name === "application") return 5120;
-    return project.name === "browser-and-tools" ? 4096 : 3072;
+    return 4096;
   };
   const run = project => new Promise(resolve => {
     const started = Date.now(); let settled = false;
