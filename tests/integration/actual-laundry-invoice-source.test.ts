@@ -34,6 +34,25 @@ import {SupplierPriceRepository} from "@/modules/inventory/infrastructure/suppli
 let admin:PrismaClient,db:PrismaClient;
 beforeAll(async()=>{const url=new URL(process.env.TEST_DATABASE_URL!);if(!["127.0.0.1","localhost"].includes(url.hostname)||!(url.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&url.pathname==="/alvillas_os"))throw Error("Owned native laundry invoice source database required");admin=new PrismaClient({datasourceUrl:url.toString()});await provisionIntegrationRole(admin,"alvillas_ops_tests");url.username=url.password="alvillas_ops_tests";db=new PrismaClient({datasourceUrl:url.toString()});});
 afterAll(async()=>{vi.restoreAllMocks();await db?.$disconnect();await admin?.$disconnect();});afterEach(()=>vi.restoreAllMocks());
+it("rejects invoice history when receipt access is revoked during the final page read", async () => {
+  const fixture = await associationFixture();
+  const reviewed = await previewActualLaundryInvoice(fixture.actor, fixture.input, fixture.deps);
+  await publishActualLaundryInvoice(fixture.actor, { draft: reviewed.draft, reviewFingerprint: reviewed.reviewFingerprint,
+    idempotencyKey: randomUUID() }, fixture.deps);
+  const originalPage = originalPrototypeMethod(ActualLaundryInvoiceRepository.prototype, "page");
+  let reads = 0;
+  vi.spyOn(ActualLaundryInvoiceRepository.prototype, "page").mockImplementation(async function (this: ActualLaundryInvoiceRepository, ...args) {
+    const rows = await originalPage.call(this, ...args);
+    if (++reads === 2) {
+      await withTenant(db, fixture.organizationId, tx => tx.roleAssignment.update({ where: { id: fixture.grants["document:view"] },
+        data: { archivedAt: new Date() } }));
+    }
+    return rows;
+  });
+  await expect(actualLaundryInvoiceHistory(fixture.actor, { batchId: fixture.batch.batchId,
+    expectedInvoiceId: fixture.input.expectedInvoiceId }, fixture.deps)).rejects.toBeInstanceOf(InventoryCatalogAccessError);
+  expect(reads).toBe(2);
+});
 it("associates original lines exactly once, recovers their durable original receipt and closes an unrecorded command without posting again",async()=>{const f=await associationFixture(),review=await previewActualLaundryInvoice(f.actor,f.input,f.deps),command={draft:review.draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID()},values=await Promise.all([publishActualLaundryInvoice(f.actor,command,f.deps),publishActualLaundryInvoice(f.actor,command,f.deps)]);expect(values[0].associationId).toBe(values[1].associationId);expect(values.map(value=>value.replayed).sort()).toEqual([false,true]);expect(values[0].actual.total.amount).toBe("172.00");
  const monetary = await withTenant(db, f.organizationId, tx => new InventoryReportRepository(tx, f.organizationId).money({
    propertyId: null, currency: values[0].actual.total.currency, startsAt: new Date(Date.now() - 86_400_000), endsAt: new Date(Date.now() + 1_000)
