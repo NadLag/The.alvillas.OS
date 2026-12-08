@@ -14,39 +14,39 @@ import {recheckAccountAuthorization} from "@/platform/authz/current-authority";
 
 type OriginalAssociation = Awaited<ReturnType<typeof readActualLaundryAssociationSnapshot>>;
 
-async function laundryPriceChangeSource(actor:AccountActorContext,tx:TenantTransaction,original:OriginalAssociation,basisId?:string,recordedId?:string){
+async function laundryPriceChangeSource(actor:AccountActorContext,tx:TenantTransaction,original:OriginalAssociation,basisId?:string){
  const {repository,head:{id}}=original;
  if(original.head.operation==="VOID"||await repository.successor(id))throw new InventoryCatalogConflictError();
  const source=original.source;
  const config=new ConfigRuleRepository(tx,actor.organizationId),scope=original.expected.quote.selected.scope,supplierId=original.expected.batch.head.supplierId!;
  const key=laundrySupplierPricePolicyKey(supplierId);
  const latest=await config.latestScopeMetadata(key,scope.scopeType,scope.scopeId);
- if(!latest||basisId&&latest.id!==basisId&&latest.id!==recordedId)throw new InventoryCatalogConflictError();
+ if(!latest||basisId&&latest.id!==basisId)throw new InventoryCatalogConflictError();
  const basis=await supplierPriceVersionInTransaction(actor,tx,basisId??latest.id);
  if(basis.head.supplierId!==supplierId||jsonbFingerprint(basis.selected.scope)!==jsonbFingerprint(scope)||basis.rule.lifecycle==="RETIRED")throw new InventoryCatalogAccessError();
  const affected=[...new Set(original.expected.value.result.lines.filter(line=>line.billable&&BigInt(line.quantity)>0n).map(line=>line.itemKey))].sort();
- await verifySupplierPriceSourcesInTransaction(actor,tx,basis,false);
- const expected=await recheckExpectedLaundryAssociation(actor,tx,original.expected);
- await original.recheckOriginal();
- if(await repository.successor(id))throw new InventoryCatalogConflictError();
- const currentPrice=await config.latestScopeMetadata(key,scope.scopeType,scope.scopeId);
- if(currentPrice?.id!==latest.id)throw new InventoryCatalogConflictError();
- await recheckAccountAuthorization(actor,tx,await basis.context.inventory.catalogClock(),[...basis.selected.checks,...expected.batch.source.checks,...expected.quote.selected.checks,...source.checks],new InventoryCatalogAccessError());
- return{original,source,basis,affected,fingerprint:jsonbFingerprint({association:original.value,source:source.fingerprint,batch:original.expected.batch.witness,basis:basis.rule,affected})};
+ const recheck=async(recordedId?:string)=>{
+  await verifySupplierPriceSourcesInTransaction(actor,tx,basis,false);
+  const expected=await recheckExpectedLaundryAssociation(actor,tx,original.expected);
+  await original.recheckOriginal();
+  const [successor,currentPrice]=await Promise.all([repository.successor(id),config.latestScopeMetadata(key,scope.scopeType,scope.scopeId)]);
+  if(successor||currentPrice?.id!==(recordedId??latest.id))throw new InventoryCatalogConflictError();
+  if(recordedId&&jsonbFingerprint(await config.findById(basis.rule.id))!==jsonbFingerprint(basis.rule))throw new InventoryCatalogConflictError();
+  await recheckAccountAuthorization(actor,tx,await basis.context.inventory.catalogClock(),[...basis.selected.checks,...expected.batch.source.checks,...expected.quote.selected.checks,...source.checks],new InventoryCatalogAccessError());
+ };
+ return{original,source,basis,affected,recheck,fingerprint:jsonbFingerprint({association:original.value,source:source.fingerprint,batch:original.expected.batch.witness,basis:basis.rule,affected})};
 }
-export async function validateLaundryPriceEvidence(actor:AccountActorContext,tx:TenantTransaction,draft:SupplierPriceDraft,recordedId?:string,retained?:OriginalAssociation|null){
+export async function validateLaundryPriceEvidence(actor:AccountActorContext,tx:TenantTransaction,draft:SupplierPriceDraft){
  if(draft.kind!=="CREATE"||!draft.evidence)return null;
- if(retained&&(retained.repository.tx!==tx||retained.repository.organizationId!==actor.organizationId||
-   retained.head.id!==draft.evidence.associationId||retained.expected.batch.context.stored.userAccountId!==actor.actorId))throw new InventoryCatalogAccessError();
- const original=retained??await readActualLaundryAssociationSnapshot(actor,tx,draft.evidence.associationId,undefined,false);
+ const original=await readActualLaundryAssociationSnapshot(actor,tx,draft.evidence.associationId,undefined,false);
  await lockActualLaundryInvoiceSource(tx,actor.organizationId,original.head.invoiceId);
  await new ActualLaundryInvoiceRepository(tx,actor.organizationId).lockInvoice(original.head.invoiceId);
  await original.expected.batch.repository.lock(original.head.batchId);
- const value=await laundryPriceChangeSource(actor,tx,original,draft.evidence.basisVersionId,recordedId);
+ const value=await laundryPriceChangeSource(actor,tx,original,draft.evidence.basisVersionId);
  if(value.fingerprint!==draft.evidence.sourceFingerprint)throw new InventoryCatalogConflictError();
  if(draft.supplierId!==value.basis.head.supplierId||jsonbFingerprint(draft.scope)!==jsonbFingerprint(value.basis.selected.scope)||value.source.total.currency!==value.basis.policy.currency)throw new InventoryCatalogDefinitionError();
  validateLaundryPriceChange(value.basis.policy,draft.policy,value.affected);
- return original;
+ return value.recheck;
 }
 export async function authorizeHistoricalLaundryPriceEvidence(actor:AccountActorContext,tx:TenantTransaction,evidence:LaundryPriceChangeEvidence){
  await actualLaundryAssociationInTransaction(actor,tx,evidence.associationId);
@@ -55,6 +55,7 @@ export async function authorizeHistoricalLaundryPriceEvidence(actor:AccountActor
 export async function laundryPriceChangeContext(actor:AccountActorContext,tx:TenantTransaction,id:string){
  const originalAssociation=await readActualLaundryAssociationSnapshot(actor,tx,id,undefined,false);
  const last=await laundryPriceChangeSource(actor,tx,originalAssociation);
+ await last.recheck();
  const basis=presentSupplierPriceVersion(actor,last.basis);
  const original=last.original.value,expected={amount:original.expected.total,currency:original.expected.currency},actual=last.source.total;
  return{associationId:id,basis,affected:last.affected,evidence:{associationId:id,basisVersionId:basis.id,sourceFingerprint:last.fingerprint,confirmedUnitPrices:true as const},expected,actual,state:expected.currency!==actual.currency||actual.currency!==basis.policy.currency?"CURRENCY_MISMATCH" as const:expected.amount===actual.amount?"MATCHED" as const:"POSSIBLE_CHANGE" as const,receipt:{documentId:last.source.receipt.documentId,version:last.source.receiptNumber,title:last.source.receipt.title},invoice:{id:last.source.invoice.id,number:last.source.invoice.invoiceNumber},retainedPrices:last.original.expected.value.result.lines.filter(line=>last.affected.includes(line.itemKey)).map(line=>({item:line.itemKey,unit:line.unit,price:line.unitPrice}))};

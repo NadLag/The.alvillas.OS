@@ -39,7 +39,7 @@ async function verify(actor:AccountActorContext,tx:TenantTransaction,value:{cont
 export const verifySupplierPriceSourcesInTransaction=verify;
 export const supplierPriceAuthorityInTransaction=authority;
 async function prepare(actor:AccountActorContext,tx:TenantTransaction,draft:SupplierPriceDraft){
- const context=await authority(actor,tx),config=new ConfigRuleRepository(tx,actor.organizationId),original=draft.kind==="CREATE"?null:await inspectVersion(actor,tx,draft.versionId,"configure",draft.kind==="RETIRE"),supplierId=draft.kind==="CREATE"?draft.supplierId:original!.head.supplierId,scope=draft.kind==="CREATE"?draft.scope:original!.selected.scope,selected=await source(actor,tx,context,supplierId,scope,draft.kind==="CREATE"&&draft.lifecycle==="DRAFT"?"create":"configure",draft.kind==="RETIRE"),policy=draft.kind==="CREATE"?draft.policy:original!.policy,items=await originalItems(context,policy,draft.kind==="RETIRE"),currency=await nativeServiceCatalogCurrency(tx,actor.organizationId,policy.currency);if(!currency)throw new InventoryCatalogDefinitionError();const latest=await config.latestScopeMetadata(laundrySupplierPricePolicyKey(supplierId),scope.scopeType,scope.scopeId);return{context,config,selected,policy,items,currency,latest,original,draft,reviewFingerprint:jsonbFingerprint({draft,source:selected.fingerprint,items,currency,latest,original:original?.rule??null})};
+ const context=await authority(actor,tx),config=new ConfigRuleRepository(tx,actor.organizationId),original=draft.kind==="CREATE"?null:await inspectVersion(actor,tx,draft.versionId,"configure",draft.kind==="RETIRE"),supplierId=draft.kind==="CREATE"?draft.supplierId:original!.head.supplierId,scope=draft.kind==="CREATE"?draft.scope:original!.selected.scope,selected=await source(actor,tx,context,supplierId,scope,draft.kind==="CREATE"&&draft.lifecycle==="DRAFT"?"create":"configure",draft.kind==="RETIRE"),policy=draft.kind==="CREATE"?draft.policy:original!.policy,items=await originalItems(context,policy,draft.kind==="RETIRE"),currency=await nativeServiceCatalogCurrency(tx,actor.organizationId,policy.currency);if(!currency)throw new InventoryCatalogDefinitionError();const latest=await config.latestScopeMetadata(laundrySupplierPricePolicyKey(supplierId),scope.scopeType,scope.scopeId);return{context,selected,policy,items,currency,latest,original,draft,reviewFingerprint:jsonbFingerprint({draft,source:selected.fingerprint,items,currency,latest,original:original?.rule??null})};
 }
 const shownItems=(items:Awaited<ReturnType<typeof originalItems>>)=>items.map(item=>({id:item.id,key:item.key,name:item.labels,unit:item.unit!,retired:Boolean(item.archivedAt)}));
 export function presentSupplierPriceVersion(actor:AccountActorContext,value:Awaited<ReturnType<typeof inspectVersion>>){
@@ -53,7 +53,8 @@ export async function previewSupplierPrice(actor:AccountActorContext,raw:unknown
  const draft=supplierPriceDraftSchema.parse(raw);
  return withTenant(deps.db??prisma,actor.organizationId,async tx=>{
   const first=await prepare(actor,tx,draft);
-  await validateLaundryPriceEvidence(actor,tx,draft);
+  const recheckEvidence=await validateLaundryPriceEvidence(actor,tx,draft);
+  await recheckEvidence?.();
   const last=await prepare(actor,tx,draft);
   if(first.reviewFingerprint!==last.reviewFingerprint)throw new InventoryCatalogConflictError();
   await verify(actor,tx,last,draft.kind==="RETIRE");
@@ -66,22 +67,25 @@ export async function publishSupplierPrice(actor:AccountActorContext,raw:unknown
  return withTenant(deps.db??prisma,actor.organizationId,async tx=>{
   const repository=new SupplierPriceRepository(tx,actor.organizationId);
   await repository.lockCommand(command.idempotencyKey);
-  await authority(actor,tx);
+  const preflight=await authority(actor,tx);
   const existing=await saved(actor,tx,command.idempotencyKey);
   if(existing){
    if(existing.requestHash!==requestHash)throw new InventoryCatalogConflictError();
    return{...existing,replayed:true};
   }
-  const first=await prepare(actor,tx,command.draft);
-  const originalAssociation=await validateLaundryPriceEvidence(actor,tx,command.draft);
-  await first.config.lockVersion(laundrySupplierPricePolicyKey(first.selected.supplierId),first.selected.scope.scopeType,first.selected.scope.scopeId);
-  const prepared=await prepare(actor,tx,command.draft);
+  const draft=command.draft;
+  const selected=draft.kind==="CREATE"
+   ?await source(actor,tx,preflight,draft.supplierId,draft.scope,draft.lifecycle==="DRAFT"?"create":"configure",false)
+   :(await prepare(actor,tx,draft)).selected;
+  const recheckEvidence=await validateLaundryPriceEvidence(actor,tx,draft);
+  await new ConfigRuleRepository(tx,actor.organizationId).lockVersion(laundrySupplierPricePolicyKey(selected.supplierId),selected.scope.scopeType,selected.scope.scopeId);
+  const prepared=await prepare(actor,tx,draft);
   if(prepared.reviewFingerprint!==command.reviewFingerprint)throw new InventoryCatalogConflictError();
   const created=await writeNativeSupplierPrice(actor,tx,command.draft,deps.requestId??randomUUID());
   const now=await prepared.context.inventory.catalogClock();
   const value=supplierPriceReceiptSchema.parse({schemaVersion:1,organizationId:actor.organizationId,actorId:actor.actorId,idempotencyKey:command.idempotencyKey,requestHash,reviewFingerprint:command.reviewFingerprint,draft:command.draft,versionId:created.id,createdAt:now.toISOString()});
   await new OutboxRepository(tx,actor.organizationId).append("laundry.supplier_price.recorded",json(value),supplierPriceReceiptKey(command.idempotencyKey),now);
-  await validateLaundryPriceEvidence(actor,tx,command.draft,value.versionId,originalAssociation);
+  await recheckEvidence?.(value.versionId);
   await verify(actor,tx,prepared,command.draft.kind==="RETIRE");
   return{...value,replayed:false};
  });
