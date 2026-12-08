@@ -12,6 +12,8 @@ import {serviceOrderFinancialPageSchema} from "@/modules/services/domain/service
 import {changeServiceProviderBinding} from "@/modules/finance/application/service-allocation-provider-binding";
 import {reviewServiceAllocation,admitServiceAllocation} from "@/modules/finance/application/service-allocation-admission";
 import {recognizeServiceAllocation,reverseServiceAllocation} from "@/modules/finance/application/service-allocation-recognition";
+import {getOwnerMoneyMovements} from "@/modules/owner-portal/application/owner-money-movements";
+import {ownerPortalActorContextFromSession} from "@/modules/owner-portal/application/owner-portal-access";
 import {recoverServiceAllocationCommand} from "@/modules/finance/application/service-allocation-command-service";
 import {readServiceAllocationWorkspace} from "@/modules/finance/application/service-allocation-workspace-service";
 import {serviceAllocationCollectionsSchema} from "@/modules/finance/domain/service-allocation-workspace";
@@ -44,6 +46,20 @@ describe("canonical service order actual native financial effects",()=>{
   const binding=await changeServiceProviderBinding(f.ctx,{...f.provider.command,...f.input},{db}),input={...f.input,serviceKey:f.entry.key,providers:[{componentKey:"provider",bindingId:binding.bindingId}]};await expect(reviewServiceAllocation(f.ctx,{...input,serviceKey:"unrelated_service"},{db})).rejects.toBeInstanceOf(ServiceAllocationSourceChangedError);
   const review=await reviewServiceAllocation(f.ctx,input,{db}),admission=await admitServiceAllocation(f.ctx,{...input,expectedVersion:review.version,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID(),reason:"Admit actual canonical order collections and native provider costs"},{db}),command={sourceId:admission.sourceId,admissionId:admission.admissionId,expectedPostingVersion:0,idempotencyKey:randomUUID(),reason:"Recognize actual native canonical order financial effects"},[first,replay]=await Promise.all([recognizeServiceAllocation(f.ctx,command,{db}),recognizeServiceAllocation(f.ctx,command,{db})]);
   expect(replay.postingId).toBe(first.postingId);const page=await read();expect(page.pageTotals).toEqual({recognized:1,gross:"240.00",companyRevenue:"185.25",providerCost:"30.00",ownerAmount:"51.75",taxAmount:"3.00",margin:"155.25"});expect(page.items).toHaveLength(1);expect(page.items[0].postingId).toBe(first.postingId);
+  const ownerAccount=await withTenant(db,f.organizationId,async tx=>{
+   const ownership=await tx.propertyOwner.findFirstOrThrow({where:{organizationId:f.organizationId,propertyId:f.property.id}});
+   const person=await tx.person.create({data:{organizationId:f.organizationId,displayName:"Scoped service proceeds owner"}});
+   const account=await tx.userAccount.create({data:{organizationId:f.organizationId,personId:person.id}});
+   await tx.ownerPortalAccess.create({data:{organizationId:f.organizationId,ownerId:ownership.ownerId,userAccountId:account.id}});
+   return account;
+  });
+  const owner=await ownerPortalActorContextFromSession({user:{id:ownerAccount.id,personId:ownerAccount.personId,organizationId:f.organizationId,
+   preferredLocale:"ar",sessionId:randomUUID(),sessionRevoked:false,securitySetupRequired:false},expires:new Date(Date.now()+3600000).toISOString()},{db});
+  if(!owner)throw new Error("Actual service proceeds owner access required");
+  const funds=await getOwnerMoneyMovements(owner,f.property.id,{currency:"MAD"},1,f.deps);
+  expect(funds.movements).toMatchObject([{rail:"SERVICE_CASH",reservationReference:f.reservation.reference,serviceTitle:f.entry.name}]);
+  expect(JSON.stringify(funds.movements)).not.toContain(f.reservation.guestName);
+  expect(JSON.stringify(funds.movements)).not.toContain(f.reservation.id);
   const financialKeys=new Set(["service_order:view","service_allocation:view","owner:view","supplier:view","team_member:view","cash_collection:view","financial_transaction:view","owner_statement:view","company_ledger:view","supplier_invoice:view","employee_payable:view","staff_compensation:view"]),financialOnly={...f.ctx,authContext:{...f.ctx.authContext,permissions:new Set([...f.ctx.authContext.permissions].filter(key=>financialKeys.has(key))),assignments:f.ctx.authContext.assignments?.map(row=>({...row,permissions:new Set([...row.permissions].filter(key=>financialKeys.has(key)))})).filter(row=>row.permissions.size>0)}};expect(serviceOrderFinancialPageSchema.parse(await serviceOrderFinancialPage(financialOnly,{orderId:f.orderId},f.deps)).pageTotals).toEqual(page.pageTotals);await withTenant(db,f.organizationId,async tx=>{await expect(inspectOriginalServiceOrder(financialOnly,tx,f.orderId)).rejects.toBeInstanceOf(ServiceOrderAccessError);});
   expect((await recoverServiceAllocationCommand(f.ctx,{key:command.idempotencyKey,taskId:f.taskId},{db})).request).toMatchObject({resultId:first.postingId,idempotent:true});await expect(recoverServiceAllocationCommand(f.ctx,{key:command.idempotencyKey,taskId:randomUUID()},{db})).rejects.toBeInstanceOf(ServiceAllocationAccessError);
   const held={...f.ctx,authContext:{...f.ctx.authContext,permissions:new Set<string>(),assignments:[],scopes:[]}};await expect(serviceOrderFinancialPage(held,{orderId:f.orderId},f.deps)).rejects.toBeInstanceOf(ServiceOrderAccessError);await expect(serviceOrderFinancialPage({...f.ctx,organizationId:randomUUID()},{orderId:f.orderId},f.deps)).rejects.toBeInstanceOf(ServiceOrderAccessError);

@@ -1,8 +1,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-const css = readFileSync(join(process.cwd(), "src", "app", "globals.css"), "utf8");
-const rootMatch = css.match(/:root\s*\{(?<body>[\s\S]*?)\n\}/u);
+const appStyles = join(process.cwd(), "src", "app");
+const foundation = readFileSync(join(appStyles, "design-foundation.css"), "utf8");
+const css = foundation + readFileSync(join(appStyles, "globals.css"), "utf8");
+const rootMatch = foundation.match(/:root\s*\{(?<body>[\s\S]*?)\n\}/u);
 const rootBody = rootMatch?.groups?.body ?? "";
 const failures: string[] = [];
 
