@@ -5,16 +5,18 @@ import {authContextForAccount} from "@/platform/authz/account-context";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {createSupplier} from "@/modules/finance/application/supplier-service";
 import {nativeGuestHubFixture,type NativeGuestHubFixtureIdentity} from "./guest-hub-fixture";
+import {createIndependentFixtureGrants} from "./independent-fixture-grants";
 
 /** One canonical reservation/property fixture is shared with the Guest Hub
  * ordering journey. Catalog changes always run through the real application. */
 export async function nativeServiceCatalogFixture(admin:PrismaClient,db:PrismaClient,identity?:NativeGuestHubFixtureIdentity){
  const f=await nativeGuestHubFixture(admin,db,{},identity),grants={...f.grants},scope={propertyId:f.property.id};
  const propertyKeys=["property:view","service:view","service:configure","config_rule:configure"],financialSources=["cash_collection","financial_transaction","owner_statement","company_ledger","supplier_invoice","employee_payable","staff_compensation"],keys=[...propertyKeys,"config_rule:view","config_rule:export",...financialSources.flatMap(type=>[type+":view",type+":export"]),"supplier:view","supplier:create","supplier:edit","audit_log:view","audit_log:export"];
- await withTenant(db,f.organizationId,async tx=>{for(const key of keys){
-  const permission=await tx.permission.findFirstOrThrow({where:{organizationId:f.organizationId,key}}),role=await tx.role.create({data:{organizationId:f.organizationId,key:"catalog_"+randomUUID(),name:"Independent catalog "+key}});await tx.rolePermission.create({data:{organizationId:f.organizationId,roleId:role.id,permissionId:permission.id}});
-  const assignment=await tx.roleAssignment.create({data:{organizationId:f.organizationId,personId:f.person.id,userAccountId:f.account.id,roleId:role.id,scopeType:propertyKeys.includes(key)?"property":"organization",scopeId:propertyKeys.includes(key)?f.property.id:null,validFrom:new Date("2020-01-01")}});grants[key]=assignment.id;
- }});
+ Object.assign(grants,await withTenant(db,f.organizationId,tx=>createIndependentFixtureGrants(tx,{
+  organizationId:f.organizationId,personId:f.person.id,userAccountId:f.account.id
+ },{
+  rolePrefix:"catalog_",roleName:"Independent catalog ",scopes:keys.map(key=>({key,propertyId:propertyKeys.includes(key)?f.property.id:null}))
+ })));
  const ctx={...f.ctx,authContext:{...await authContextForAccount(f.organizationId,f.account.id,{db}),personId:f.person.id}},deps={db,requestId:randomUUID(),ipAddress:null},supplierName="Actual catalog fulfillment supplier "+f.property.id,supplier=await createSupplier(ctx,{displayName:supplierName,category:"owned_service",idempotencyKey:randomUUID(),reason:"Explicit actual supplier for owned catalog acceptance"},deps);
  const policies=await withTenant(db,f.organizationId,async tx=>{
   const repository=new ConfigRuleRepository(tx,f.organizationId),common={scopeType:"property",scopeId:f.property.id,createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),reason:"Explicit fictional owned-test catalog financial treatment"};
