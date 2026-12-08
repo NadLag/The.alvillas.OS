@@ -19,7 +19,7 @@ import {
   type AutomationActor,
 } from "@/platform/automation/service";
 import type { AutomationRule } from "@/platform/automation/rule";
-import { consumeAutomationReference } from "@/platform/events/inngest-functions";
+import { consumeAutomationReference, resolveInventoryMinimumBatch } from "@/platform/events/inngest-functions";
 import { decideApproval } from "@/platform/approvals/approval-service";
 import { installAutomationLibrary } from "@/platform/automation/library";
 import { ReservationRepository } from "@/modules/reservations/infrastructure/reservation-repository";
@@ -1458,6 +1458,21 @@ describe("automation engine on real PostgreSQL", () => {
     const event = await withTenant(db, f.org, tx => tx.outboxEvent.findFirstOrThrow({ where: { type: eventType } }));
     const admitted = await Promise.all([enqueueAutomationEvent(f.org, event.id, deps()), enqueueAutomationEvent(f.org, event.id, deps())]);
     expect(admitted[0]).toHaveLength(1); expect(admitted[1]).toEqual(admitted[0]);
+    if (eventType === "InventoryBelowMinimum") {
+      const original = { name: eventType, data: { organizationId: f.org, outboxEventId: event.id } };
+      const events = [
+        { name: eventType, data: {} },
+        original,
+        { name: eventType, data: { organizationId: f.org, outboxEventId: randomUUID() } },
+        { name: eventType, data: { organizationId: randomUUID(), outboxEventId: event.id } },
+        original
+      ];
+      await expect(resolveInventoryMinimumBatch(events, db)).resolves.toEqual({
+        organizationId: f.org,
+        runs: admitted[0],
+        rejected: 3
+      });
+    }
     const executed = await Promise.all([executeAutomationRun(f.org, admitted[0][0], deps()), executeAutomationRun(f.org, admitted[0][0], deps())]);
     expect(executed).toEqual(["SUCCEEDED", "SUCCEEDED"]);
     await withTenant(db, f.org, async tx => {

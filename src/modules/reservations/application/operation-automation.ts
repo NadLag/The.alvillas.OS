@@ -399,9 +399,7 @@ export async function operationSchedulerProperties(
   deps: OperationDeps = {},
 ) {
   return withTenant(deps.db ?? prisma, organizationId, async (tx) =>
-    (await new OperationRepository(tx, organizationId).properties()).map(
-      (p) => p.id,
-    ),
+    new OperationRepository(tx, organizationId).schedulerProperties(deps.now ?? new Date()),
   );
 }
 export async function scheduleOperationTasks(

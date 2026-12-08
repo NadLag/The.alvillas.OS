@@ -42,6 +42,7 @@ import {
   saveOperationSeries,
   operationSeriesOptions,
   operationReadiness,
+  operationSchedulerProperties,
   scheduleOperationTasks,
 } from "@/modules/reservations/application/operation-automation";
 import {
@@ -1239,6 +1240,48 @@ describe("operations on real PostgreSQL", () => {
     const options = await operationAssignmentOptions(ctx, a.id, deps());
     expect(options.swapTasks.map((t) => t.id)).toEqual([b.id]);
   });
+  it("skips idle properties at fleet scale while retaining scoped recurrence and active tasks", async () => {
+    const f = await fixture();
+    const other = await fixture();
+    const now = new Date("2027-04-10T12:00:00Z");
+    const options = { ...deps(), now };
+    const propertyIds = Array.from({ length: 499 }, () => randomUUID());
+    const recurringId = propertyIds[0];
+    const disabledId = propertyIds[1];
+    const series = {
+      key: "daily-inspection", type: "INSPECTION", title: { en: "Daily inspection", fr: "Inspection quotidienne" },
+      checklist_template_key: "inspection", starts_on: "2027-04-10", ends_on: null, every_days: 1,
+      weekdays: [0, 1, 2, 3, 4, 5, 6], start_minute: 540, priority: "NORMAL", enabled: true,
+    };
+    await withTenant(db, f.org, (tx) => tx.property.createMany({
+      data: propertyIds.map((id, index) => ({
+        id, organizationId: f.org, name: `Scheduler villa ${index}`, addressLine1: "Test", city: "Marrakech",
+        propertyType: "VILLA", bedrooms: 2, bathrooms: 2, maxGuests: 4, amenities: [], photoUrls: [],
+      })),
+    }));
+    expect(await operationSchedulerProperties(f.org, options)).toEqual([]);
+
+    await withTenant(db, f.org, async (tx) => {
+      const rules = new ConfigRuleRepository(tx, f.org);
+      for (const [scopeId, enabled] of [[recurringId, true], [disabledId, false]] as const) {
+        await rules.createVersion({ key: "ops.recurring_tasks", scopeType: "property", scopeId,
+          createdBy: f.account.id, effectiveFrom: now, reason: "Preserve effective recurrence selection", value: { series: [{ ...series, enabled }] } });
+      }
+    });
+    await createOperationTask(f.ctx, input(f), deps());
+    await createOperationTask(other.ctx, input(other), deps());
+    expect(new Set(await operationSchedulerProperties(f.org, options))).toEqual(new Set([f.property.id, recurringId]));
+    expect(await operationSchedulerProperties(other.org, options)).toEqual([other.property.id]);
+
+    await withTenant(db, f.org, (tx) => new ConfigRuleRepository(tx, f.org).createVersion({
+      key: "ops.recurring_tasks", scopeType: "organization", createdBy: f.account.id,
+      effectiveFrom: now, reason: "Check inherited workload with an explicitly paused property", value: { series: [series] },
+    }));
+    const inherited = await operationSchedulerProperties(f.org, options);
+    expect(inherited).toHaveLength(499);
+    expect(inherited).not.toContain(disabledId);
+  });
+
   it("generates recurring occurrences idempotently and derives readiness and overdue events in property time", async () => {
     const f = await fixture();
     await crew(f);
