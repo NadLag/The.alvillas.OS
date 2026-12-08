@@ -23,7 +23,8 @@ const event = {
   updatedAt: new Date("2026-10-11T00:00:00.000Z")
 };
 
-const staging = { VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
+const host = { VERCEL: "1", VERCEL_REGION: "iad1", VERCEL_DEPLOYMENT_ID: "dpl_testWitness" };
+const staging = { ...host, NODE_ENV: "production" as const, VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
 
 describe("Inngest outbox forwarding", () => {
   it("requires an event key", () => {
@@ -34,10 +35,14 @@ describe("Inngest outbox forwarding", () => {
     { NODE_ENV: "development" },
     { NODE_ENV: "test" },
     { NODE_ENV: "production", PLAYWRIGHT_PRODUCTION: "1" },
-    { NODE_ENV: "production", GITHUB_ACTIONS: "true" }
+    { NODE_ENV: "production", GITHUB_ACTIONS: "true" },
+    { NODE_ENV: "production", CI: "true" },
+    { NODE_ENV: "production", CI: "1" },
+    { NODE_ENV: "production", VERCEL_REGION: undefined },
+    { NODE_ENV: "production", VERCEL_DEPLOYMENT_ID: undefined }
   ] as const)("keeps hosted event forwarding disabled after parsing test settings %j", flags => {
     const transport = vi.fn<InngestTransport>();
-    const env = readEnv({ VERCEL_ENV: "production", INNGEST_ENV: "production", INNGEST_EVENT_KEY: "inherited-test-fixture", ...flags });
+    const env = readEnv({ ...host, VERCEL_ENV: "production", INNGEST_ENV: "production", INNGEST_EVENT_KEY: "inherited-test-fixture", ...flags });
     expect(() => createInngestOutboxHandler(env, transport)).toThrow(InngestConfigurationError);
     expect(transport).not.toHaveBeenCalled();
   });
@@ -52,10 +57,7 @@ describe("Inngest outbox forwarding", () => {
       })
     );
     const handler = createInngestOutboxHandler(
-      {
-        ...staging,
-        INNGEST_EVENT_KEY: "event-key"
-      },
+      readEnv({ ...staging, INNGEST_EVENT_KEY: "event-key" }),
       transport
     );
 

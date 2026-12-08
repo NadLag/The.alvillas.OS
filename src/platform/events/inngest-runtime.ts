@@ -3,8 +3,9 @@ type InngestEnv = Record<string, string | undefined>;
 export function inngestRuntime(env: InngestEnv = process.env) {
   const hostedDeployment = env.VERCEL_ENV === "preview" || env.VERCEL_ENV === "production";
   const localExecution = env.NODE_ENV === "development" || env.NODE_ENV === "test" ||
-    env.PLAYWRIGHT_PRODUCTION === "1" || env.GITHUB_ACTIONS === "true";
-  if (hostedDeployment && localExecution) return "disabled";
+    env.PLAYWRIGHT_PRODUCTION === "1" || env.GITHUB_ACTIONS === "true" || env.CI === "true" || env.CI === "1";
+  const vercelRuntime = env.VERCEL === "1" && Boolean(env.VERCEL_REGION?.trim()) && /^dpl_[A-Za-z0-9]+$/u.test(env.VERCEL_DEPLOYMENT_ID ?? "");
+  if (hostedDeployment && (localExecution || !vercelRuntime)) return "disabled";
   if (env.VERCEL_ENV === "preview") {
     return env.VERCEL_GIT_COMMIT_REF === "main" && env.INNGEST_ENV === "staging" &&
       (!env.VERCEL_TARGET_ENV || env.VERCEL_TARGET_ENV === "preview") ? "hosted" : "disabled";

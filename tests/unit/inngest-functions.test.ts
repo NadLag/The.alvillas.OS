@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { NonRetriableError } from "inngest";
 import { createHmac } from "node:crypto";
-import { cleanupUploadParts, consumeAutomations, dispatchOutbox, dispatchRequestOrganization, inngestFunctions, outboxDispatchEvent, recognizeSupplierInvoices, failSupplierInvoiceRecognitions, generateDocuments, failDocumentGenerations, prepareSignatures, distributeSignatures, admitGuestAgreementSignatures, observeSignatureWebhooks, recoverSignatureIdentities, archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums, scheduledBusinessWork } from "@/platform/events/inngest-functions";
+import { consumeAutomations, consumeInventoryMinimums, dispatchOutbox, dispatchRequestOrganization, inngestFunctions, outboxDispatchEvent, recognizeSupplierInvoices, failSupplierInvoiceRecognitions, generateDocuments, failDocumentGenerations, prepareSignatures, distributeSignatures, admitGuestAgreementSignatures, observeSignatureWebhooks, recoverSignatureIdentities, archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums, scheduledBusinessWork, scheduledBusinessWorkTick } from "@/platform/events/inngest-functions";
 import type { OutboxDatabase } from "@/platform/events/outbox-repository";
 import { inngestDispatchCadence, inngestSchedulesEnabled } from "@/platform/events/inngest-runtime";
 import * as operations from "@/modules/reservations/application/operation-automation";
@@ -42,12 +42,20 @@ describe("Inngest signed outbox dispatcher", () => {
     expect(failSupplierInvoiceRecognitions.opts.concurrency).toEqual({ limit: 1 });
     expect(failSupplierInvoiceRecognitions.opts.retries).toBe(3);
     for(const consumer of consumeAutomations) expect(consumer.opts.triggers!.length).toBeLessThanOrEqual(10);
-    expect(consumeAutomations.flatMap(consumer=>consumer.opts.triggers!.map(trigger=>"event" in trigger?trigger.event:undefined))).toEqual([...automationEvents]);
+    const registered = [...consumeAutomations, consumeInventoryMinimums].flatMap(consumer =>
+      consumer.opts.triggers!.flatMap(trigger => "event" in trigger ? [trigger.event] : []));
+    expect(registered.sort()).toEqual([...automationEvents].sort());
+    expect(consumeInventoryMinimums.opts.triggers).toEqual([{ event: "InventoryBelowMinimum" }]);
+    expect(consumeInventoryMinimums.opts.batchEvents).toEqual({ maxSize: 5, timeout: "5s", key: "event.data.organizationId" });
     expect(dispatchOutbox.opts.triggers).toEqual([{ event: outboxDispatchEvent }]);
     expect(dispatchOutbox.opts.concurrency).toEqual({ limit: 1 });
-    expect(cleanupUploadParts.opts.triggers).toEqual([{ cron: "7 * * * *" }]);
-    expect(cleanupUploadParts.opts.concurrency).toEqual({ limit: 1 });
-    expect(cleanupUploadParts.opts.retries).toBe(3);
+    expect(scheduledBusinessWork.opts.triggers).toEqual([{ cron: "14-59/15 * * * *" }]);
+    expect(scheduledBusinessWork.opts.concurrency).toEqual({ limit: 1 });
+    expect(scheduledBusinessWork.opts.retries).toBe(3);
+    const hour = Date.parse("2026-12-07T12:00:00Z");
+    const ticks = [14, 29, 44, 59].map(minute => scheduledBusinessWorkTick(hour + minute * 60_000));
+    expect(ticks.map(tick => tick.temporaryUploads)).toEqual([true, false, false, false]);
+    expect(ticks.map(tick => tick.operations)).toEqual([false, true, false, true]);
   });
 
   it("registers recurring recovery and automation consumers within staging concurrency limits", async () => {
@@ -64,11 +72,16 @@ describe("Inngest signed outbox dispatcher", () => {
     const registration = await response.json() as { functions: Array<{ id: string; triggers: Array<{event?: string; cron?: string}>; idempotency?: string; rateLimit?: unknown; concurrency?: { limit: number } | Array<{ limit: number }>; steps: { step: { retries: { attempts: number } } } }> };
     // The terminal-failure consumer has its own explicit concurrency limit.
     expect(registration.functions).toHaveLength(21);
+    expect(registration.functions.some(fn => fn.id === "alvillas-os-cleanup-field-upload-parts")).toBe(false);
     expect(registration.functions.find(fn => fn.id === "alvillas-os-recover-due-outbox")?.triggers).toEqual([{ cron: "*/5 * * * *" }]);
     expect(registration.functions.find(fn => fn.id === "alvillas-os-scheduled-business-work")?.triggers).toEqual([{ cron: "14-59/15 * * * *" }]);
     expect(registration.functions.map(fn => fn.id)).not.toContain("alvillas-os-report-scheduled-delivery");
     expect(registration.functions.map(fn => fn.id)).not.toContain("alvillas-os-reporting-calendar-refresh");
     expect(registration.functions.find(fn=>fn.id==="alvillas-os-native-inventory-minimum-reconciliation")).toMatchObject({triggers:[{event:"inventory.reorder.configuration.requested"}],concurrency:{limit:1},steps:{step:{retries:{attempts:3}}}});
+    expect(registration.functions.find(fn => fn.id === "alvillas-os-automation-inventory-minimums")).toMatchObject({
+      triggers: [{ event: "InventoryBelowMinimum" }], batchEvents: { maxSize: 5, timeout: "5s", key: "event.data.organizationId" },
+      concurrency: { limit: 5 }, steps: { step: { retries: { attempts: 3 } } }
+    });
     expect(registration.functions.find(fn=>fn.id==="alvillas-os-native-guest-agreement-signature-admission")).toMatchObject({
       triggers:[{event:"guest_hub.agreement_signature_requested"}],
       concurrency:{limit:1},steps:{step:{retries:{attempts:3}}}
@@ -124,12 +137,15 @@ describe("Inngest signed outbox dispatcher", () => {
   });
 
   it("keeps sandbox builds out of hosted scheduling and signed execution", async () => {
-    const staging = { VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
+    const staging = { VERCEL: "1", VERCEL_REGION: "iad1", VERCEL_DEPLOYMENT_ID: "dpl_testWitness",
+      VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
     expect(inngestDispatchCadence(staging)).toBe("*/15 * * * *");
     expect(inngestSchedulesEnabled(staging)).toBe(false);
     expect(inngestDispatchCadence({ ...staging, ALVILLAS_INNGEST_SCHEDULES: "on" })).toBe("*/5 * * * *");
     expect(inngestDispatchCadence({ ...staging, ALVILLAS_INNGEST_SCHEDULES: "event-only" })).toBeUndefined();
     expect(inngestDispatchCadence({ ...staging, VERCEL_TARGET_ENV: "qa-acceptance", ALVILLAS_INNGEST_SCHEDULES: "on" })).toBeUndefined();
+    expect(inngestDispatchCadence({ ...staging, VERCEL_REGION: undefined })).toBeUndefined();
+    expect(inngestDispatchCadence({ ...staging, VERCEL_ENV: "production", VERCEL_TARGET_ENV: "production", INNGEST_ENV: "production" })).toBe("*/5 * * * *");
 
     vi.stubEnv("VERCEL_ENV", "preview");
     vi.stubEnv("VERCEL_GIT_COMMIT_REF", "main");
