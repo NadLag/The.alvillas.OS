@@ -304,6 +304,7 @@ jobs:
             `RESEND_WEBHOOK_SECRET=whsec_${randomBytes(32).toString("base64")}`,
             `AUTH_SECRET=${randomBytes(32).toString("hex")}`,
             `ENCRYPTION_KEYS=ci:${randomBytes(32).toString("base64")}`,
+            `PERSONAL_ENCRYPTION_KEYS=ci-personal:${randomBytes(32).toString("base64")}`,
             ""
           ].join("\n"));
           NODE
@@ -521,11 +522,15 @@ jobs:
         id: deploy
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          personal_env=()
+          if [[ -n "$PERSONAL_ENCRYPTION_KEYS" ]]; then
+            personal_env=(--env PERSONAL_ENCRYPTION_KEYS)
+          fi
           deployment_output="$(vercel deploy --prebuilt --archive=tgz --yes --target=preview --scope "$VERCEL_ORG_ID" \
             --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main \
             --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main \
             --env INNGEST_ENV --env INNGEST_EVENT_KEY --env INNGEST_SIGNING_KEY \
-            --env ALVILLAS_INNGEST_SCHEDULES --env PDF_RENDERER_MODE)"
+            --env ALVILLAS_INNGEST_SCHEDULES --env PDF_RENDERER_MODE "${personal_env[@]}")"
           deployment_url="$(DEPLOYMENT_OUTPUT="$deployment_output" node --input-type=module -e '
             const output = process.env.DEPLOYMENT_OUTPUT ?? "";
             const urls = [...output.matchAll(/https:\/\/[a-z0-9.-]+\.vercel\.app/g)].map((match) => match[0]);
@@ -548,6 +553,7 @@ jobs:
           INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}
           ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
           PDF_RENDERER_MODE: chromium
+          PERSONAL_ENCRYPTION_KEYS: ${{ secrets.PERSONAL_ENCRYPTION_KEYS }}
       - name: Smoke staging deployment
         if: steps.staging_credentials.outputs.ready == 'true'
         run: |

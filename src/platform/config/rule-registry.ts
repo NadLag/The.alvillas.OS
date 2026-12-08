@@ -10,6 +10,8 @@ import { financialAttachmentPolicyKey, financialAttachmentPolicySchema } from "@
 import {recurringPayoutDraftPolicyKey,recurringPayoutDraftPolicySchema} from "@/modules/finance/domain/recurring-payout-draft";
 import { emailPolicyKey, emailPolicySchema } from "@/platform/notifications/delivery";
 import { z } from "zod";
+import { businessPersonalTransferPolicyKey, businessPersonalTransferPolicySchema } from "@/platform/ledger/business-personal-transfer-policy";
+import { websiteAnalyticsPolicyKey, websiteAnalyticsPolicySchema, websiteLegalPolicyKey, websiteLegalPolicySchema } from "@/platform/website/website-policy";
 import {commissionConfigKey,agreementNoticeConfigKey,agreementResponsibilitiesConfigKey,agreementSpecialConditionsConfigKey} from "./management-agreement-keys";
 export {commissionConfigKey,agreementNoticeConfigKey,agreementResponsibilitiesConfigKey,agreementSpecialConditionsConfigKey} from "./management-agreement-keys";
 import {leadCapturePolicyKey,leadCapturePolicySchema} from "@/modules/crm/domain/lead-capture";
@@ -309,6 +311,9 @@ export const featureFlagConfigSchema = z
   .passthrough();
 
 export const configRuleSchemas = {
+  [websiteAnalyticsPolicyKey]: websiteAnalyticsPolicySchema,
+  [websiteLegalPolicyKey]: websiteLegalPolicySchema,
+  [businessPersonalTransferPolicyKey]: businessPersonalTransferPolicySchema,
   [ledgerIntegrityPolicyKey]: ledgerIntegrityPolicySchema,
   [ledgerIntegrityRoutingKey]: ledgerIntegrityRoutingSchema,
   [fieldUploadLifecycleKey]: fieldUploadLifecycleSchema,

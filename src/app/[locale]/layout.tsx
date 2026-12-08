@@ -1,7 +1,11 @@
-import { LocaleDocument, type LocaleDocumentProps } from "@/i18n/locale-document";
+import { LocaleDocument, generateMetadata as generateLocaleMetadata, type LocaleDocumentProps } from "@/i18n/locale-document";
 import "../globals.css";
 
-export { generateMetadata, generateStaticParams } from "@/i18n/locale-document";
+export { generateStaticParams } from "@/i18n/locale-document";
+
+export async function generateMetadata(props: Pick<LocaleDocumentProps, "params">) {
+  return { ...await generateLocaleMetadata(props), robots: { index: false, follow: false } };
+}
 
 export default function LocaleLayout(props: LocaleDocumentProps) {
   return <LocaleDocument {...props} />;
