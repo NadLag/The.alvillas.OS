@@ -1,17 +1,45 @@
 import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { build } from "esbuild";
 import { z } from "zod";
 import { formatCurrencyAmount, formatDate, formatNumber, formatRecipeQuantity } from "@/i18n/format";
 import { ownedChefMenu } from "../support/chef-menu-definition";
 import ar from "../../messages/ar.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
 
+const executeWorker = promisify(execFile);
+let compiledWorker: ReturnType<typeof compileGuestOrderWorker> | undefined;
+
+async function compileGuestOrderWorker() {
+  const result = await build({
+    entryPoints: ["tests/e2e/support/guest-service-order-fixture-worker.cts"],
+    bundle: true,
+    packages: "external",
+    platform: "node",
+    format: "cjs",
+    write: false
+  });
+  return result.outputFiles[0].contents;
+}
+
 async function prepareGuestOrders(kind: "service" | "chef" | "grocery" | "transfer" | "categories") {
-  const { stdout } = await promisify(execFile)(process.execPath,
-    ["node_modules/tsx/dist/cli.mjs", "tests/e2e/support/guest-service-order-fixture-worker.cts", kind],
-    { encoding: "utf8", timeout: 60_000 });
-  return z.object({ token: z.string().min(1), serviceKey: z.string().min(1) }).strict().parse(JSON.parse(stdout));
+  compiledWorker ??= compileGuestOrderWorker();
+  const worker = await compiledWorker;
+  const scratch = resolve(".tmp");
+  await mkdir(scratch, { recursive: true });
+  const workspace = await mkdtemp(join(scratch, "guest-orders-"));
+  const entry = join(workspace, "fixture.cjs");
+  try {
+    await writeFile(entry, worker, { flag: "wx" });
+    const { stdout } = await executeWorker(process.execPath, [entry, kind], { encoding: "utf8", timeout: 60_000 });
+    return z.object({ token: z.string().min(1), serviceKey: z.string().min(1) }).strict().parse(JSON.parse(stdout));
+  } finally {
+    await rm(entry, { force: true });
+    await rmdir(workspace);
+  }
 }
 
 type GuestOrderFixture = Awaited<ReturnType<typeof prepareGuestOrders>>;
