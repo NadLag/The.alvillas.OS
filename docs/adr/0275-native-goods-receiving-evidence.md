@@ -8,6 +8,8 @@ An original posted expense family or recognized supplier-invoice line anchors a 
 
 The existing outbox stores paired immutable command/source receipts. Its unique original-source key prevents receiving an expense family or recognized invoice line twice under different command nonces. Each batch binds the exact native purchase movement groups. A matched nonce recovers the original effect; an unrecorded nonce is closed against delayed publication. Delivery metadata can change without rewriting source evidence.
 
+Publication checks the accounting source and stock scope before locking. It prepares the movement review under the original-source and stock-stream locks, matches the supplied fingerprint, and rechecks both sources before committing.
+
 Publication locks the original accounting source and takes catalog, location and stock-stream locks in the same sorted phases as field operations. All movement groups and source/operational audits commit atomically. Final checks cover every original operational source and the financial evidence. An accounting reversal does not silently rewrite already observed physical stock; existing append-only movement reversal controls govern physical corrections.
 
 General operational audit payloads contain receiving/movement references. The separate source-link audit uses the original protected financial transaction resource. Original financial facts stay in the private source receipt rather than a broad operational audit payload.
