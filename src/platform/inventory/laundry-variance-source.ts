@@ -63,6 +63,7 @@ export const authorizeLaundryVarianceSource:VarianceSourceAuthority=async(ctx,re
   else facts={kind:"MONEY",unit:"MONEY:"+expectedMoney.currency,currency:expectedMoney.currency,expected:expectedMoney.amount,actual:actualMoney[0].amount,variance:Money.of(actualMoney[0].amount,expectedMoney.currency).subtract(Money.of(expectedMoney.amount,expectedMoney.currency)).toJSON().amount,priceChangeAssociations:heads.filter(row=>row.expectedInvoiceId===reference.id).map(row=>row.id)};
   return{facts,recheck:async()=>{
    try{
+    await checkAuthority();
     for(const [id,original] of assessments){
      const current=await expectedLaundryAssessmentInTransaction(ctx,tx,id);
      if(current.batch.witness!==original.batch.witness||jsonbFingerprint(current.value)!==jsonbFingerprint(original.value))throw new VarianceWorkflowConflictError();
