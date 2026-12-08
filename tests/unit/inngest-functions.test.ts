@@ -127,12 +127,15 @@ describe("Inngest signed outbox dispatcher", () => {
   });
 
   it("keeps sandbox builds out of hosted scheduling and signed execution", async () => {
-    const staging = { VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
+    const staging = { VERCEL: "1", VERCEL_REGION: "iad1", VERCEL_DEPLOYMENT_ID: "dpl_testWitness",
+      VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
     expect(inngestDispatchCadence(staging)).toBe("*/15 * * * *");
     expect(inngestSchedulesEnabled(staging)).toBe(false);
     expect(inngestDispatchCadence({ ...staging, ALVILLAS_INNGEST_SCHEDULES: "on" })).toBe("*/5 * * * *");
     expect(inngestDispatchCadence({ ...staging, ALVILLAS_INNGEST_SCHEDULES: "event-only" })).toBeUndefined();
     expect(inngestDispatchCadence({ ...staging, VERCEL_TARGET_ENV: "qa-acceptance", ALVILLAS_INNGEST_SCHEDULES: "on" })).toBeUndefined();
+    expect(inngestDispatchCadence({ ...staging, VERCEL_REGION: undefined })).toBeUndefined();
+    expect(inngestDispatchCadence({ ...staging, VERCEL_ENV: "production", VERCEL_TARGET_ENV: "production", INNGEST_ENV: "production" })).toBe("*/5 * * * *");
 
     vi.stubEnv("VERCEL_ENV", "preview");
     vi.stubEnv("VERCEL_GIT_COMMIT_REF", "main");
