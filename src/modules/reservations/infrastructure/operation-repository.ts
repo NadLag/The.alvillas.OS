@@ -8,7 +8,9 @@ import { dateToUtc } from "../domain/reservation-task";
 import type { z } from "zod";
 import type { createTaskSchema } from "../domain/operation-task";
 import defaultPolicy from "@/platform/config/defaults/operations.json";
-import { operationPolicySchema } from "@/platform/config/operation-policy";
+import { operationPolicySchema, recurringTasksSchema } from "@/platform/config/operation-policy";
+
+const inactiveTaskStates = ["COMPLETED", "CANCELLED", "SKIPPED"] as const;
 
 export class OperationRepository {
   constructor(
@@ -78,6 +80,37 @@ export class OperationRepository {
         regionId: true,
       },
       orderBy: { name: "asc" },
+    });
+  }
+  async schedulerProperties(asOf: Date) {
+    const properties = await this.tx.property.findMany({
+      where: { organizationId: this.organizationId, archivedAt: null },
+      select: { id: true },
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+    });
+    const ids = properties.map(({ id }) => id);
+    if (!ids.length) return ids;
+
+    const scopes = new ReservationConfigScopeRepository(this.tx, this.organizationId);
+    const rules = new ConfigRuleRepository(this.tx, this.organizationId);
+    const [recurrence, activeTasks] = await Promise.all([
+      scopes.propertyScopes(ids, asOf).then((groups) => rules.resolveScopeGroups("ops.recurring_tasks", groups, asOf)),
+      this.tx.operationTask.groupBy({
+        by: ["propertyId"],
+        where: {
+          organizationId: this.organizationId, propertyId: { in: ids }, archivedAt: null,
+          state: { notIn: [...inactiveTaskStates] },
+        },
+      }),
+    ]);
+    const propertiesWithActiveTasks = new Set(activeTasks.map(({ propertyId }) => propertyId));
+    return ids.filter((id) => {
+      if (propertiesWithActiveTasks.has(id)) return true;
+      const rule = recurrence.get(id);
+      if (!rule) return false;
+      const policy = recurringTasksSchema.safeParse(rule.parsedValue);
+      // Leave invalid configuration visible to the existing worker failure path.
+      return !policy.success || policy.data.series.some((series) => series.enabled);
     });
   }
   async checklists(propertyId: string) {
@@ -431,7 +464,7 @@ export class OperationRepository {
         organizationId: this.organizationId,
         propertyId: { in: propertyIds },
         archivedAt: null,
-        state: { notIn: ["COMPLETED", "CANCELLED", "SKIPPED"] },
+        state: { notIn: [...inactiveTaskStates] },
         ...(from || until ? { dueDate: { gte: from, lte: until } } : {}),
       },
       include: {
