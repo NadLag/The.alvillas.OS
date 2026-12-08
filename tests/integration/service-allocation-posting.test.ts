@@ -23,6 +23,7 @@ import * as supplierPayments from "@/modules/finance/application/supplier-paymen
 import {postEmployeeCompensationSettlement,voidEmployeeCompensationSettlement} from "@/modules/finance/application/employee-compensation-settlement";
 import {getOwnerLedger} from "@/modules/finance/application/owner-ledger-service";
 import {getOwnerMoneyMovements} from "@/modules/owner-portal/application/owner-money-movements";
+import {getOwnerFinancialReport} from "@/modules/owner-portal/application/owner-financial-report";
 import {ownerPortalActorContextFromSession} from "@/modules/owner-portal/application/owner-portal-access";
 import {OwnerMoneyMovementRepository} from "@/modules/owner-portal/infrastructure/owner-money-movement-repository";
 import {postFinancialTransfer,voidFinancialTransfer} from "@/modules/finance/application/financial-transfer-service";
@@ -30,6 +31,7 @@ import {getCompanyLedger} from "@/modules/finance/application/company-ledger-ser
 import {getPropertyFinance} from "@/modules/finance/application/property-finance-service";
 import {correctEmployeeCompensationClaim} from "@/modules/finance/application/employee-compensation-correction";
 import {CashCustodyRepository} from "@/modules/finance/infrastructure/cash-custody-repository";
+import {readCashCustodyBalances} from "@/platform/ledger/cash-custody-balance-repository";
 import {AccountingPeriodAdjustmentRepository} from "@/modules/finance/infrastructure/accounting-period-adjustment-repository";
 import {closeAccountingPeriod,getAccountingPeriod} from "@/modules/finance/application/accounting-period-service";
 import * as auditWriter from "@/platform/audit/audit-writer";
@@ -79,6 +81,7 @@ describe("native exact service allocation journals",()=>{
   if(!scope)throw Error("The current scoped owner access must exist");
   const handoverActor={...f.ctx,authContext:{...await authContextForAccount(f.org,f.account.id,{db}),personId:f.person.id}};
   const get=(page=1)=>getOwnerMoneyMovements(scope,f.property.id,{currency:"MAD"},page,{db,requestId:randomUUID()});
+  const report=()=>getOwnerFinancialReport(scope,f.property.id,String(cash.recordedAt.getUTCFullYear()),"MAD",{db,requestId:randomUUID()});
   const admission=await admit(f);
   const recognized=await recognizeServiceAllocation(f.ctx,command(admission),{db});
   const initial=await get();
@@ -86,6 +89,7 @@ describe("native exact service allocation journals",()=>{
   expect(JSON.stringify(initial.movements)).not.toContain(cash.collectorPersonId);
   expect(JSON.stringify(initial.movements)).not.toContain(cash.custodyAccountId);
   expect(initial.heldFieldCash?.toJSON().amount??null).toBe(fullyAttributed?"0.07":null);
+  expect((await report()).funds.heldFieldCash?.toJSON().amount??null).toBe(fullyAttributed?"0.07":null);
   const emptyPage=await get(2);
   expect(emptyPage.movements).toEqual([]);
   expect(emptyPage.more).toBe(false);
@@ -100,11 +104,14 @@ describe("native exact service allocation journals",()=>{
   const updated=await get();
   expect(updated.payable.toJSON()).toEqual(initial.payable.toJSON());
   expect(updated.heldFieldCash?.toJSON().amount??null).toBe(fullyAttributed?"0.04":null);
+  const reportAfterHandover=await report();
+  expect(reportAfterHandover.funds.heldFieldCash?.toJSON().amount??null).toBe(fullyAttributed?"0.04":null);
+  expect(reportAfterHandover.funds.payable.toJSON()).toEqual(initial.payable.toJSON());
   expect(updated.movements).toEqual(initial.movements);
   expect(JSON.stringify(updated)).not.toContain(bank.name);
   const handoverMoment=await withTenant(db,f.org,tx=>tx.financialTransaction.findFirstOrThrow({where:{organizationId:f.org,id:handover.id},select:{occurredAt:true}}));
   await withTenant(db,f.org,async tx=>{
-   const earlier=await new CashCustodyRepository(tx,f.org).handoverBalances([cash],handoverMoment.occurredAt);
+   const earlier=await readCashCustodyBalances(tx,f.org,[cash],handoverMoment.occurredAt);
    expect(Money.of(earlier[0].amount,"MAD").toJSON().amount).toBe("0.07");
   });
   await voidFinancialTransfer(handoverActor,{id:handover.id,reason:"Append the opposite of the native cash handover"},{db});
@@ -113,6 +120,7 @@ describe("native exact service allocation journals",()=>{
    reason:"Append the opposite of the original full accounting attribution"},{db});
   const reversed=await get();
   expect(reversed.heldFieldCash).toBeNull();
+  expect((await report()).funds.heldFieldCash).toBeNull();
   expect(reversed.movements.map(row=>row.amount.toJSON().amount)).toEqual([fullyAttributed?"-0.07":"-0.04",fullyAttributed?"0.07":"0.04"]);
   expect((await get(2)).collected.map(([rail,total])=>[rail,total.toJSON().amount])).toEqual([["SERVICE_CASH","0.00"]]);
   const movementPage=(offset:bigint)=>withTenant(db,f.org,tx=>new OwnerMoneyMovementRepository(tx,f.org).movementPage({
@@ -127,6 +135,7 @@ describe("native exact service allocation journals",()=>{
   await originalRows(f,before);
   await withTenant(db,f.org,tx=>tx.ownerPortalAccess.updateMany({where:{organizationId:f.org,ownerId:owner.ownerId,userAccountId:account.id},data:{archivedAt:new Date()}}));
   await expect(get()).rejects.toThrow();
+  await expect(report()).rejects.toThrow();
  });
  it("preserves an existing owner-services reporting bucket on direct bank-funded ownership history",async()=>{
   const f=await fixture(),owner=await withTenant(db,f.org,tx=>tx.propertyOwner.findFirstOrThrow({where:{propertyId:f.property.id}}));await withTenant(db,f.org,async tx=>{const finance=new FinanceRepository(tx,f.org),bank=await finance.ensureLedgerAccount({code:"LEGACY_SERVICE_BANK",name:"Original direct income bank",accountType:"ASSET_LOCATION",normalSide:"DEBIT"}),payable=await finance.ensureLedgerAccount({code:"OWNER_PAYABLE",name:"OWNER_PAYABLE",accountType:"CLAIM_OWNERSHIP",normalSide:"CREDIT"}),dimensions={organization_id:f.org,owner_id:owner.ownerId,property_id:f.property.id,source:"DIRECT"};await finance.createFinancialTransaction({reference:"LEGACY-DIRECT-SERVICE:"+randomUUID(),description:"Existing owner service reporting history",occurredAt:await finance.clock(),idempotencyKey:randomUUID(),createdBy:f.account.id,postings:[{ledgerAccountId:bank.id,side:"DEBIT",amount:Money.of("0.07","MAD"),bucket:"OWNER_SERVICES",dimensions},{ledgerAccountId:payable.id,side:"CREDIT",amount:Money.of("0.07","MAD"),bucket:"OWNER_SERVICES",dimensions}]});await new ServiceAllocationRepository(tx,f.org).flushGuards();expect(await tx.serviceAllocationPosting.count()).toBe(0);});expect((await getOwnerLedger(f.ctx,{ownerId:owner.ownerId,propertyId:f.property.id,currency:"MAD"},{db})).closingBalance).toBe("0.07");
