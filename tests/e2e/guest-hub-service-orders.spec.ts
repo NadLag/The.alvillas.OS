@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, rmdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { expect, test as base, type Locator, type Page, type TestFixture } from "@playwright/test";
 import { build } from "esbuild";
 import { z } from "zod";
 import { formatCurrencyAmount, formatDate, formatNumber, formatRecipeQuantity } from "@/i18n/format";
@@ -25,7 +25,9 @@ async function compileGuestOrderWorker() {
   return result.outputFiles[0].contents;
 }
 
-async function prepareGuestOrders(kind: "service" | "chef" | "grocery" | "transfer" | "categories") {
+type GuestOrderKind = "service" | "chef" | "grocery" | "transfer" | "categories";
+
+async function prepareGuestOrders(kind: GuestOrderKind) {
   compiledWorker ??= compileGuestOrderWorker();
   const worker = await compiledWorker;
   const scratch = resolve(".tmp");
@@ -44,16 +46,26 @@ async function prepareGuestOrders(kind: "service" | "chef" | "grocery" | "transf
 
 type GuestOrderFixture = Awaited<ReturnType<typeof prepareGuestOrders>>;
 
-// Resolve the native data before the tests request a browser context or page.
-const test = base.extend<{ serviceOrder: GuestOrderFixture; transferOrder: GuestOrderFixture }>({
+function nativeOrderFixture(kind: GuestOrderKind): [TestFixture<GuestOrderFixture, object>, { timeout: number }] {
   // eslint-disable-next-line no-empty-pattern -- Playwright requires fixture destructuring.
-  serviceOrder: [async ({}, use) => {
-    await use(await prepareGuestOrders("service"));
-  }, { timeout: 65_000 }],
-  // eslint-disable-next-line no-empty-pattern -- Playwright requires fixture destructuring.
-  transferOrder: [async ({}, use) => {
-    await use(await prepareGuestOrders("transfer"));
-  }, { timeout: 65_000 }]
+  return [async ({}, use) => {
+    await use(await prepareGuestOrders(kind));
+  }, { timeout: 65_000 }];
+}
+
+// Resolve each native fixture before requesting a browser context or page.
+const test = base.extend<{
+  serviceOrder: GuestOrderFixture;
+  chefOrder: GuestOrderFixture;
+  groceryOrder: GuestOrderFixture;
+  transferOrder: GuestOrderFixture;
+  categorizedOrders: GuestOrderFixture;
+}>({
+  serviceOrder: nativeOrderFixture("service"),
+  chefOrder: nativeOrderFixture("chef"),
+  groceryOrder: nativeOrderFixture("grocery"),
+  transferOrder: nativeOrderFixture("transfer"),
+  categorizedOrders: nativeOrderFixture("categories")
 });
 
 async function visitGuestOrders(page: Page, fixture: GuestOrderFixture) {
@@ -113,11 +125,9 @@ test("an Arabic Guest Hub capability orders an approved native service", async (
 
 test.describe("retained guest service requests", () => {
   test.describe.configure({ timeout: 150000 });
-  let fixture: GuestOrderFixture;
-  test.beforeAll(async () => { fixture = await prepareGuestOrders("service"); });
 
-  test("a guest reopens a recorded service request in Arabic and French without a command nonce", async ({ page }) => {
-    const { orders } = await visitGuestOrders(page, fixture);
+  test("a guest reopens a recorded service request in Arabic and French without a command nonce", async ({ serviceOrder, page }) => {
+    const { orders } = await visitGuestOrders(page, serviceOrder);
     await browseGuestServices(page, orders);
     await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
     const review = orders.getByTestId("guest-service-order-review");
@@ -145,11 +155,9 @@ test.describe("retained guest service requests", () => {
 
 test.describe("released Chef menus", () => {
   test.describe.configure({ timeout: 150000 });
-  let fixture: GuestOrderFixture;
-  test.beforeAll(async () => { fixture = await prepareGuestOrders("chef"); });
 
-  test("an Arabic guest can review an approved Chef menu with its listed allergens", async ({ page }) => {
-    const { orders, serviceKey } = await visitGuestOrders(page, fixture);
+  test("an Arabic guest can review an approved Chef menu with its listed allergens", async ({ chefOrder, page }) => {
+    const { orders, serviceKey } = await visitGuestOrders(page, chefOrder);
     await browseGuestServices(page, orders);
     await expect(orders.getByRole("combobox", { name: ar.GuestServiceOrders.service, exact: true })).toHaveValue(serviceKey);
     const menu = orders.getByTestId("guest-chef-menu");
@@ -169,11 +177,9 @@ test.describe("released Chef menus", () => {
 
 test.describe("retained grocery requests", () => {
   test.describe.configure({ timeout: 150000 });
-  let fixture: GuestOrderFixture;
-  test.beforeAll(async () => { fixture = await prepareGuestOrders("grocery"); });
 
-  test("an Arabic guest can submit exact grocery quantities with purchase instructions", async ({ page }) => {
-    const { orders } = await visitGuestOrders(page, fixture);
+  test("an Arabic guest can submit exact grocery quantities with purchase instructions", async ({ groceryOrder, page }) => {
+    const { orders } = await visitGuestOrders(page, groceryOrder);
     await browseGuestServices(page, orders);
     const editor = orders.getByTestId("grocery-items-editor");
     await editor.getByRole("button", { name: ar.Groceries.add, exact: true }).click();
@@ -242,12 +248,10 @@ test("an Arabic guest books one property-local transfer pickup", async ({ transf
 
 test.describe("categorized service requests", () => {
   test.describe.configure({ timeout: 150000 });
-  let fixture: GuestOrderFixture;
-  test.beforeAll(async () => { fixture = await prepareGuestOrders("categories"); });
 
-  test("an Arabic guest can choose approved cleaning and experiences for one stay", async ({ page }) => {
+  test("an Arabic guest can choose approved cleaning and experiences for one stay", async ({ categorizedOrders, page }) => {
     await page.setViewportSize({ width: 360, height: 800 });
-    const { orders } = await visitGuestOrders(page, fixture);
+    const { orders } = await visitGuestOrders(page, categorizedOrders);
     await browseGuestServices(page, orders);
     const service = orders.getByRole("combobox", { name: ar.GuestServiceOrders.service, exact: true });
     const categories = service.locator("optgroup");
