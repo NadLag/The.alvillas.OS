@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { TenantTransaction } from "@/platform/db/tenant";
+import { readCashCustodyBalances } from "@/platform/ledger/cash-custody-balance-repository";
 
 type CashOrigin = { id: string; custodyAccountId: string; transactionId: string; currency: string };
 
@@ -24,21 +25,8 @@ export class CashCustodyRepository {
     return this.tx.$queryRaw<Array<{id:string;propertyId:string;reservationId:string|null;collectorPersonId:string;collectorUserAccountId:string;custodyAccountId:string;transactionId:string;amount:string;currency:string;recordedAt:Date;cityId:string|null;regionId:string|null;sealed:boolean;reversed:boolean}>>(Prisma.sql`SELECT c.id,c.property_id AS "propertyId",c.reservation_id AS "reservationId",c.collector_person_id AS "collectorPersonId",c.collector_user_account_id AS "collectorUserAccountId",c.custody_account_id AS "custodyAccountId",c.transaction_id AS "transactionId",c.amount::text,c.currency,c.recorded_at AS "recordedAt",p.city_id AS "cityId",p.region_id AS "regionId",j.sealed,EXISTS(SELECT 1 FROM financial_transaction r WHERE r.organization_id=c.organization_id AND r.reverses_transaction_id=j.id) AS reversed FROM cash_collection c JOIN property p ON p.organization_id=c.organization_id AND p.id=c.property_id JOIN financial_transaction j ON j.organization_id=c.organization_id AND j.id=c.transaction_id WHERE c.organization_id=${this.organizationId}::uuid AND c.id IN (${Prisma.join(ids.map(id=>Prisma.sql`${id}::uuid`))})`);
   }
   async handoverAvailable(source: CashOrigin) {
-    const [balance] = await this.handoverBalances([source]);
+    const [balance] = await readCashCustodyBalances(this.tx, this.organizationId, [source]);
     return balance.amount;
-  }
-  handoverBalances(sources: readonly CashOrigin[], before?: Date) {
-    if (!sources.length) return Promise.resolve([]);
-    const origins = sources.map(source => Prisma.sql`(${source.id}::uuid,${source.custodyAccountId}::uuid,${source.transactionId}::uuid,${source.currency}::text)`);
-    return this.tx.$queryRaw<Array<{ id: string; amount: string }>>(Prisma.sql`
-      SELECT origin.id, ledger.amount FROM (VALUES ${Prisma.join(origins)}) origin(id,account_id,journal_id,currency)
-      CROSS JOIN LATERAL (
-        SELECT COALESCE(sum(CASE WHEN p.side='DEBIT' THEN p.amount ELSE -p.amount END),0)::text AS amount
-        FROM posting p JOIN financial_transaction journal ON (journal.organization_id,journal.id)=(p.organization_id,p.transaction_id)
-        WHERE p.organization_id=${this.organizationId}::uuid AND p.ledger_account_id=origin.account_id AND p.currency=origin.currency
-          AND journal.sealed ${before ? Prisma.sql`AND journal.occurred_at < ${before}` : Prisma.empty}
-          AND (journal.id=origin.journal_id OR journal.reverses_transaction_id=origin.journal_id OR p.dimensions->>'custody_collection_id'=origin.id::text)
-      ) ledger`);
   }
   async currencies() {
     const [organization, currencies] = await Promise.all([

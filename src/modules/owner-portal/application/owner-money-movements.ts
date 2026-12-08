@@ -2,7 +2,7 @@ import type { TenantTransaction } from "@/platform/db/tenant";
 import type { OwnerStatementSnapshot } from "./owner-statement-presenter";
 import { localizedTextSchema } from "@/i18n/content";
 import { Money } from "@/platform/money/money";
-import { CashCustodyRepository } from "@/modules/finance/infrastructure/cash-custody-repository";
+import { readCashCustodyBalances } from "@/platform/ledger/cash-custody-balance-repository";
 import { OwnerMoneyMovementRepository, type OwnerMoneyRail } from "../infrastructure/owner-money-movement-repository";
 import { readOwnerStatement } from "./owner-portal-service";
 
@@ -26,8 +26,7 @@ export async function readOwnerMoneyMovementSnapshot(
     sources.movementPage(scope, { size: movementsPerPage, offset: BigInt(page - 1) * BigInt(movementsPerPage) }),
     sources.attributedCashSources(scope)
   ]);
-  const custody = new CashCustodyRepository(tx, organizationId);
-  const cashBalances = await custody.handoverBalances(cashSources, scope.periodEnd);
+  const cashBalances = await readCashCustodyBalances(tx, organizationId, cashSources, scope.periodEnd);
   const totals = new Map<OwnerMoneyRail, Money>(history.totals.map(row => [row.rail, Money.of(row.amount, statement.currency)]));
   const zero = Money.zero(statement.currency);
   const originalCash = new Map(cashSources.map(source => [source.id, Money.of(source.amount, statement.currency)]));
