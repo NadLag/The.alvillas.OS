@@ -11,6 +11,8 @@ const nextConfig = {
   reactStrictMode: true,
   serverExternalPackages: ["pdfjs-dist", "@sparticuz/chromium", "puppeteer-core"],
   outputFileTracingIncludes: {
+    // Linux CI builds on Debian, while Vercel functions load the RHEL engine.
+    "/*": ["./node_modules/.prisma/client/libquery_engine-rhel-openssl-3.0.x.so.node"],
     "/api/finance/accountant-exports/download": pdfRenderAssets,
     "/api/documents/generation/complete": pdfRenderAssets,
     "/*/app/owner-portal/properties/*/statement-download": pdfRenderAssets,

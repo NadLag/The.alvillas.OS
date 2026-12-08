@@ -252,8 +252,9 @@ export async function templateCatalog(
         .max(10000)
         .parse(input.propertyPage ?? 1)
     );
+    const propertyPage = properties.slice(0, 40);
     const target =
-      propertyId && !properties.some((p) => p.id === propertyId)
+      propertyId && !propertyPage.some((property) => property.id === propertyId)
         ? await repo.propertyOption(propertyId)
         : null;
     const selectionAt = new Date(),
@@ -279,7 +280,7 @@ export async function templateCatalog(
       type: "property", organizationId: ctx.organizationId, id, propertyId: id, city: source.cityId ?? source.city, region: source.regionId ?? source.region }, at)); };
     if (!authorizeCollection(current, "view", "config_rule") || !authorizeCollection(current, "view", "property") || propertyId && !propertyVisible(propertyId)) throw new TemplateAccessError();
     return {
-      properties: (target ? [target, ...properties.slice(0, 40)] : properties.slice(0, 40)).filter(property => propertyVisible(property.id)),
+      properties: (target ? [target, ...propertyPage] : propertyPage).filter(property => propertyVisible(property.id)),
       moreProperties: properties.length > 40,
       templates: rows.slice(0, 24).map((row) => { const sourceId = row.propertyId ?? propertyId;
         return visibleVersion(ctx, row, sourceId, current, sourceId ? sourceProperties.get(sourceId) : undefined, at); }),

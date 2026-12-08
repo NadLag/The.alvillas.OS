@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { getMessages, getTranslations, setRequestLocale } from "next-intl/server";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import { defaultTimeZone } from "@/i18n/format";
 import { localeDirection, routing, type AppLocale } from "@/i18n/routing";
 
 export type LocaleDocumentProps = Readonly<{
@@ -37,7 +38,7 @@ export async function LocaleDocument({ children, params, messageScopes }: Locale
   return (
     <html lang={appLocale} dir={localeDirection(appLocale)}>
       <body>
-        <NextIntlClientProvider locale={appLocale} messages={clientMessages}>
+        <NextIntlClientProvider locale={appLocale} messages={clientMessages} timeZone={defaultTimeZone}>
           <main className="shell">{children}</main>
         </NextIntlClientProvider>
       </body>
