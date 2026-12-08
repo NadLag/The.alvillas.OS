@@ -19,4 +19,6 @@ Retain the project summary with the provider invoice. The summary attributes cha
 
 ## Review the other providers
 
+Run `node scripts/inngest-execution-budget.mjs --observed-staging` with the staging Inngest settings loaded into the process to compare the forecast with retained hosted activity. The query reports the visible event window, started runs, started step attempts and retries by function. Finished events are shown separately because the event count does not establish billed executions or recovered capacity. Use the provider billing page for the monthly account total.
+
 Use the ALVILLAS OS account or project filters when collecting PostgreSQL and recovery, object storage, email, jobs, monitoring, signing, and domain invoices. Match each actual charge against its existing approval and original invoice during the monthly close. Keep charges in their billed currency and retain the provider's period. Escalate an unexpected charge or a proposed plan change to the owner for a case-by-case decision.

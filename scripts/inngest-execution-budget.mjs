@@ -1,10 +1,13 @@
 import console from "node:console";
+import process from "node:process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
 const freeExecutions = 50_000;
 const { values } = parseArgs({ options: {
   "events-per-property-per-day": { type: "string", default: "1" },
-  "feed-wake-fraction": { type: "string", default: "1" }
+  "feed-wake-fraction": { type: "string", default: "1" },
+  "observed-staging": { type: "boolean", default: false }
 } });
 const parseAssumption = (value, upperBound = Infinity) => {
   const result = Number(value);
@@ -40,3 +43,67 @@ const expected = (properties, days) => {
 const properties = [10, 50, 100, 500];
 console.log({ eventsPerPropertyPerDay: eventRate, fractionOfRecoveryTicksWithFeeds: feedWakeFraction });
 console.table([30, 31].flatMap(days => properties.map(count => expected(count, days))));
+
+if (values["observed-staging"]) {
+  const key = process.env.INNGEST_SIGNING_KEY;
+  if (process.env.INNGEST_ENV !== "staging" || typeof key !== "string" || !/^signkey-\w+-[a-f0-9]+$/iu.test(key)) {
+    throw new Error("Set INNGEST_ENV=staging and the staging signing key to read hosted usage");
+  }
+  const range = "now() - INTERVAL 30 DAY";
+  const app = "app_id = 'alvillas-os'";
+  async function readInsights(query) {
+    const request = () => globalThis.fetch("https://api.inngest.com/v2/insights/query", {
+      method: "POST", redirect: "error", signal: globalThis.AbortSignal.timeout(20_000),
+      headers: { Authorization: `Bearer ${key}`, "X-Inngest-Env": "staging", "Content-Type": "application/json" },
+      body: JSON.stringify({ query })
+    });
+    let response = await request();
+    if (response.status === 429) {
+      const retryAfter = response.headers.get("retry-after");
+      const seconds = retryAfter === null ? 5 : /^\d+$/u.test(retryAfter) ? Number(retryAfter)
+        : Math.max(0, (Date.parse(retryAfter) - Date.now()) / 1000);
+      if (!Number.isFinite(seconds) || seconds > 60) throw new Error("Inngest staging Insights is rate limited");
+      await sleep(Math.max(1, seconds) * 1000);
+      response = await request();
+    }
+    if (!response.ok) throw new Error(`Inngest staging Insights returned HTTP ${response.status}`);
+    const { data } = await response.json();
+    if (!data || data.info?.limited || !Array.isArray(data.rows ?? [])) {
+      throw new Error("Inngest staging Insights returned incomplete data");
+    }
+    return (data.rows ?? []).map(row => row.values);
+  }
+
+  const queries = {
+    startedRuns: `SELECT function_id, count() FROM runs WHERE ${app} AND started_at >= ${range} GROUP BY function_id`,
+    startedStepAttempts: `SELECT function_id, count(), countIf(attempt > 0) FROM step_attempts
+      WHERE ${app} AND started_at >= ${range} GROUP BY function_id`,
+    finishedEvents: `SELECT data.function_id, count() FROM events WHERE name = 'inngest/function.finished'
+      AND received_at_dt >= ${range} GROUP BY data.function_id`
+  };
+  const coverage = await readInsights(`SELECT count(), min(received_at_dt), max(received_at_dt)
+    FROM events WHERE received_at_dt >= ${range}`);
+  if (coverage.length !== 1) throw new Error("Inngest staging Insights returned no event window");
+  const [rawCount, firstReceivedAt, lastReceivedAt] = coverage[0];
+  const retainedEvents = Number(rawCount);
+  if (!Number.isSafeInteger(retainedEvents) || retainedEvents < 0) throw new Error("Invalid staging event count");
+
+  const functions = new Map();
+  for (const [field, query] of Object.entries(queries)) {
+    for (const [id, total, retries = 0] of await readInsights(query)) {
+      if (typeof id !== "string" || !/^alvillas-os-[a-z0-9-]+$/u.test(id)) continue;
+      if (![total, retries].every(count => Number.isSafeInteger(Number(count)) && Number(count) >= 0)) {
+        throw new Error("Inngest staging Insights returned an invalid execution count");
+      }
+      const totals = functions.get(id) ?? { functionId: id, startedRuns: 0, startedStepAttempts: 0, retries: 0, finishedEvents: 0 };
+      totals[field] = Number(total);
+      if (field === "startedStepAttempts") totals.retries = Number(retries);
+      functions.set(id, totals);
+    }
+  }
+  console.log({ environment: "staging", requestedDays: 30, retainedEvents,
+    firstReceivedAt: retainedEvents > 0 ? firstReceivedAt : null,
+    lastReceivedAt: retainedEvents > 0 ? lastReceivedAt : null });
+  console.table([...functions.values()].sort((a, b) =>
+    (b.startedRuns + b.startedStepAttempts) - (a.startedRuns + a.startedStepAttempts) || b.finishedEvents - a.finishedEvents));
+}
