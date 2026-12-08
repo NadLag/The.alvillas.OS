@@ -2,7 +2,7 @@ import { financialAttachmentAuthorityChecks } from "@/platform/authz/financial-a
 import { canReadExternalPayment } from "@/platform/authz/external-payment-resource";
 import { z } from "zod";
 import { isDeepStrictEqual } from "node:util";
-import {financialRuleKeysIn,financialRuleAccess,recurringCompanyExpensePolicyKey} from "@/platform/config/financial-rule-authority";
+import {financialRuleKeysIn,financialRuleAccess,recurringCompanyExpensePolicyKey,recurringPayoutDraftPolicyKey} from "@/platform/config/financial-rule-authority";
 import {
   AuditRepository,
   type AuditHistoryFilters,
@@ -20,6 +20,10 @@ import { authContextForAccountInTransaction } from "@/platform/authz/account-con
 import { present } from "@/platform/authz/present";
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction,type TenantTransactionRunner } from "@/platform/db/tenant";
+import { canViewCompleteOwnerLedger } from "@/platform/authz/financial-resource";
+import { auditExportRateLimitKey } from "@/platform/rate-limit/export-policy";
+import { resolveExportRateLimit } from "@/platform/rate-limit/export-admission";
+import { consumeRateLimit } from "@/platform/rate-limit/postgres-rate-limiter";
 
 export const auditLogResource = "audit_log";
 
@@ -27,6 +31,20 @@ export class AuditAuthorizationError extends Error {
   constructor(message = "Audit history action is not authorized") {
     super(message);
     this.name = "AuditAuthorizationError";
+  }
+}
+
+export class AuditExportRateLimitError extends Error {
+  constructor(readonly resetAt: Date) {
+    super("Audit export rate limit reached");
+    this.name = "AuditExportRateLimitError";
+  }
+}
+
+export class AuditExportConfigurationError extends Error {
+  constructor() {
+    super("An active audit export rate limit is required");
+    this.name = "AuditExportConfigurationError";
   }
 }
 
@@ -148,6 +166,13 @@ export function presentAuditHistoryRow(
       { type: auditLogResource, organizationId: ctx.organizationId, propertyId: row.propertyScopeId, data: row },
       { before: { dataClass: "sensitive" }, after: { dataClass: "sensitive" }, reason: { dataClass: "sensitive" } }) as AuditHistoryRow;
   }
+  if(row.resourceType==="maintenance_issue_context"||row.resourceType==="maintenance_issue_context_command"||row.resourceType==="maintenance_work_order"||row.resourceType==="maintenance_work_order_command"){
+    // Context reasons can refer to financial or personal sources. Their native
+    // issue history authorizes the original source before disclosing details.
+    return present({...ctx.authContext,visibleDataClasses:new Set()},action,
+      {type:auditLogResource,organizationId:ctx.organizationId,propertyId:row.propertyScopeId,data:row},
+      {before:{dataClass:"sensitive"},after:{dataClass:"sensitive"},reason:{dataClass:"sensitive"}})as AuditHistoryRow;
+  }
   if(row.resourceType==="service_allocation"){
     const allowed=Boolean(financialResource?.type==="service_allocation"&&financialResource.id===row.resourceId&&financialResource.propertyId===row.propertyScopeId&&canViewServiceAllocation(ctx.authContext,financialResource,new Date(),action));
     return present({...ctx.authContext,visibleDataClasses:new Set(allowed?["financial"]:[])},action,{type:auditLogResource,organizationId:ctx.organizationId,propertyId:row.propertyScopeId,data:row},{before:{dataClass:"financial"},after:{dataClass:"financial"},reason:{dataClass:"financial"}})as AuditHistoryRow;
@@ -172,7 +197,7 @@ export function presentAuditHistoryRow(
   const financialRules=[...new Set([row.before,row.after].flatMap(financialRuleKeysIn))];
   // Staff-only historical settings use the existing scoped compensation check
   // below. Mixed rule history still requires every actual financial source.
-  if(["config_rule","property_template","property_template_revision"].includes(row.resourceType)&&financialRules.some(key=>key!=="staff.compensation")){
+  if((financialRules.includes(recurringPayoutDraftPolicyKey)||["config_rule","property_template","property_template_revision"].includes(row.resourceType))&&financialRules.some(key=>key!=="staff.compensation")){
     const allowed=financialRules.every(key=>financialRuleAccess(ctx.authContext,action,new Date(),key));
     return present({...ctx.authContext,visibleDataClasses:new Set(allowed?["financial"]:[])},action,
       {type:auditLogResource,organizationId:ctx.organizationId,data:row},
@@ -211,9 +236,9 @@ export function presentAuditHistoryRow(
       { type: auditLogResource, organizationId: ctx.organizationId, data: row },
       { before: { dataClass: "financial" }, after: { dataClass: "financial" }, reason: { dataClass: "financial" } }) as AuditHistoryRow;
   }
-  if (["cash_collection", "expense", "financial_transaction", "ledger_account", "transaction_group", "accounting_period"].includes(row.resourceType)) {
-    const expectedType = ["ledger_account", "transaction_group", "accounting_period"].includes(row.resourceType) ? "financial_transaction" : row.resourceType;
-    const requiresSourceId = ["financial_transaction", "ledger_account", "transaction_group", "accounting_period"].includes(row.resourceType);
+  if (["cash_collection", "expense", "owner_payout", "financial_transaction", "ledger_account", "transaction_group", "accounting_period"].includes(row.resourceType)) {
+    const expectedType = ["owner_payout", "ledger_account", "transaction_group", "accounting_period"].includes(row.resourceType) ? "financial_transaction" : row.resourceType;
+    const requiresSourceId = ["owner_payout", "financial_transaction", "ledger_account", "transaction_group", "accounting_period"].includes(row.resourceType);
     const permissionResource = ["transaction_group", "accounting_period"].includes(row.resourceType) ?
       { type: "financial_transaction", organizationId: ctx.organizationId, dataClass: "financial" as const } : financialResource;
     const allowed = Boolean(financialResource && financialResource.type === expectedType &&
@@ -226,6 +251,7 @@ export function presentAuditHistoryRow(
         financialResource.salarySources.length&&financialResource.salarySources.every(source=>source.type==="staff_compensation"&&source.organizationId===ctx.organizationId&&authorize(ctx.authContext,"view",source))&&
         financialResource.financialSources?.length&&financialResource.financialSources.every(source=>source.type==="financial_transaction"&&source.organizationId===ctx.organizationId&&authorize(ctx.authContext,"view",source))))&&
       [row.before, row.after].every(value => {
+        if(row.resourceType==="owner_payout")return payoutAuditPayloadAllowed(ctx,value,permissionResource,action);
         if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, "amount")) return true;
         return typeof value.amount === "string" && /^(?:0|[1-9]\d{0,15})(?:\.\d{1,2})?$/u.test(value.amount) &&
           authorize(ctx.authContext, action, { ...permissionResource, amount: value.amount });
@@ -313,6 +339,19 @@ export function presentAuditHistoryRow(
   ) as AuditHistoryRow;
 }
 
+function payoutAuditPayloadAllowed(ctx:AuditActorContext,value:unknown,source:Resource,action:"view"|"export"){
+  if(!value||typeof value!=="object"||Array.isArray(value))return true;
+  const payload=value as Record<string,unknown>,request=z.record(z.string(),z.unknown()).safeParse(payload.request);
+  const amounts=[...(Object.hasOwn(payload,"amount")?[payload.amount]:[]),...(request.success&&Object.hasOwn(request.data,"amount")?[request.data.amount]:[])];
+  if(amounts.some(value=>{
+    const money=z.object({amount:z.string(),currency:z.string().regex(/^[A-Z]{3}$/u)}).safeParse(value),amount=typeof value==="string"?value:money.success?money.data.amount:null;
+    return !amount||!/^(?:0|[1-9]\d{0,15})(?:\.\d{1,2})?$/u.test(amount)||!authorize(ctx.authContext,action,{...source,amount});
+  }))return false;
+  if(Object.hasOwn(payload,"policy"))return canViewCompleteOwnerLedger(ctx.authContext,{type:"financial_transaction",organizationId:ctx.organizationId,
+    ownerId:source.ownerId,propertyId:source.propertyId,city:source.city,region:source.region,dataClass:"financial"},new Date(),action);
+  return true;
+}
+
 function db(deps: AuditServiceDeps): TenantTransactionRunner {
   return deps.db ?? prisma;
 }
@@ -338,9 +377,11 @@ async function financialAuditResources(repository: AuditRepository, rows: AuditH
     return ids.length ? load(ids) : Promise.resolve(new Map<string, T>());
   };
   const settingRows = rows.filter(row => ["config_rule", "property_template", "property_template_revision"].includes(row.resourceType));
-  const [cash, expenses, transactions, accounts, groups, periods, employeeRuns,employeeSubmissions,employeeClaims,monthlyRequests,earningRequests,propertyFinance,serviceAllocations,attachments,settingProperties] = await Promise.all([
+  const [cash, expenses, payouts, transactions, accounts, groups, periods, employeeRuns, employeeSubmissions,
+    employeeClaims, monthlyRequests, earningRequests, propertyFinance, serviceAllocations, attachments, settingProperties] = await Promise.all([
     read("cash_collection", ids => repository.cashResources(ids)),
     read("expense", ids => repository.expenseResources(ids)),
+    read("owner_payout",ids=>repository.payoutResources(ids)),
     read("financial_transaction", ids => repository.transactionResources(ids)),
     read("ledger_account", ids => repository.ledgerAccountResources(ids)),
     read("transaction_group", ids => repository.transactionGroupResources(ids)),
@@ -384,6 +425,7 @@ async function financialAuditResources(repository: AuditRepository, rows: AuditH
     ...[...propertyFinance].map(([id,resource])=>[`property_finance:${id}`,resource]as const),
     ...[...cash].map(([id, resource]) => [`cash_collection:${id}`, resource] as const),
     ...[...expenses].map(([id, resource]) => [`expense:${id}`, resource] as const),
+    ...[...payouts].map(([id,resource])=>[`owner_payout:${id}`,resource] as const),
     ...[...transactions].map(([id, resource]) => [`financial_transaction:${id}`, resource] as const),
     ...[...accounts].map(([id, resource]) => [`ledger_account:${id}`, resource] as const),
     ...[...groups].map(([id, resource]) => [`transaction_group:${id}`, resource] as const),
@@ -496,8 +538,23 @@ export async function exportAuditHistoryCsv(
   assertAllowed(ctx, "export");
   const requestId = deps.requestId ?? crypto.randomUUID();
   const limit = 1000;
+  const runner = db(deps);
 
-  return withTenant(db(deps), ctx.organizationId, async (tx) => {
+  const decision = await withTenant(runner, ctx.organizationId, async (tx) => {
+    const current = await authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId);
+    assertAllowed({ ...ctx, authContext: current }, "export");
+    const policy = await resolveExportRateLimit(tx, {
+      key: auditExportRateLimitKey, organizationId: ctx.organizationId, requestId,
+      reason: "Initialize audit export rate limit"
+    });
+    if (!policy) throw new AuditExportConfigurationError();
+    return consumeRateLimit(tx, ctx.organizationId, {
+      key: `audit.export:${ctx.actorId}`, limit: policy.requests, windowSeconds: policy.window_seconds
+    });
+  });
+  if (!decision.allowed) throw new AuditExportRateLimitError(decision.resetAt);
+
+  return withTenant(runner, ctx.organizationId, async (tx) => {
     const repository = new AuditRepository(tx, ctx.organizationId);
     const rows = await repository.list(filters, limit);
 

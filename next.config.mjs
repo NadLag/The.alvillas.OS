@@ -3,14 +3,23 @@ import process from "node:process";
 
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
 const documentPolicy = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'";
+const pdfRenderAssets = ["./node_modules/@sparticuz/chromium/bin/*.br", "./src/platform/exports/fonts/*.ttf"];
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   allowedDevOrigins: ["127.0.0.1"],
   poweredByHeader: false,
   reactStrictMode: true,
-  serverExternalPackages: ["pdfjs-dist"],
+  serverExternalPackages: ["pdfjs-dist", "@sparticuz/chromium", "puppeteer-core"],
   outputFileTracingIncludes: {
+    // Linux CI builds on Debian, while Vercel functions load the RHEL engine.
+    "/*": ["./node_modules/.prisma/client/libquery_engine-rhel-openssl-3.0.x.so.node"],
+    "/api/finance/accountant-exports/download": pdfRenderAssets,
+    "/api/documents/generation/complete": pdfRenderAssets,
+    "/*/app/owner-portal/properties/*/statement-download": pdfRenderAssets,
+    "/*/app/properties/*/reports/download/*": pdfRenderAssets,
+    "/*/app/reports/{company,team,inventory}/download/*": pdfRenderAssets,
+    "/*/app/reports/kpis/download/*": pdfRenderAssets,
     "/api/inngest": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
     "/api/documents/signatures/preparation/*": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
     "/api/documents/signatures/distribution/*": ["./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],

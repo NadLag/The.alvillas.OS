@@ -24,12 +24,18 @@ async function login(page: Page, email: string, accountPassword = password) {
   await expect(page).toHaveURL(/\/en\/app/u);
 }
 
-async function invite(page: Page, email: string, phone: string, role: string) {
-  await page.goto(`${origin}/en/app/identity`);
+async function invite(page: Page, email: string, phone: string, role: string, ownerId?: string) {
+  const invitation = new URL("/en/app/identity", origin);
+  if (ownerId) invitation.searchParams.set("ownerId", ownerId);
+  await page.goto(invitation.href);
   await page.getByTestId("invite-display-name").fill(email);
   await page.getByTestId("invite-email").fill(email);
   await page.getByTestId("invite-phone").fill(phone);
   await page.getByTestId("invite-role").selectOption(role);
+  if (ownerId) {
+    await expect(page.getByTestId("invite-scope-type")).toHaveValue("owner");
+    await expect(page.getByTestId("invite-scope-id")).toHaveValue(ownerId);
+  }
   await page.getByTestId("invite-submit").click();
   const code = (await page.getByTestId("invitation-code").innerText()).split(":").pop()?.trim();
   if (!code) throw new Error("Expected a real invitation");
@@ -152,8 +158,18 @@ test.describe("identity closeout acceptance", () => {
     const ownerEmail = e2eEmail(`owner-security-${suffix}`, testInfo.project.name);
     const phone = `+21262${Date.now().toString().slice(-7)}`;
     await ensureE2EAdmin(adminEmail, password);
+    const db = new PrismaClient();
+    let owner: { id: string };
+    try {
+      owner = await withTenant(db, bootstrapOrganizationId, tx => tx.owner.create({
+        data: { organizationId: bootstrapOrganizationId, displayName: ownerEmail, email: ownerEmail, phone, preferredLocale: "en" },
+        select: { id: true }
+      }));
+    } finally {
+      await db.$disconnect();
+    }
     await login(page, adminEmail);
-    const code = await invite(page, ownerEmail, phone, "owner");
+    const code = await invite(page, ownerEmail, phone, "owner", owner.id);
     await page.context().clearCookies();
     await activate(page, code, phone);
     await page.goto(`${origin}/en/app/security`);

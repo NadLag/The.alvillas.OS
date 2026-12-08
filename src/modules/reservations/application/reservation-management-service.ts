@@ -4,6 +4,7 @@ import { OperationRepository } from "../infrastructure/operation-repository";
 import { assignTaskInTransaction,taskCandidates } from "./operation-scheduling";
 import { taskResource } from "./operation-service";
 import { connectPropertyReservationChannel, recordPropertyReservationSync } from "@/platform/reservations/property-channel";
+import { readGuestHubCheckIn } from "@/platform/config/guest-hub-check-in";
 import { decryptSecret } from "@/platform/auth/secret-encryption";
 import { createHash, randomUUID } from "node:crypto";
 import { headers } from "next/headers";
@@ -20,7 +21,7 @@ import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { authorize, authorizeCollection, type Action } from "@/platform/authz/authorize";
 import { present } from "@/platform/authz/present";
-import { authContextForAccount } from "@/platform/authz/account-context";
+import { authContextForAccount, authContextForAccountInTransaction } from "@/platform/authz/account-context";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
 import { reverseReservationAccommodationRevenue,verifyReservationAccommodationReversal } from "@/platform/reservations/finance";
 import {captureAuthorizationCap,restoreAuthorizationCap} from "@/platform/authz/authorization-cap";
@@ -92,6 +93,12 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
   const replay = await repository.revision(input.idempotencyKey);
   if (replay) {
     if (replay.reservationId !== before.id) throw new ReservationConflictError();
+    if (input.adultCount !== undefined || input.childCount !== undefined) {
+      const captured = z.object({ adultCount: z.number(), childCount: z.number() }).safeParse(replay.after);
+      if (replay.operation !== "MODIFY" || !captured.success ||
+          (input.adultCount !== undefined && captured.data.adultCount !== input.adultCount) ||
+          (input.childCount !== undefined && captured.data.childCount !== input.childCount)) throw new ReservationConflictError();
+    }
     if (replay.operation === "REFUND" || input.operation === "REFUND") {
       if (replay.operation !== input.operation || replay.createdBy !== ctx.actorId || replay.reason !== input.reason ||
         replay.version !== input.expectedVersion + 1) throw new ReservationConflictError();
@@ -111,6 +118,12 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
   if (input.operation === "TRANSITION") {
     if (!input.status || !canTransition(before.status, input.status)) throw new ReservationConflictError("invalid_reservation_transition");
     status = input.status;
+    if (status === "CHECKED_IN") {
+      const requirements = await readGuestHubCheckIn(tx, ctx.organizationId, {
+        reservationId: before.id, propertyId: before.propertyId, bookingSource: before.source
+      }, new Date());
+      if (requirements && !requirements.ready) throw new ReservationConflictError("guest_check_in_requirements_pending");
+    }
   }
   if (input.operation === "EARLY_CHECKOUT") {
     if (!["CHECKED_IN", "STAYING"].includes(before.status) || !input.checkOut || input.checkOut >= before.checkOut.toISOString().slice(0, 10) || input.checkOut > localDate(new Date(), before.property.timezone)) throw new ReservationConflictError("invalid_early_checkout");
@@ -118,6 +131,11 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
   }
   if (terminalStates.includes(before.status) && input.operation !== "REFUND") throw new ReservationConflictError("terminal_reservation");
   if (input.operation === "MODIFY" && ["CHECKED_OUT", "FINANCIAL_RECONCILIATION"].includes(before.status)) throw new ReservationConflictError("completed_stay");
+  const adultCount = input.adultCount ?? before.adultCount;
+  const childCount = input.childCount ?? before.childCount;
+  if ((adultCount !== before.adultCount || childCount !== before.childCount) && adultCount + childCount > before.property.maxGuests) {
+    throw new ReservationConflictError("party_exceeds_property_capacity");
+  }
   const checkIn = input.checkIn ?? before.checkIn.toISOString().slice(0, 10), checkOut = input.checkOut ?? before.checkOut.toISOString().slice(0, 10);
   if (checkOut <= checkIn) throw new ReservationConflictError("invalid_stay_dates");
   if (["CHECKED_IN", "STAYING"].includes(before.status) && checkIn !== before.checkIn.toISOString().slice(0, 10)) throw new ReservationConflictError("arrival_already_recorded");
@@ -127,6 +145,7 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
   if (status === "CLOSED" && await repository.hasFinancialExceptions(before.id)) throw new ReservationConflictError("financial_reconciliation_pending");
   const after = await repository.updateReservation(before.id, {
     version: { increment: 1 }, status, checkIn: dateToUtc(checkIn), checkOut: dateToUtc(checkOut), nights: nightsBetween(checkIn, checkOut),
+    adultCount, childCount,
     ...(input.guestName ? { guestName: input.guestName } : {}), ...(input.guestEmail ? { guestEmail: input.guestEmail.toLowerCase() } : {}),
     ...(status === "CONFIRMED" && !before.confirmedAt ? { confirmedAt: new Date() } : {}),
     ...(status === "CANCELLED" ? { cancellationSuspectedAt: null } : {})
@@ -405,7 +424,7 @@ export async function getReservationWorkspace(ctx: ReservationActorContext, quer
   return withTenant(database(deps), ctx.organizationId, async tx => {
     const repository = new ReservationRepository(tx, ctx.organizationId), visibility = await visibilityForContext(tx, ctx), properties = visibility.properties;
     const selected = properties.filter(property => !parsed.propertyId || property.id === parsed.propertyId);
-    const workspace = await repository.workspace(selected.map(property => property.id), dateToUtc(parsed.start), dateToUtc(parsed.end), parsed.page, visibility.where, visibility.widePropertyIds.filter(id => selected.some(property => property.id === id)), parsed.feedPage);
+    const workspace = await repository.workspace(selected.map(property => property.id), dateToUtc(parsed.start), dateToUtc(parsed.end), parsed.page, visibility.where, visibility.widePropertyIds.filter(id => selected.some(property => property.id === id)), parsed.feedPage, parsed.exceptionId);
     const reservations = workspace.reservations.filter(row => authorize(ctx.authContext, "view", { type: "reservation", organizationId: ctx.organizationId, propertyId: row.propertyId, city: row.property.cityId ?? row.property.city, region: row.property.regionId ?? row.property.region, id: row.id, reservationId: row.id, status: row.status })).map(row => present({ ...ctx.authContext, visibleDataClasses: new Set() }, "view", { type: "reservation", organizationId: ctx.organizationId, propertyId: row.propertyId, city: row.property.cityId ?? row.property.city, region: row.property.regionId ?? row.property.region, id: row.id, reservationId: row.id, status: row.status, data: row }, {
       guestName: { dataClass: "guest", requiredPermission: authorize(ctx.authContext, "view", { type: "guest", organizationId: ctx.organizationId, propertyId: row.propertyId, reservationId: row.id, city: row.property.cityId ?? row.property.city, region: row.property.regionId ?? row.property.region }) ? "guest:view" : undefined },
       guestEmail: { dataClass: "guest", mask: "omit" }, guestPhone: { dataClass: "guest", mask: "omit" }
@@ -413,6 +432,29 @@ export async function getReservationWorkspace(ctx: ReservationActorContext, quer
     return { ...workspace, reservations, properties };
   });
 }
+export async function reservationCommandExceptionPage(ctx: ReservationActorContext, group: "conflicts" | "sync", after?: string, deps: Deps = {}) {
+  allowed(ctx, "view");
+  if (after) z.uuid().parse(after);
+  return withTenant(database(deps), ctx.organizationId, async tx => {
+    const stored = { ...ctx, authContext: { ...await authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId), personId: ctx.personId } };
+    allowed(stored, "view");
+    const [held, current] = await Promise.all([visibilityForContext(tx, ctx), visibilityForContext(tx, stored)]);
+    const wide = held.widePropertyIds.filter(id => current.widePropertyIds.includes(id));
+    const properties = held.properties.filter(row => current.properties.some(property => property.id === row.id));
+    const names = new Map(properties.map(row => [row.id, row.name]));
+    const kinds = group === "sync" ? ["FEED_SYNC_FAILED"] : [
+      "DOUBLE_BOOKING", "BLOCK_OVERLAP", "MISSING_FEED_ENTRY", "POSSIBLE_DUPLICATE", "CANCELLATION_REVIEW", "SOURCE_REOPEN_REVIEW", "SOURCE_IDENTITY_REVIEW"
+    ];
+    const rows = await new ReservationRepository(tx, ctx.organizationId).commandExceptionPage(
+      properties.map(row => row.id), { AND: [held.where, current.where] }, wide, kinds, after);
+    return { items: rows.slice(0, 20).map(row => {
+      const scope = { type: "property", organizationId: ctx.organizationId, id: row.propertyId, propertyId: row.propertyId,
+        city: properties.find(p => p.id === row.propertyId)?.cityId, region: properties.find(p => p.id === row.propertyId)?.regionId };
+      return { ...row, propertyName: [ctx, stored].every(actor => authorize(actor.authContext, "view", scope)) ? names.get(row.propertyId) : undefined };
+    }), next: rows.length > 20 ? rows[19].id : null };
+  });
+}
+
 export async function listReservationCommandExceptions(ctx: ReservationActorContext, deps: Deps = {}) {
   allowed(ctx, "view");
   return withTenant(database(deps), ctx.organizationId, async tx => {

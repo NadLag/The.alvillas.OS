@@ -308,7 +308,7 @@ export default async function TaskPage({
                   name="startTime"
                   type="time"
                   required
-                  defaultValue={startTime(assignment?.minute)}
+                  defaultValue={startTime(assignment?.rescheduleMinute)}
                 />
               </label>
             </OperationForm>

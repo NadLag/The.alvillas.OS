@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { ZodError } from "zod";
+import { z, type ZodError } from "zod";
 import { agreementActorContextFromSession, coreActorContextFromSession } from "@/modules/core/application/core-access";
 import {
   amendManagementAgreement,
@@ -20,7 +20,9 @@ import {
   parsePropertyOperatingProfileInput,
   parsePropertyInput,
   parsePropertyOwnershipInput,
+  revokeOwnerRepresentative,
   transitionPropertyLifecycle,
+  updatePropertyOnboardingHeadline,
   updatePropertyOperatingProfile,
   updatePropertyOwnership,
   upsertPropertyBookingChannel
@@ -30,7 +32,8 @@ import {
   normalizeAgreementTextList,
   normalizeHouseRules,
   normalizeOtherServices,
-  normalizePhotoUrls
+  normalizePhotoUrls,
+  propertyOnboardingHeadlineUpdateSchema
 } from "@/modules/core/domain/owner-property";
 import { auth } from "@/platform/auth/session";
 import { routing, type AppLocale } from "@/i18n/routing";
@@ -346,6 +349,32 @@ export async function createPropertyAction(
   redirect(`/${appLocale}/app/properties/${propertyId}`);
 }
 
+export async function updatePropertyOnboardingHeadlineAction(
+  locale: string,
+  propertyId: string,
+  _state: CoreFormState,
+  formData: FormData
+): Promise<CoreFormState> {
+  const ctx = await coreActorContextFromSession(await auth());
+  if (!ctx) return { status: "error", messageKey: "unauthorized" };
+
+  const parsed = propertyOnboardingHeadlineUpdateSchema.safeParse({
+    propertyId,
+    headline: formValue(formData, "headline"),
+    reason: formValue(formData, "reason")
+  });
+  if (!parsed.success) return flattenZodError(parsed.error);
+
+  try {
+    await updatePropertyOnboardingHeadline(ctx, parsed.data);
+  } catch (error) {
+    return actionErrorState(error);
+  }
+
+  revalidatePath(`/${safeLocale(locale)}/app/properties/${propertyId}`);
+  return { status: "success" };
+}
+
 export async function updatePropertyOperatingProfileAction(
   locale: string,
   propertyId: string,
@@ -547,4 +576,14 @@ export async function amendManagementAgreementAction(
   revalidatePath(`/${appLocale}/app/properties`);
 
   return { status: "success" };
+}
+
+
+export async function revokeOwnerRepresentativeAction(locale: string, ownerId: string, representativeId: string) {
+  const appLocale = safeLocale(locale);
+  const ctx = await coreActorContextFromSession(await auth());
+  if (!ctx) redirect(`/${appLocale}/login`);
+  const id = z.uuid();
+  await revokeOwnerRepresentative(ctx, id.parse(ownerId), id.parse(representativeId));
+  revalidatePath(`/${appLocale}/app/owners/${ownerId}`);
 }

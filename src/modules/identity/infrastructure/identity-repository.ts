@@ -256,6 +256,7 @@ function duplicateContacts(people: PersonProfileSummary[]): DuplicateContactSumm
 }
 
 export class IdentityRepository {
+  maintenancePerson(id:string){return this.tx.person.findFirst({where:{organizationId:this.organizationId,id},select:{id:true,displayName:true,archivedAt:true,updatedAt:true}});}
   constructor(
     private readonly tx: TenantTransaction,
     private readonly organizationId: string
@@ -732,13 +733,21 @@ export class IdentityRepository {
 
   findRoleByKey(key: string): Promise<{ id: string; key: string } | null> {
     return this.tx.role.findFirst({
+      where: { organizationId: this.organizationId, key, archivedAt: null },
+      select: { id: true, key: true }
+    });
+  }
+
+  async findRolePermissionsByKey(key: string) {
+    const role = await this.tx.role.findFirst({
       where: {
         organizationId: this.organizationId,
         key,
         archivedAt: null
       },
-      select: { id: true, key: true }
+      select: { id: true, key: true, rolePermissions: { select: { permission: { select: { key: true } } } } }
     });
+    return role ? { id: role.id, key: role.key, permissionKeys: role.rolePermissions.map(({ permission }) => permission.key).sort() } : null;
   }
 
   async assignRole(input: {

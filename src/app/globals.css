@@ -1305,6 +1305,29 @@ textarea:disabled {
   gap: var(--space-6);
 }
 
+.maintenance-page,
+.maintenance-page .resource-form,
+.maintenance-work-order-editor {
+  grid-template-columns: minmax(0, 1fr);
+  min-inline-size: 0;
+}
+
+.maintenance-page :is(fieldset, .field, .resource-list, li) {
+  min-inline-size: 0;
+}
+
+:is(.maintenance-issue-choices, .maintenance-work-order-choices),
+:is(.maintenance-issue-choices, .maintenance-work-order-choices) :is(li, button, button span) {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+:is(.maintenance-issue-choices, .maintenance-work-order-choices) button {
+  text-align: start;
+  white-space: normal;
+}
+
 .owners-page {
   grid-template-columns: minmax(0, 1fr);
   overflow-wrap: anywhere;
@@ -2778,6 +2801,10 @@ textarea:disabled {
 .owner-ledger-buckets { list-style: none; padding: 0; }
 .owner-ledger-buckets li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); padding-block: var(--space-3); border-block-end: 1px solid var(--border); }
 .owner-ledger-lines { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); list-style: none; padding: 0; }
+.owner-payout-page { overflow-wrap: anywhere; }
+.owner-payout-page :is(fieldset,.field,.detail-grid > div) { min-inline-size: 0; }
+.owner-payout-page summary { min-block-size: 44px; padding-block: var(--space-3); cursor: pointer; }
+.owner-payout-page details { margin-block: var(--space-4); }
 .owner-ledger-lines li { min-inline-size: 0; }
 @media (max-width: 600px) { .owner-ledger-form .form-grid { grid-template-columns: minmax(0, 1fr); } }
 
@@ -2895,6 +2922,11 @@ textarea:disabled {
 .guest-stay-itinerary li { min-inline-size: 0; padding-block: var(--space-3); border-block-start: 1px solid var(--border-subtle); }
 .guest-stay-itinerary li[aria-current="step"] { border-block-start-color: var(--accent); }
 .guest-stay-itinerary time { display: block; font-size: var(--font-size-lg); overflow-wrap: anywhere; }
+.guest-property-instructions { white-space: pre-line; overflow-wrap: anywhere; }
+.guest-property-information { display: grid; gap: var(--space-3); margin-block: var(--space-3) 0; }
+.guest-property-information div { padding-block-start: var(--space-3); border-block-start: 1px solid var(--border-subtle); }
+.guest-property-information dd { margin-inline-start: 0; overflow-wrap: anywhere; }
+.guest-property-information a { display: inline-flex; align-items: center; min-block-size: 44px; }
 .guest-stay-tools { position: sticky; inset-block-end: 0; display: grid; gap: var(--space-3); padding-block: var(--space-3); background: var(--surface-panel); }
 .guest-stay-tools nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
 .guest-stay-tools :is(a, button) { min-inline-size: 0; min-block-size: var(--target-min); max-inline-size: 100%; white-space: normal; overflow-wrap: anywhere; text-align: center; }

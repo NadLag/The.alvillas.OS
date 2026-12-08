@@ -7,10 +7,11 @@ import { withTenant } from "@/platform/db/tenant";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { AccountingPeriodRepository } from "@/modules/finance/infrastructure/accounting-period-repository";
 import { reserveHistoricalAccountingMonth } from "./support/historical-accounting-period";
+import { accountingPeriodPolicySchema } from "@/modules/finance/domain/accounting-period";
 import { formatCurrencyAmount } from "@/i18n/format";
 import { ownerLedgerPath } from "@/modules/finance/domain/owner-ledger";
 import { openFieldFixture } from "./support/field-fixture";
-import { ensureE2EAdmin, e2eEmail, completeE2EAdminMfa, waitForE2EAdminLoginWindow } from "./support/auth";
+import { ensureE2EAdmin, e2eEmail, completeE2EAdminMfa, selectInvitationJob, waitForE2EAdminLoginWindow } from "./support/auth";
 import { postBrowserActionOnce } from "./support/forward-browser-post";
 
 test.use({ timezoneId: "America/Denver", serviceWorkers: "allow", actionTimeout: 30000, navigationTimeout: 60000 });
@@ -48,8 +49,13 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native expense approval,
       await config.createVersion({ key: "finance.approval_thresholds", scopeType: "property", scopeId: task.propertyId, effectiveFrom: new Date("2020-01-01"),
         reason: "Dedicated scoped owner approval", value: { thresholds: [{ key: "native_expense", amount: "100", currency: "MAD", requires_approval_from: ["owner"] }],
           routing: { owner: { roles: [role.id], people: [], assigned: false, channels: ["in_app"] } } } });
-      await config.createVersion({key:"finance.accounting_periods",scopeType:"organization",scopeId:null,effectiveFrom:new Date("2000-01-01"),
-        reason:"Dedicated native historical accounting calendar",value:{timezone:"Europe/Paris",allow_early_close:false,max_reopen_seconds:60}});
+      await config.lockVersion("finance.accounting_periods","organization");
+      const calendar=await config.resolve({key:"finance.accounting_periods",scopes:[{scopeType:"organization",scopeId:null}]}),
+        currentCalendar=calendar?accountingPeriodPolicySchema.parse(calendar.value):null;
+      if(!currentCalendar||currentCalendar.timezone!=="Europe/Paris"||currentCalendar.allow_early_close||currentCalendar.max_reopen_seconds!==60){
+        await config.createVersion({key:"finance.accounting_periods",scopeType:"organization",scopeId:null,effectiveFrom:new Date("2000-01-01"),
+          reason:"Dedicated native historical accounting calendar",value:{timezone:"Europe/Paris",allow_early_close:false,max_reopen_seconds:60}});
+      }
       const periods = new AccountingPeriodRepository(tx, f.organizationId);
       const sourceMonth = await reserveHistoricalAccountingMonth(tx, f.organizationId, "Europe/Paris");
       expect(await periods.byMonth(sourceMonth)).toBeNull();
@@ -60,7 +66,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native expense approval,
     });
     await admin.goto("/en/app/identity"); await admin.getByTestId("invite-display-name").fill(`Dedicated expense field ${suffix}`);
     await admin.getByTestId("invite-phone").fill(phone); await admin.getByTestId("invite-role").selectOption("field_staff");
-    await admin.getByTestId("invite-scope-type").selectOption("job"); await admin.getByTestId("invite-scope-id").fill(f.taskId);
+    await selectInvitationJob(admin, f.taskId);
     await admin.getByTestId("invite-preferred-locale").selectOption(locale); await admin.getByTestId("invite-submit").click();
     const invitation = (await admin.getByTestId("invitation-code").innerText()).split(":").at(-1)?.trim(); expect(invitation).toBeTruthy();
     await fieldPage.goto(`/${locale}/activate/${invitation}`); await fieldPage.getByTestId("activation-phone").fill(phone); await fieldPage.getByTestId("activation-pin").fill(pin);

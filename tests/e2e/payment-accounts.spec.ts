@@ -4,6 +4,7 @@ import { expect, test, type Request } from "@playwright/test";
 import { z } from "zod";
 import { withTenant } from "@/platform/db/tenant";
 import { openFieldFixture } from "./support/field-fixture";
+import { selectInvitationJob } from "./support/auth";
 
 test.use({ actionTimeout: 30000, navigationTimeout: 60000 });
 for (const locale of ["en", "fr", "ar"] as const) test(`Native payment accounts fund expenses and deny field access in ${locale}`, async ({ page: admin, browser }, info) => {
@@ -24,7 +25,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native payment accounts 
     await admin.goto("/en/app/identity");
     await admin.getByTestId("invite-display-name").fill(`Dedicated account-denial employee ${suffix}`);
     await admin.getByTestId("invite-phone").fill(phone); await admin.getByTestId("invite-role").selectOption("field_staff");
-    await admin.getByTestId("invite-scope-type").selectOption("job"); await admin.getByTestId("invite-scope-id").fill(f.taskId);
+    await selectInvitationJob(admin, f.taskId);
     await admin.getByTestId("invite-preferred-locale").selectOption(locale); await admin.getByTestId("invite-submit").click();
     const invitation = (await admin.getByTestId("invitation-code").innerText()).split(":").at(-1)?.trim(); expect(invitation).toBeTruthy();
     await field.goto(`/${locale}/activate/${invitation}`); await field.getByTestId("activation-phone").fill(phone); await field.getByTestId("activation-pin").fill(pin);

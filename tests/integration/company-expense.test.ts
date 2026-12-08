@@ -105,6 +105,21 @@ describe("company workspace native command acknowledgements",()=>{
 });
 
 describe("company financial workspace current native sources",()=>{
+ it("reads settings before configuration and after salary categories are filtered out",async()=>{
+  const f = await fixture(false);
+  const ctx = await actor(f);
+  const settings = () => readCompanyExpenseWorkspace(ctx, { operation: "SETTINGS" }, { db });
+
+  expect(await settings()).toMatchObject({ categories: [], costCenters: [], timezone: "UTC" });
+
+  await withTenant(db, f.org, tx => new ConfigRuleRepository(tx, f.org).createVersion({
+   key: "finance.company_expenses", scopeType: "organization", effectiveFrom: new Date("2020-01-01"),
+   value: { categories: policy.categories.filter(category => category.data_class === "STAFF_COMPENSATION"), cost_centers: policy.cost_centers },
+   createdBy: f.account.id, reason: "Verify company settings for an actor without salary authority"
+  }));
+
+  expect(await settings()).toMatchObject({ categories: [], costCenters: policy.cost_centers, capabilities: { staff: false } });
+ });
  it("reads configured human labels and the actual current immutable revision",async()=>{
   const f=await fixture(),ctx=await actor(f),command=input(f),created=await createCompanyExpensePlan(ctx,command,{db});
   const settings=companyExpenseWorkspaceSettingsSchema.parse(await readCompanyExpenseWorkspace(ctx,{operation:"SETTINGS"},{db}));expect(settings).toMatchObject({timezone:"UTC",today:f.on,capabilities:{staff:false,create:true,edit:true,void:true}});expect(settings.categories.map(row=>row.key)).toEqual(["software"]);

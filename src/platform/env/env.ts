@@ -36,11 +36,19 @@ export const envSchema = z.object({
   PAYPAL_CLIENT_ID: z.string().optional(),
   PAYPAL_SECRET: z.string().optional(),
   PAYPAL_BASE_URL: optionalUrl,
+  PDF_RENDERER_MODE: z.literal("chromium").optional().or(z.literal("")),
   PDF_RENDERER_ENDPOINT: optionalUrl,
   PDF_RENDERER_TOKEN: z.string().optional(),
   INNGEST_EVENT_URL: optionalUrl,
+  INNGEST_BASE_URL: optionalUrl,
   INNGEST_ENV: z.string().optional(),
   INNGEST_DEV: z.enum(["0", "1"]).optional().or(z.literal("")),
+  NODE_ENV: z.string().optional(),
+  PLAYWRIGHT_PRODUCTION: z.string().optional(),
+  GITHUB_ACTIONS: z.string().optional(),
+  VERCEL_ENV: z.string().optional(),
+  VERCEL_TARGET_ENV: z.string().optional(),
+  VERCEL_GIT_COMMIT_REF: z.string().optional(),
   ALVILLAS_STRICT_READINESS: z.enum(["0", "1"]).optional()
 });
 

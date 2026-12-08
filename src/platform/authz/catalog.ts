@@ -50,9 +50,12 @@ export const permissionResources = [
   "guest_hub_stay_details",
   "guest_hub_identity_documents",
   "guest_hub_house_rules",
+  "guest_hub_service_orders",
   "guest_hub_agreement",
   "task",
   "issue",
+  "asset",
+  "asset_cost",
   "service",
   "service_order",
   "inventory_item",
@@ -166,7 +169,8 @@ export const standardRoleTemplates: readonly StandardRoleTemplate[] = [
     key: "operations_manager",
     name: "Operations Manager",
     description: "Full scoped operational control without default financial visibility.",
-    permissions: [...geographyView, ...operationalFull, permissionKey("owner", "view")],
+    permissions: [
+      "asset:view", "asset:create", "asset:edit",...geographyView, ...operationalFull, permissionKey("owner", "view")],
     mfaRequired: false
   },
   {
@@ -190,7 +194,8 @@ export const standardRoleTemplates: readonly StandardRoleTemplate[] = [
     key: "field_staff",
     name: "Field Staff",
     description: "General assigned field jobs and own task updates.",
-    permissions: [permissionKey("task", "view"), permissionKey("task", "edit")],
+    permissions: [
+      "asset:view", "asset:create", "asset:edit",permissionKey("task", "view"), permissionKey("task", "edit")],
     mfaRequired: false
   },
   {
@@ -264,6 +269,7 @@ export const standardRoleTemplates: readonly StandardRoleTemplate[] = [
     name: "Finance",
     description: "Organization financial operations without role administration.",
     permissions: [
+      "asset:view", "asset_cost:view",
       permissionKey("identity", "view"),
       permissionKey("owner", "view"),
       permissionKey("property", "view"),
@@ -289,6 +295,7 @@ export const standardRoleTemplates: readonly StandardRoleTemplate[] = [
     name: "Procurement",
     description: "Supplier, inventory and purchase visibility without owner ledgers.",
     permissions: [
+      "asset:view", "asset_cost:view",
       ...permissionsFor(["supplier"], ["view", "create", "edit"]),
       permissionKey("property", "view"),
       permissionKey("task", "view"),
@@ -321,7 +328,8 @@ export const standardRoleTemplates: readonly StandardRoleTemplate[] = [
     key: "regional_manager",
     name: "Regional Manager",
     description: "Scoped regional operations with optional scope-level finance grants.",
-    permissions: [...geographyView, ...operationalFull, permissionKey("owner", "view"), permissionKey("report", "view")],
+    permissions: [
+      "asset:view", "asset:create", "asset:edit",...geographyView, ...operationalFull, permissionKey("owner", "view"), permissionKey("report", "view")],
     mfaRequired: false
   },
   {
@@ -349,7 +357,7 @@ export const standardRoleTemplates: readonly StandardRoleTemplate[] = [
     key: "owner_representative",
     name: "Owner Representative",
     description: "Delegated owner access as recorded and revocable.",
-    permissions: ownerPortalPermissions,
+    permissions: ownerPortalPermissions.filter(permission => permission !== permissionKey("owner_statement", "view")),
     mfaRequired: false
   }
 ];
@@ -371,7 +379,7 @@ export type FieldPolicyCatalogEntry = {
 };
 
 export const fieldPolicyCatalog: readonly FieldPolicyCatalogEntry[] = [
-  ...(["id","reservationId","propertyId","checkIn","checkOut","expiresAt","createdAt","state","timezone","locale","home","reference","originalCreator","canRevoke","canManageProfile","canManageStayDetails","canManageIdentityDocuments","canManageHouseRules","canManageAgreement","canReadAgreementHistory","replayed","reviewFingerprint","items","next"] as const).map<FieldPolicyCatalogEntry>(field=>({resource:"guest_hub",field,dataClass:"guest",requiredPermission:permissionKey("guest_hub","view"),mask:"omit"})),
+  ...(["id","reservationId","propertyId","checkIn","checkOut","expiresAt","createdAt","state","timezone","locale","home","reference","originalCreator","canRevoke","canManageProfile","canManageStayDetails","canManageIdentityDocuments","canManageHouseRules","canManageServiceOrders","canManageAgreement","canReadAgreementHistory","deliveryChannels","lastOpenedAt","emailStatus","replayed","reviewFingerprint","items","next"] as const).map<FieldPolicyCatalogEntry>(field=>({resource:"guest_hub",field,dataClass:"guest",requiredPermission:permissionKey("guest_hub","view"),mask:"omit"})),
   {resource:"guest_hub",field:"token",dataClass:"sensitive",requiredPermission:permissionKey("guest_hub","create"),mask:"omit"},
   {resource:"guest_hub",field:"recoveryKey",dataClass:"sensitive",requiredPermission:permissionKey("guest_hub","create"),mask:"omit"},
   ...(["id","linkId","grantId","reservationId","propertyId","version","previousRevisionId","createdAt","expiresAt","decision","replayed","recorded","idempotencyKey","reviewFingerprint","allowedFields","requiredFields","notice","requireAcknowledgement","canGrant","canWithdraw"] as const).map<FieldPolicyCatalogEntry>(field=>({resource:"guest_hub_profile",field,dataClass:"guest",requiredPermission:permissionKey("guest_hub_profile","view"),mask:"omit"})),
@@ -381,6 +389,8 @@ export const fieldPolicyCatalog: readonly FieldPolicyCatalogEntry[] = [
   ...(["captureId","fileId","kind","part","state","currentCapture","publishedAt"]as const).map<FieldPolicyCatalogEntry>(field=>({resource:"guest_hub_identity_documents",field,dataClass:"personal",requiredPermission:permissionKey("guest_hub_identity_documents","view"),mask:"omit"})),
   {resource:"guest_hub_identity_documents",field:"originalCapture",dataClass:"personal",requiredPermission:permissionKey("guest_hub_identity_documents","view"),mask:"omit"},
   ...(["id","linkId","grantId","reservationId","propertyId","version","previousAcceptanceId","createdAt","expiresAt","decision","replayed","recorded","idempotencyKey","reviewFingerprint","canGrant","canWithdraw","notice","content","editionFingerprint","requestedLocale","displayedLocale","currentEdition","locale","acknowledged"]as const).map<FieldPolicyCatalogEntry>(field=>({resource:"guest_hub_house_rules",field,dataClass:"guest",requiredPermission:permissionKey("guest_hub_house_rules","view"),mask:"omit"})),
+  ...(["id","linkId","reservationId","propertyId","version","createdAt","expiresAt","decision","replayed","recorded","idempotencyKey","reviewFingerprint","canGrant","canWithdraw"]as const).map<FieldPolicyCatalogEntry>(field=>({resource:"guest_hub_service_orders",field,dataClass:"guest",requiredPermission:permissionKey("guest_hub_service_orders","view"),mask:"omit"})),
+  ...(["items","next","selection","title","totalAmount","currency","quoteRequired","chefMenu","category","notice","orderId","state"]as const).map<FieldPolicyCatalogEntry>(field=>({resource:"guest_hub_service_orders",field,dataClass:"guest",requiredPermission:permissionKey("guest_hub_service_orders","view"),mask:"omit"})),
   {resource:"guest_hub_house_rules",field:"currentAcceptance",dataClass:"personal",requiredPermission:permissionKey("guest_hub_house_rules","view"),mask:"omit"},
   ...(["id","linkId","releaseId","reservationId","propertyId","version","createdAt","expiresAt","decision","replayed","recorded","idempotencyKey","reviewFingerprint","canGrant","canWithdraw","preparationId","requestedLocale","documentLocale","currentAgreement","locale","acknowledged","state"]as const).map<FieldPolicyCatalogEntry>(field=>({resource:"guest_hub_agreement",field,dataClass:"guest",requiredPermission:permissionKey("guest_hub_agreement","view"),mask:"omit"})),
   ...(["original","notice","progress","currentRequest","items","next"]as const).map<FieldPolicyCatalogEntry>(field=>({resource:"guest_hub_agreement",field,dataClass:"personal",requiredPermission:permissionKey("guest_hub_agreement","view"),mask:"omit"})),

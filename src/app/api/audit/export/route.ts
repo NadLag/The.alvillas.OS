@@ -2,6 +2,8 @@ import type { NextRequest } from "next/server";
 import { auditActorContextFromSession } from "@/modules/audit/application/audit-access";
 import {
   AuditAuthorizationError,
+  AuditExportConfigurationError,
+  AuditExportRateLimitError,
   exportAuditHistoryCsv,
   parseAuditFilters
 } from "@/modules/audit/application/audit-service";
@@ -34,12 +36,27 @@ export async function GET(request: NextRequest): Promise<Response> {
     return new Response(csv, {
       headers: {
         "content-disposition": `attachment; filename="audit-history-${new Date().toISOString().slice(0, 10)}.csv"`,
-        "content-type": "text/csv; charset=utf-8"
+        "content-type": "text/csv; charset=utf-8",
+        "cache-control": "private, no-store"
       }
     });
   } catch (error) {
     if (error instanceof AuditAuthorizationError) {
       return new Response("Forbidden", { status: 403 });
+    }
+    if (error instanceof AuditExportRateLimitError) {
+      return Response.json({ error: "rate_limited" }, {
+        status: 429,
+        headers: {
+          "cache-control": "private, no-store",
+          "retry-after": String(Math.max(1, Math.ceil((error.resetAt.getTime() - Date.now()) / 1000)))
+        }
+      });
+    }
+    if (error instanceof AuditExportConfigurationError) {
+      return Response.json({ error: "configuration_unavailable" }, {
+        status: 503, headers: { "cache-control": "private, no-store" }
+      });
     }
 
     throw error;

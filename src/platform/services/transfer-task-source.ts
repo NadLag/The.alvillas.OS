@@ -14,3 +14,13 @@ export async function nativeTransferTask(actor:AccountActorContext,tx:TenantTran
  async function read(){const[task,stored,now]=await Promise.all([operations.serviceOrderTaskHead(taskId),authContextForAccountInTransaction(tx,actor.organizationId,actor.actorId),orders.clock()]);if(!task||task.archivedAt)throw new ServiceOrderAccessError();assertAccountAuthorization(actor,stored,now,[{action:"view",resource:taskResource(task)}],new ServiceOrderAccessError());const row=(await transfers.taskRequests([task.id]))[0];if(row&&(row.propertyId!==task.propertyId||row.reservationId!==task.reservationId))throw new ServiceOrderAccessError();return{value:transferTaskResponseSchema.parse(row?{available:true,taskId:row.taskId,orderId:row.orderId,propertyId:row.propertyId,name:row.name,date:row.date,timezone:row.timezone,guests:row.guests,transfer:row.transfer}:{available:false,taskId:task.id}),fingerprint:commandFingerprint({task,row})};}
  const before=await read(),after=await read();if(before.fingerprint!==after.fingerprint)throw new ServiceOrderConflictError();return after.value;
 }
+
+export async function nativeTransferTaskPickup(actor: AccountActorContext, tx: TenantTransaction, taskId: string) {
+  try {
+    const transfer = await nativeTransferTask(actor, tx, taskId);
+    return transfer.available ? { date: transfer.date, timezone: transfer.timezone, time: transfer.transfer.pickupTime } : null;
+  } catch (error) {
+    if (error instanceof ServiceOrderAccessError) return null;
+    throw error;
+  }
+}

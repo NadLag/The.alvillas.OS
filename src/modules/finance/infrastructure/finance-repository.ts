@@ -11,6 +11,7 @@ import { referencedConfigs } from "@/platform/automation/rule";
 import type { TenantTransaction } from "@/platform/db/tenant";
 import { paymentAccountCode, paymentAccountKinds } from "../domain/payment-account";
 import { AccountingPeriodRepository } from "./accounting-period-repository";
+import type { AirbnbCommissionSnapshot } from "../domain/airbnb-settlement";
 
 type ReservationWithFinanceContext = Prisma.ReservationGetPayload<{
   include: {
@@ -259,6 +260,7 @@ export class FinanceRepository {
     externalId: string | null;
     propertyId: string;
     propertyName: string;
+    commissionSnapshots: AirbnbCommissionSnapshot[];
   } | null> {
     const reservation = await this.tx.reservation.findFirst({
       where: {
@@ -275,7 +277,9 @@ export class FinanceRepository {
         ]
       },
       include: {
-        property: true
+        property: true,
+        commissionSnapshots: { where: { organizationId: this.organizationId }, orderBy: { ownerId: "asc" },
+          select: { id: true, ownerId: true, shareBps: true, configRuleId: true, commissionRateBps: true, commissionBasis: true, accrualEvent: true } }
       }
     });
 
@@ -289,7 +293,8 @@ export class FinanceRepository {
       source: reservation.source,
       externalId: reservation.externalId,
       propertyId: reservation.propertyId,
-      propertyName: reservation.property.name
+      propertyName: reservation.property.name,
+      commissionSnapshots: reservation.commissionSnapshots
     };
   }
 

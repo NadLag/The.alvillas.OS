@@ -6,6 +6,7 @@ import { withTenant } from "@/platform/db/tenant";
 import { nextReferenceNumber } from "@/platform/references/reference-number";
 import { AccountingPeriodRepository } from "@/modules/finance/infrastructure/accounting-period-repository";
 import { openFieldFixture } from "./support/field-fixture";
+import { selectInvitationJob } from "./support/auth";
 
 test.use({ timezoneId: "America/Denver", serviceWorkers: "allow", actionTimeout: 30000, navigationTimeout: 60000 });
 for (const locale of ["en", "fr", "ar"] as const) test(`Native monthly close and bounded reopening preserve journals and deny field access in ${locale}`, async ({ page: admin, browser }, info) => {
@@ -43,7 +44,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native monthly close and
 
     await admin.goto("/en/app/identity"); await admin.getByTestId("invite-display-name").fill(`Dedicated period field ${suffix}`);
     await admin.getByTestId("invite-phone").fill(phone); await admin.getByTestId("invite-role").selectOption("field_staff");
-    await admin.getByTestId("invite-scope-type").selectOption("job"); await admin.getByTestId("invite-scope-id").fill(f.taskId);
+    await selectInvitationJob(admin, f.taskId);
     await admin.getByTestId("invite-preferred-locale").selectOption(locale); await admin.getByTestId("invite-submit").click();
     const invitation = (await admin.getByTestId("invitation-code").innerText()).split(":").at(-1)!.trim();
     await field.goto(`/${locale}/activate/${invitation}`); await field.getByTestId("activation-phone").fill(phone); await field.getByTestId("activation-pin").fill(pin);

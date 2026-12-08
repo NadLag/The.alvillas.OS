@@ -595,7 +595,7 @@ export class ReservationRepository {
     return this.tx.property.findFirst({ where: { organizationId: this.organizationId, id: propertyId, archivedAt: null }, select: { id: true, name: true, city: true, cityId: true, region: true, regionId: true, timezone: true } });
   }
   reservation(id: string) {
-    return this.tx.reservation.findFirst({ where: { organizationId: this.organizationId, id, archivedAt: null }, include: { property: { select: { id: true, name: true, city: true, cityId: true, region: true, regionId: true, timezone: true } } } });
+    return this.tx.reservation.findFirst({ where: { organizationId: this.organizationId, id, archivedAt: null }, include: { property: { select: { id: true, name: true, city: true, cityId: true, region: true, regionId: true, timezone: true, maxGuests: true } } } });
   }
   async guest(input: Pick<NormalizedReservation, "guestName" | "guestEmail" | "guestPhone">, actorId: string) {
     await this.lockGuestMerge();
@@ -726,7 +726,12 @@ export class ReservationRepository {
   syncRun(feedId: string, status: string, counts: { imported: number; modified: number; suspected: number }, errorCode: string | null, actorId: string | null) {
     return this.tx.feedSyncRun.create({ data: { organizationId: this.organizationId, feedId, status, ...counts, errorCode, createdBy: actorId } });
   }
-  dueFeeds(now: Date) { return this.tx.reservationFeed.findMany({ where: { organizationId: this.organizationId, enabled: true, archivedAt: null, channel: { status: "ACTIVE", importEnabled: true, syncMode: "ICAL", archivedAt: null }, nextSyncAt: { lte: now } }, orderBy: { nextSyncAt: "asc" }, take: 100 }); }
+  private dueFeedWhere(now: Date): Prisma.ReservationFeedWhereInput {
+    return { organizationId: this.organizationId, enabled: true, archivedAt: null, channel: { status: "ACTIVE", importEnabled: true, syncMode: "ICAL", archivedAt: null },
+      nextSyncAt: { lte: now }, OR: [{ leasedUntil: null }, { leasedUntil: { lte: now } }] };
+  }
+  dueFeeds(now: Date) { return this.tx.reservationFeed.findMany({ where: this.dueFeedWhere(now), orderBy: [{ nextSyncAt: "asc" }, { id: "asc" }], take: 100 }); }
+  async hasDueFeeds(now: Date) { return Boolean(await this.tx.reservationFeed.findFirst({ where: this.dueFeedWhere(now), select: { id: true } })); }
   createBlock(input: { propertyId: string; source: string; kind: string; checkIn: string; checkOut: string; reason?: string; externalId?: string | null; idempotencyKey: string }, actorId: string) {
     return this.tx.calendarBlock.upsert({ where: { organizationId_idempotencyKey: { organizationId: this.organizationId, idempotencyKey: input.idempotencyKey } }, update: {}, create: { ...input, organizationId: this.organizationId, checkIn: dateToUtc(input.checkIn), checkOut: dateToUtc(input.checkOut), createdBy: actorId } });
   }
@@ -769,14 +774,14 @@ export class ReservationRepository {
   createBatch(data: { propertyId: string; source: string; contentHash: string; idempotencyKey: string; imported: number; modified: number; duplicates: number }, actorId: string) {
     return this.tx.reservationImportBatch.create({ data: { organizationId: this.organizationId, ...data, createdBy: actorId } });
   }
-  async workspace(propertyIds: string[], start: Date, end: Date, page: number, visibility: Prisma.ReservationWhereInput = {}, propertyWideIds: string[] = propertyIds, feedPage = 1) {
+  async workspace(propertyIds: string[], start: Date, end: Date, page: number, visibility: Prisma.ReservationWhereInput = {}, propertyWideIds: string[] = propertyIds, feedPage = 1, exceptionId?: string) {
     const where = { organizationId: this.organizationId, propertyId: { in: propertyIds }, archivedAt: null, checkIn: { lt: end }, checkOut: { gt: start }, AND: visibility };
     const [reservations, total, blocks, feeds, exceptions, batches, blockTotal, feedTotal] = await Promise.all([
       this.tx.reservation.findMany({ where, orderBy: [{ checkIn: "asc" }, { id: "asc" }], skip: (page - 1) * 50, take: 50, include: { property: { select: { name: true, timezone: true, city: true, cityId: true, region: true, regionId: true } } } }),
       this.tx.reservation.count({ where }),
       this.tx.calendarBlock.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds }, archivedAt: null, checkIn: { lt: end }, checkOut: { gt: start }, status: "ACTIVE" }, orderBy: [{ checkIn: "asc" }, { id: "asc" }], skip: (page - 1) * 50, take: 50 }),
       this.tx.reservationFeed.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds }, archivedAt: null }, select: { id: true, propertyId: true, source: true, name: true, enabled: true, lastSuccessAt: true, nextSyncAt: true, lastAttemptAt: true, consecutiveFailures: true, lastError: true, channel: { select: { status: true, importEnabled: true, syncMode: true } } }, orderBy: [{ name: "asc" }, { id: "asc" }], skip: (feedPage - 1) * 50, take: 50 }),
-      this.tx.reservationException.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyIds }, status: "OPEN", OR: [{ reservationId: null, propertyId: { in: propertyWideIds } }, { linkedreservationId: { is: visibility } }] }, orderBy: { createdAt: "desc" }, take: 100 }),
+      this.tx.reservationException.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyIds }, status: "OPEN", id: exceptionId, OR: [{ reservationId: null, propertyId: { in: propertyWideIds } }, { linkedreservationId: { is: visibility } }] }, orderBy: { createdAt: "desc" }, take: exceptionId ? 1 : 100 }),
       this.tx.reservationImportBatch.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds } }, orderBy: { createdAt: "desc" }, take: 10 }),
       this.tx.calendarBlock.count({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds }, archivedAt: null, status: "ACTIVE", checkIn: { lt: end }, checkOut: { gt: start } } }),
       this.tx.reservationFeed.count({ where: { organizationId: this.organizationId, propertyId: { in: propertyWideIds }, archivedAt: null } })
@@ -822,6 +827,12 @@ export class ReservationRepository {
   suppressFeedEntry(id: string) { return this.tx.reservationFeedEntry.update({ where: { organizationId: this.organizationId, id }, data: { suppressed: true } }); }
   async releaseMissingForReservation(reservationId: string, actorId: string, reason: string) {
     await this.tx.reservationException.updateMany({ where: { organizationId: this.organizationId, reservationId, kind: "MISSING_FEED_ENTRY", status: "OPEN" }, data: { status: "RESOLVED", resolvedBy: actorId, resolution: reason } });
+  }
+  commandExceptionPage(propertyIds: string[], visibility: Prisma.ReservationWhereInput, propertyWideIds: string[], kinds: string[], after?: string) {
+    return this.tx.reservationException.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyIds },
+      status: "OPEN", kind: { in: kinds }, ...(after ? { id: { lt: after } } : {}),
+      OR: [{ reservationId: null, propertyId: { in: propertyWideIds } }, { linkedreservationId: { is: visibility } }] },
+      orderBy: { id: "desc" }, select: { id: true, propertyId: true, reservationId: true, kind: true }, take: 21 });
   }
   commandExceptions(propertyIds: string[], visibility: Prisma.ReservationWhereInput = {}, propertyWideIds: string[] = propertyIds) { return this.tx.reservationException.findMany({ where: { organizationId: this.organizationId, propertyId: { in: propertyIds }, status: "OPEN", OR: [{ reservationId: null, propertyId: { in: propertyWideIds } }, { linkedreservationId: { is: visibility } }] }, orderBy: { createdAt: "desc" }, select: { id: true, propertyId: true, reservationId: true, kind: true }, take: 10 }); }
   scopedReservations(ids: string[]) { return this.tx.reservation.findMany({ where: { organizationId: this.organizationId, id: { in: ids }, archivedAt: null }, select: { id: true, propertyId: true, status: true, property: { select: { city: true, cityId: true, region: true, regionId: true } } } }); }

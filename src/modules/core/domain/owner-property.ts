@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { utcEffectiveDateSchema } from "@/platform/time/utc-effective-date";
 import {propertyHouseRulesSchema} from "@/platform/config/property-house-rules";
 export {normalizeHouseRules} from "@/platform/config/property-house-rules";
 export {managementAgreementRuleKeys} from "@/platform/config/management-agreement-keys";
@@ -176,8 +177,10 @@ export function normalizeAgreementTextList(value: string | readonly string[] | u
   return normalized.slice(0, 80);
 }
 
+export const propertyOnboardingHeadlineMaxLength = 180;
+
 export const propertyOnboardingProfileInputSchema = z.object({
-  headline: optionalText(180),
+  headline: optionalText(propertyOnboardingHeadlineMaxLength),
   description: optionalText(2000),
   publicDirections: optionalText(1200),
   internalAccessNotes: optionalText(1200),
@@ -186,6 +189,12 @@ export const propertyOnboardingProfileInputSchema = z.object({
 });
 
 export type PropertyOnboardingProfileInput = z.infer<typeof propertyOnboardingProfileInputSchema>;
+
+export const propertyOnboardingHeadlineUpdateSchema = z.object({
+  propertyId: z.uuid(),
+  headline: requiredText(propertyOnboardingHeadlineMaxLength),
+  reason: z.string().trim().min(6).max(500)
+}).strict();
 
 export const operatingCadenceSchema = z.enum([
   "NONE",
@@ -267,8 +276,11 @@ export const managementAgreementStatusSchema = z.enum(["DRAFT", "ACTIVE", "ENDED
 
 
 const managementAgreementTermFields = {
-  effectiveFrom: z.coerce.date(),
-  effectiveTo: optionalDate,
+  effectiveFrom: utcEffectiveDateSchema,
+  effectiveTo: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    utcEffectiveDateSchema.optional()
+  ),
   commissionRateBps: z.coerce.number().int().min(0).max(10000),
   commissionBasis: commissionBasisSchema,
   commissionAccrualEvent: commissionAccrualEventSchema,

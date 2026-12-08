@@ -116,6 +116,39 @@ describe("transaction groups on real PostgreSQL", () => {
     await expect(createTransactionGroup(f.ctx, f.input, { db })).rejects.toBeInstanceOf(TransactionGroupAccessError);
   });
 
+  it("keeps in-flight membership and candidate disclosure within the captured authority", async () => {
+    const f = await fixture(), group = await createTransactionGroup(f.ctx, f.input, { db });
+    const reader = await actor(f.org, ["financial_transaction:view"]);
+    const input = { groupId: group.id, transactionId: f.journal.id, previousEntryId: null, action: "ATTACH", reason: "Dedicated scoped association", idempotencyKey: randomUUID() };
+    await withTenant(db, f.org, async tx => {
+      const configure = await tx.permission.findFirstOrThrow({ where: { organizationId: f.org, key: "financial_transaction:configure" } });
+      await tx.rolePermission.create({ data: { organizationId: f.org, roleId: reader.grant.roleId, permissionId: configure.id } });
+    });
+    const result = await getTransactionGroup(reader, group.id, {}, { db });
+    expect(result.canConfigure).toBe(false);
+    expect(result.candidates.rows).toEqual([]);
+    await expect(changeTransactionGroupMembership(reader, input, { db })).rejects.toBeInstanceOf(TransactionGroupAccessError);
+    const refreshed = { ...reader, authContext: await authContextForAccount(f.org, reader.actorId, { db }) };
+    expect((await getTransactionGroup(refreshed, group.id, {}, { db })).candidates.rows.map(candidate => candidate.id)).toContain(f.journal.id);
+    await changeTransactionGroupMembership(refreshed, input, { db });
+    expect((await getTransactionGroup(reader, group.id, {}, { db })).members.rows).toHaveLength(1);
+  });
+
+  it("requires unconditional access to complete historical transaction groups", async () => {
+    const f = await fixture(), group = await createTransactionGroup(f.ctx, f.input, { db });
+    await changeTransactionGroupMembership(f.ctx, { groupId: group.id, transactionId: f.journal.id, previousEntryId: null, action: "ATTACH",
+      reason: "Dedicated historical group", idempotencyKey: randomUUID() }, { db });
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.ctx.grant.id }, data: {
+      conditions: { timeWindow: { startsAt: "2020-01-01", endsAt: "2099-01-01" } }
+    } }));
+    const conditional = { ...f.ctx, authContext: await authContextForAccount(f.org, f.ctx.actorId, { db }) };
+    await expect(listTransactionGroups(f.ctx, {}, { db })).rejects.toBeInstanceOf(TransactionGroupAccessError);
+    await expect(getTransactionGroup(conditional, group.id, {}, { db })).rejects.toBeInstanceOf(TransactionGroupAccessError);
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.ctx.grant.id }, data: { conditions: {} } }));
+    await expect(getTransactionGroup(conditional, group.id, {}, { db })).rejects.toBeInstanceOf(TransactionGroupAccessError);
+    expect((await getTransactionGroup(f.ctx, group.id, {}, { db })).movements.map(row => row.amount)).toEqual(["100.01", "100.01"]);
+  });
+
   it("keeps tenants isolated and refuses foreign groups, journals and actor contexts", async () => {
     const f = await fixture(), other = await fixture(), group = await createTransactionGroup(f.ctx, f.input, { db });
     expect((await listTransactionGroups(other.ctx, {}, { db })).rows).toHaveLength(0);
