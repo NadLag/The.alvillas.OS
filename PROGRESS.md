@@ -361,5 +361,5 @@ F-QA-01 | TODO |
 F-QA-02 | TODO |
 F-QA-03 | TODO |
 F-QA-04 | TODO |
-F-QA-05 | TODO |
+F-QA-05 | IN-PROGRESS | English, French and Arabic training guides cover mobile field work and synchronization, office and finance workflows, and owner statements, approvals and downloads. Role-specific exercises use approved sample records. Exact CI and participant walkthroughs in the training environment remain required.
 F-QA-06 | TODO |
