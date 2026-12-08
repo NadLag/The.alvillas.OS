@@ -84,6 +84,14 @@ async function browseGuestServices(page: Page, orders: Locator) {
   expect((await listed).status()).toBe(200);
 }
 
+async function requestGuestServiceReview(page: Page, orders: Locator) {
+  const [reviewed] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/service-orders/review")),
+    orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click()
+  ]);
+  expect(reviewed.status()).toBe(200);
+}
+
 test("an Arabic Guest Hub capability orders an approved native service", async ({ serviceOrder, page, context, request }) => {
   test.setTimeout(150000);
   const { orders, serviceKey } = await visitGuestOrders(page, serviceOrder);
@@ -102,9 +110,7 @@ test("an Arabic Guest Hub capability orders an approved native service", async (
   const review = orders.getByTestId("guest-service-order-review");
   const total = formatCurrencyAmount("ar", "240.00", "MAD");
   const requestReview = async () => {
-    const reviewed = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/service-orders/review"));
-    await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
-    expect((await reviewed).status()).toBe(200);
+    await requestGuestServiceReview(page, orders);
     await expect(review.getByText(total, { exact: true })).toBeVisible();
   };
   await requestReview();
@@ -129,7 +135,7 @@ test.describe("retained guest service requests", () => {
   test("a guest reopens a recorded service request in Arabic and French without a command nonce", async ({ serviceOrder, page }) => {
     const { orders } = await visitGuestOrders(page, serviceOrder);
     await browseGuestServices(page, orders);
-    await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
+    await requestGuestServiceReview(page, orders);
     const review = orders.getByTestId("guest-service-order-review");
     await review.getByRole("checkbox", { name: ar.GuestServiceOrders.acknowledge }).check();
     await review.getByRole("button", { name: ar.GuestServiceOrders.submit }).click();
@@ -168,7 +174,7 @@ test.describe("released Chef menus", () => {
     await expect(menu.getByText(ownedChefMenu.ingredients[0].name.ar, { exact: true })).toBeVisible();
     await expect(menu.getByText(ownedChefMenu.allergens[0].name.ar, { exact: true })).toBeVisible();
     await expect(orders.getByText(ownedChefMenu.preparation.ar, { exact: true })).toHaveCount(0);
-    await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
+    await requestGuestServiceReview(page, orders);
     const review = orders.getByTestId("guest-service-order-review");
     await expect(review.getByText(formatCurrencyAmount("ar", "120.00", "MAD"), { exact: true })).toBeVisible();
     await expect(review.getByTestId("guest-chef-menu").getByText(ownedChefMenu.allergens[0].name.ar, { exact: true })).toBeVisible();
@@ -189,7 +195,7 @@ test.describe("retained grocery requests", () => {
     await editor.getByLabel(ar.Groceries.quantity, { exact: true }).fill(quantity);
     await editor.getByLabel(ar.Groceries.unit, { exact: true }).fill(unit);
     await editor.getByLabel(ar.Groceries.notes, { exact: true }).fill("طماطم كاملة");
-    await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
+    await requestGuestServiceReview(page, orders);
     const review = orders.getByTestId("guest-service-order-review");
     const items = review.getByTestId("grocery-items");
     await expect(items.getByText(quantity + " " + unit, { exact: true })).toBeVisible();
@@ -231,9 +237,7 @@ test("an Arabic guest books one property-local transfer pickup", async ({ transf
   await fields.getByLabel(ar.Transfers.flightReference, { exact: true }).fill("SYN-2031");
   await expect(orders.getByLabel(ar.GuestServiceOrders.pickupDate, { exact: true })).toHaveValue("2031-05-01");
   await expect(orders.getByLabel(ar.GuestServiceOrders.lastServiceDate, { exact: true })).toHaveCount(0);
-  const reviewed = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/service-orders/review"));
-  await orders.getByRole("button", { name: ar.GuestServiceOrders.review }).click();
-  expect((await reviewed).status()).toBe(200);
+  await requestGuestServiceReview(page, orders);
   const review = orders.getByTestId("guest-service-order-review");
   const pickup = review.getByTestId("transfer-details");
   await expect(pickup.getByText("باب المطار", { exact: true })).toBeVisible();
@@ -268,7 +272,7 @@ test.describe("categorized service requests", () => {
       .filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
 
     async function checkReview(category: "CLEANING" | "EXPERIENCE", first: string, last: string, units: number, amount: string) {
-      await orders.getByRole("button", { name: labels.review }).click();
+      await requestGuestServiceReview(page, orders);
       await expect(review.getByText(labels.category[category], { exact: true })).toBeVisible();
       await expect(review.getByText(formatCurrencyAmount("ar", amount, "MAD"), { exact: true })).toBeVisible();
       for (const [label, date] of [[labels.serviceDate, first], [labels.lastServiceDate, last]]) {
