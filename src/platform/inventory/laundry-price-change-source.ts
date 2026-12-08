@@ -26,9 +26,9 @@ async function laundryPriceChangeSource(actor:AccountActorContext,tx:TenantTrans
  if(basis.head.supplierId!==supplierId||jsonbFingerprint(basis.selected.scope)!==jsonbFingerprint(scope)||basis.rule.lifecycle==="RETIRED")throw new InventoryCatalogAccessError();
  const affected=[...new Set(original.expected.value.result.lines.filter(line=>line.billable&&BigInt(line.quantity)>0n).map(line=>line.itemKey))].sort();
  const recheck=async(recordedId?:string)=>{
+  await original.recheckOriginal();
   await verifySupplierPriceSourcesInTransaction(actor,tx,basis,false);
   const expected=await recheckExpectedLaundryAssociation(actor,tx,original.expected);
-  await original.recheckOriginal();
   const [successor,currentPrice]=await Promise.all([repository.successor(id),config.latestScopeMetadata(key,scope.scopeType,scope.scopeId)]);
   if(successor||currentPrice?.id!==(recordedId??latest.id))throw new InventoryCatalogConflictError();
   if(recordedId&&jsonbFingerprint(await config.findById(basis.rule.id))!==jsonbFingerprint(basis.rule))throw new InventoryCatalogConflictError();
