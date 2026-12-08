@@ -19,9 +19,35 @@ type Dependencies={db?:TenantTransactionRunner;requestId?:string};
 const json=(value:unknown)=>JSON.parse(JSON.stringify(value))as Prisma.InputJsonObject;
 const writeChecks=(organizationId:string,operation:"LINK"|"REPLACE"|"VOID"):CurrentAuthorityCheck[]=>[{action:operation==="VOID"?"edit":"create",organizationOnly:true,resource:{type:"supplier_invoice",organizationId,dataClass:"financial"}}];
 function sourceContext(batch:Awaited<ReturnType<typeof expectedLaundryAssessmentInTransaction>>["batch"]){if(!batch.head.supplierId)throw new InventoryCatalogAccessError();return{supplierId:batch.head.supplierId,propertyIds:[...new Set([...batch.source.stocks[0].locations.flatMap(row=>row.propertyId?[row.propertyId]:[]),...batch.source.stocks[0].reservations.map(row=>row.propertyId)])].sort(),reservationIds:batch.source.stocks[0].reservations.map(row=>row.id)};}
+type RetainedAssessment = Awaited<ReturnType<typeof expectedLaundryAssessmentInTransaction>>;
+
+/** Inspect an association using the caller's already authorized assessment for the same transaction. */
+export async function readActualLaundryAssociationSnapshot(actor:AccountActorContext,tx:TenantTransaction,id:string,retained?:RetainedAssessment){
+ if(retained&&(retained.repository.tx!==tx||retained.repository.organizationId!==actor.organizationId||
+   retained.batch.context.stored.userAccountId!==actor.actorId))throw new InventoryCatalogAccessError();
+ const repository=new ActualLaundryInvoiceRepository(tx,actor.organizationId),head=await repository.head(id);
+ if(!head)throw new InventoryCatalogAccessError();
+ const expected=retained?.head.id===head.expectedInvoiceId?retained:await expectedLaundryAssessmentInTransaction(actor,tx,head.expectedInvoiceId);
+ if(expected.batch.head.id!==head.batchId)throw new InventoryCatalogConflictError();
+ const selection=actualLaundryInvoiceSelectionSchema.parse(await repository.selection(id));
+ const source=await inspectActualLaundryInvoiceSource(actor,tx,selection,sourceContext(expected.batch),true);
+ const value=actualLaundryInvoiceReceiptSchema.parse(await repository.original(id));
+ if(value.organizationId!==actor.organizationId||value.associationId!==id||value.draft.batchId!==head.batchId||value.draft.expectedInvoiceId!==head.expectedInvoiceId||value.draft.selection.invoiceId!==head.invoiceId||value.draft.selection.revisionId!==head.revisionId||value.draft.selection.receiptVersionId!==head.receiptVersionId||jsonbFingerprint(value.actual.lines)!==jsonbFingerprint(source.lines)||jsonbFingerprint(value.actual.total)!==jsonbFingerprint(source.total)||value.actual.receipt.sha256!==source.receipt.sha256)throw new InventoryCatalogConflictError();
+ const recheckOriginal=async()=>{
+  await source.recheck();
+  if(jsonbFingerprint(head)!==jsonbFingerprint(await repository.head(id)))throw new InventoryCatalogConflictError();
+ };
+ return{repository,head,expected,source,value,recheckOriginal};
+}
 async function association(actor:AccountActorContext,tx:TenantTransaction,id:string){
- const repository=new ActualLaundryInvoiceRepository(tx,actor.organizationId),head=await repository.head(id);if(!head)throw new InventoryCatalogAccessError();const expected=await expectedLaundryAssessmentInTransaction(actor,tx,head.expectedInvoiceId);if(expected.batch.head.id!==head.batchId)throw new InventoryCatalogConflictError();const selection=actualLaundryInvoiceSelectionSchema.parse(await repository.selection(id)),source=await inspectActualLaundryInvoiceSource(actor,tx,selection,sourceContext(expected.batch),true),value=actualLaundryInvoiceReceiptSchema.parse(await repository.original(id));
- if(value.organizationId!==actor.organizationId||value.associationId!==id||value.draft.batchId!==head.batchId||value.draft.expectedInvoiceId!==head.expectedInvoiceId||value.draft.selection.invoiceId!==head.invoiceId||value.draft.selection.revisionId!==head.revisionId||value.draft.selection.receiptVersionId!==head.receiptVersionId||jsonbFingerprint(value.actual.lines)!==jsonbFingerprint(source.lines)||jsonbFingerprint(value.actual.total)!==jsonbFingerprint(source.total)||value.actual.receipt.sha256!==source.receipt.sha256)throw new InventoryCatalogConflictError();await source.recheck();const latest=await expectedLaundryAssessmentInTransaction(actor,tx,head.expectedInvoiceId);if(latest.batch.witness!==expected.batch.witness||jsonbFingerprint(head)!==jsonbFingerprint(await repository.head(id)))throw new InventoryCatalogConflictError();await recheckAccountAuthorization(actor,tx,await latest.batch.context.inventory.catalogClock(),[...latest.batch.source.checks,...latest.quote.selected.checks,...source.checks],new InventoryCatalogAccessError());return{repository,head,expected,source,value};
+ const captured=await readActualLaundryAssociationSnapshot(actor,tx,id);
+ const latest=await expectedLaundryAssessmentInTransaction(actor,tx,captured.head.expectedInvoiceId);
+ if(latest.batch.witness!==captured.expected.batch.witness)throw new InventoryCatalogConflictError();
+ await captured.recheckOriginal();
+ await recheckAccountAuthorization(actor,tx,await latest.batch.context.inventory.catalogClock(),[
+  ...latest.batch.source.checks,...latest.quote.selected.checks,...captured.source.checks
+ ],new InventoryCatalogAccessError());
+ return captured;
 }
 export const actualLaundryAssociationInTransaction=association;
 export const actualLaundrySourceContext=sourceContext;

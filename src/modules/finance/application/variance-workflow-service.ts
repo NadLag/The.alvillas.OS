@@ -43,7 +43,8 @@ function receipt(row: VarianceWorkflowEvent, idempotent: boolean) {
   return varianceCommandReceiptSchema.parse({ requestId: row.id, eventId: row.id, state: "SUCCEEDED", failureCode: null, idempotencyKey: row.idempotencyKey,
     source: { provider: row.provider, id: row.sourceId }, version: row.version.toString(), operation: row.operation, intent: row.intent, idempotent });
 }
-async function inspect(ctx: FinanceActorContext, source: VarianceSourceReference, tx: TenantTransaction, deps: Deps, access: VarianceSourceAccess) {
+async function inspect(ctx: FinanceActorContext, source: VarianceSourceReference, tx: TenantTransaction, deps: Deps, access: VarianceSourceAccess,
+  verification: "BEFORE_USE" | "BEFORE_DISCLOSURE" = "BEFORE_USE") {
   const authority = await deps.authorizeSource(ctx, source, tx, access), repository = new VarianceWorkflowRepository(tx, ctx.organizationId);
   const [native, latest] = await Promise.all([repository.source(source), repository.latest(source)]);
   if (!native) throw new VarianceWorkflowSourceError();
@@ -55,7 +56,8 @@ async function inspect(ctx: FinanceActorContext, source: VarianceSourceReference
     const current = await repository.source(source);
     if (!current || current.fingerprint !== native.fingerprint || current.sourceAuditId !== native.sourceAuditId || current.state !== native.state) throw new VarianceWorkflowConflictError();
   };
-  await recheck(); return { repository, finance, native, latest, facts, projection, display: authority.facts, recheck };
+  if (verification === "BEFORE_USE" || source.provider !== "LAUNDRY") await recheck();
+  return { repository, finance, native, latest, facts, projection, display: authority.facts, recheck };
 }
 
 /** Shared native inspection for the bounded center; every disclosure still needs its final recheck. */
@@ -65,7 +67,7 @@ export const captureVarianceWorkflowActor = capture;
 export async function readVarianceWorkflow(context: FinanceActorContext, raw: unknown, deps: Deps) {
   const ctx = capture(context), input = readInput.parse(raw);
   return withTenant(deps.db, ctx.organizationId, async tx => {
-    const source = await inspect(ctx, input.source, tx, deps, "view");
+    const source = await inspect(ctx, input.source, tx, deps, "view", "BEFORE_DISCLOSURE");
     await auditRead(ctx, tx, input.source, "read", deps, { version: source.projection.version });
     await source.recheck(); return { ...source.projection, facts: source.display };
   });
@@ -82,7 +84,7 @@ async function auditRead(ctx: FinanceActorContext, tx: TenantTransaction, source
 export async function readVarianceWorkflowHistory(context: FinanceActorContext, raw: unknown, deps: Deps) {
   const ctx = capture(context), input = historyInput.parse(raw);
   return withTenant(deps.db, ctx.organizationId, async tx => {
-    const source = await inspect(ctx, input.source, tx, deps, "history");
+    const source = await inspect(ctx, input.source, tx, deps, "history", "BEFORE_DISCLOSURE");
     const rows = await source.repository.history(input.source, input.before === undefined ? undefined : BigInt(input.before));
     const page = rows.slice(0, 50);
     await auditRead(ctx, tx, input.source, "history_read", deps, { count: page.length });

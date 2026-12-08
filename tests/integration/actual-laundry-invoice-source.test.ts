@@ -24,6 +24,7 @@ import {DocumentRepository} from "@/modules/documents/infrastructure/document-re
 import {InventoryCatalogAccessError} from "@/modules/inventory/domain/catalog-errors";
 import {readVarianceWorkflow,commandVarianceWorkflow,recoverVarianceWorkflow,readVarianceWorkflowHistory} from "@/modules/finance/application/variance-workflow-service";
 import {readVarianceCenter} from "@/modules/finance/application/variance-center-service";
+import {VarianceWorkflowRepository} from "@/modules/finance/infrastructure/variance-workflow-repository";
 import {authorizeVarianceSource} from "@/platform/reconciliation/variance-source-authority";
 import {VarianceWorkflowSourceError} from "@/modules/finance/domain/variance-workflow";
 import {varianceDetailSchema} from "@/modules/finance/domain/variance-workspace";
@@ -62,6 +63,24 @@ async function varianceFixture(){
  const f=await associationFixture(),review=await previewActualLaundryInvoice(f.actor,f.input,f.deps),recorded=await publishActualLaundryInvoice(f.actor,{draft:review.draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID()},f.deps);
  return{...f,recorded,source:{provider:"LAUNDRY" as const,id:f.expected.assessmentId},varianceDeps:{...f.deps,authorizeSource:authorizeVarianceSource}};
 }
+it("withholds a laundry variance and rolls back its read audit when receipt permission changes after source capture",async()=>{
+ const f=await varianceFixture();
+ const original=originalPrototypeMethod(VarianceWorkflowRepository.prototype,"source");
+ let withdrawn=false;
+ vi.spyOn(VarianceWorkflowRepository.prototype,"source").mockImplementation(async function(this:VarianceWorkflowRepository,input){
+  const result=await original.call(this,input);
+  if(!withdrawn&&input.provider==="LAUNDRY"&&input.id===f.source.id){
+   withdrawn=true;
+   await withTenant(db,f.organizationId,tx=>tx.roleAssignment.update({where:{id:f.grants["document:view"]},data:{archivedAt:new Date()}}));
+  }
+  return result;
+ });
+ await expect(readVarianceWorkflow(f.actor,{source:f.source},f.varianceDeps)).rejects.toBeInstanceOf(VarianceWorkflowSourceError);
+ expect(withdrawn).toBe(true);
+ const audits=await withTenant(db,f.organizationId,tx=>tx.auditLog.count({where:{organizationId:f.organizationId,
+  resourceId:f.source.id,action:"finance.variance_workflow.read"}}));
+ expect(audits).toBe(0);
+});
 it("routes exact laundry totals through the existing variance queue and attributed resolution/recovery without another posting",async()=>{
  const f=await varianceFixture(),detail=varianceDetailSchema.parse(await readVarianceWorkflow(f.actor,{source:f.source},f.varianceDeps));
  expect(detail).toMatchObject({status:"OPEN",facts:{kind:"MONEY",currency:"MAD",expected:"159.00",actual:"172.00",variance:"13.00"}});
