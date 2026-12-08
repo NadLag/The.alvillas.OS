@@ -25,6 +25,37 @@ const settings=(quantity:number)=>({minimums:[{item:"bath_towel",quantity,name:{
 async function fixture(){const f=await nativeOnboardingBookingChannelsFixture(admin,db,env);organizations.push(f.organizationId);const propertyId=f.team.propertyId!,ownerId=f.team.ownerId,actor={...f.ctx,personId:f.person.id},template=await withTenant(db,f.organizationId,tx=>savePropertyTemplate(actor,{key:"actual_scope_template_"+randomUUID(),kind:"INVENTORY",propertyId:null,name:{en:"Actual scope template",fr:"Modèle réel de portée"},values:{rules:{"inventory.minimums":settings(2)}},status:"ACTIVE",expectedVersion:0,reason:"Actual canonical inherited Inventory template"},{db:{$transaction:work=>work(tx)},requestId:randomUUID()}));return{...f,propertyId,ownerId,actor,template};}
 
 describe("canonical Inventory template effective scopes",()=>{
+  it("keeps the selected property when it is the next page's first row", async () => {
+    const f = await fixture();
+    const prefix = `Property page ${randomUUID()}`;
+    await withTenant(db, f.organizationId, async (tx) => {
+      await tx.property.update({ where: { id: f.propertyId }, data: { name: `${prefix} 40` } });
+      await tx.property.createMany({ data: Array.from({ length: 40 }, (_, index) => ({
+        organizationId: f.organizationId,
+        name: `${prefix} ${String(index).padStart(2, "0")}`,
+        addressLine1: "Test",
+        city: "Marrakech",
+        propertyType: "VILLA",
+        bedrooms: 2,
+        bathrooms: 2,
+        maxGuests: 4,
+        amenities: [],
+        photoUrls: []
+      })) });
+    });
+    const input = { kind: "INVENTORY" as const, propertySearch: prefix };
+    const first = await templateCatalog(f.actor, input, { db });
+    expect(first.properties).toHaveLength(40);
+    expect(first.moreProperties).toBe(true);
+    expect(first.properties.map(property => property.id)).not.toContain(f.propertyId);
+    const direct = await templateCatalog(f.actor, { ...input, propertyId: f.propertyId }, { db });
+    expect(direct.properties.map(property => property.id)).toEqual([f.propertyId, ...first.properties.map(property => property.id)]);
+    expect(direct.moreProperties).toBe(true);
+    const second = await templateCatalog(f.actor, { ...input, propertyId: f.propertyId, propertyPage: 2 }, { db });
+    expect(second.properties.map(property => property.id)).toEqual([f.propertyId]);
+    expect(second.moreProperties).toBe(false);
+  });
+
  it("accepts the actual matching held and stored Property City scope",async()=>{const f=await fixture(),property=await withTenant(db,f.organizationId,tx=>tx.property.findUniqueOrThrow({where:{id:f.propertyId},select:{cityId:true}}));expect(property.cityId).toBeTruthy();await withTenant(db,f.organizationId,tx=>tx.roleAssignment.update({where:{id:f.grants["property:edit"]},data:{scopeType:"city",scopeId:property.cityId}}));const ctx={...f.actor,authContext:{...await authContextForAccount(f.organizationId,f.account.id,{db}),personId:f.person.id}};await expect(changePropertyTemplate(ctx,{action:"APPLY",propertyId:f.propertyId,ownerId:f.ownerId,templateVersionId:f.template.id,expectedRevision:0,operationId:randomUUID(),reason:"Actual held and current matching City scope"},{db,requestId:randomUUID()})).resolves.toBeDefined();});
  it.each(["city","owner"]as const)("persists the actual reviewed Inventory quantity over inherited %s configuration",async scopeType=>{const f=await fixture(),property=await withTenant(db,f.organizationId,tx=>tx.property.findUniqueOrThrow({where:{id:f.propertyId},select:{cityId:true}}));expect(property.cityId).toBeTruthy();await withTenant(db,f.organizationId,async tx=>{const config=new ConfigRuleRepository(tx,f.organizationId);for(const[scope,quantity]of[["organization",2],[scopeType,5]]as const)await config.createVersion({key:"inventory.minimums",scopeType:scope,scopeId:scope==="organization"?null:scope==="city"?property.cityId!:f.ownerId,value:settings(quantity),createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),reason:"Actual inherited canonical Inventory source"});});const actual=()=>withTenant(db,f.organizationId,async tx=>new ConfigRuleRepository(tx,f.organizationId).resolve({key:"inventory.minimums",scopes:await new ReservationConfigScopeRepository(tx,f.organizationId).scopes({propertyId:f.propertyId,ownerId:f.ownerId,asOf:new Date()})}));expect((await actual())?.parsedValue).toEqual(settings(5));await changePropertyTemplate(f.actor,{action:"APPLY",propertyId:f.propertyId,ownerId:f.ownerId,templateVersionId:f.template.id,expectedRevision:0,operationId:randomUUID(),reason:"Actual selected Inventory template source"},{db,requestId:randomUUID()});expect((await actual())?.parsedValue).toEqual(settings(2));expect(await withTenant(db,f.organizationId,tx=>tx.inventoryMovement.count())).toBe(0);});
 });

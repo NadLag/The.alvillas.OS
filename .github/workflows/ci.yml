@@ -216,6 +216,17 @@ jobs:
       - run: npm run build
         env:
           ALVILLAS_CI_BUILD_TYPECHECK: application
+      - name: Verify the Vercel Prisma engine in the Next.js route traces
+        run: |
+          engine='libquery_engine-rhel-openssl-3.0.x.so.node'
+          test -s "node_modules/.prisma/client/$engine"
+          for route in readiness inngest 'auth/[...nextauth]'; do
+            trace=".next/server/app/api/$route/route.js.nft.json"
+            if ! jq -e --arg engine "/node_modules/.prisma/client/$engine" 'any(.files[]; endswith($engine))' "$trace" >/dev/null; then
+              echo "::error::The $route route trace omits the Vercel Prisma engine"
+              exit 1
+            fi
+          done
       - name: Record verification outcome
         if: always()
         run: node scripts/ci/record-verification.mjs end
@@ -237,7 +248,7 @@ jobs:
       fail-fast: false
       matrix:
         project: [chromium, field-mobile]
-        shard: [1, 2]
+        shard: [1, 2, 3]
     permissions:
       contents: read
     services:
@@ -502,6 +513,9 @@ jobs:
           INNGEST_ENV: staging
           ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
           PDF_RENDERER_MODE: chromium
+      - name: Verify the Prisma engine in the prebuilt Preview
+        if: steps.staging_credentials.outputs.ready == 'true'
+        run: node scripts/ci/verify-prebuilt-prisma.mjs
       - name: Deploy staging
         if: steps.staging_credentials.outputs.ready == 'true'
         id: deploy
