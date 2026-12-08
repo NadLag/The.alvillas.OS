@@ -12,7 +12,12 @@ const requiredJobs = [
   "checks",
   "deploy-staging"
 ];
-const stagingSteps = ["Apply verified preview migrations", "Smoke staging deployment", "Assign stable staging alias"];
+const stagingSteps = [
+  "Apply verified preview migrations",
+  "Verify the Prisma engine in the prebuilt Preview",
+  "Smoke staging deployment",
+  "Assign stable staging alias"
+];
 const read = file => JSON.parse(readFileSync(file, "utf8"));
 
 export function assertProductionApproval(environment, reviews, ownerId) {
@@ -38,7 +43,8 @@ export function assertQualifiedMain(sha, run) {
   }
   const staging = run.jobs.find(job => job.name === "deploy-staging");
   for (const name of stagingSteps) {
-    assert(staging.steps.some(step => step.name === name && step.conclusion === "success"),
+    const matches = staging.steps.filter(step => step.name === name);
+    assert(matches.length === 1 && matches[0].status === "completed" && matches[0].conclusion === "success",
       `Required staging step ${name} did not pass`);
   }
 }

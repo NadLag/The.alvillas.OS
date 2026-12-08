@@ -31,13 +31,13 @@ function assertReadyDeployment(environment: string, health: object, readiness: o
   if (result.status !== 0) throw new Error(result.stderr);
 }
 
-const steps = ["Apply verified preview migrations", "Smoke staging deployment", "Assign stable staging alias"].map(name => ({
+const steps = ["Apply verified preview migrations", "Verify the Prisma engine in the prebuilt Preview", "Smoke staging deployment", "Assign stable staging alias"].map(name => ({
   name, status: "completed", conclusion: "success"
 }));
 const successfulRun = () => ({
   headSha: sha, headBranch: "main", event: "push", name: "CI", status: "completed", conclusion: "success",
-  jobs: ["static", "unit", "postgres", "restore-build", "playwright (chromium)", "playwright (chromium, shard 2)",
-    "playwright (field-mobile)", "playwright (field-mobile, shard 2)", "postgres-execution (shard 1)",
+  jobs: ["static", "unit", "postgres", "restore-build", "playwright (chromium)", "playwright (chromium, shard 2)", "playwright (chromium, shard 3)",
+    "playwright (field-mobile)", "playwright (field-mobile, shard 2)", "playwright (field-mobile, shard 3)", "postgres-execution (shard 1)",
     "postgres-execution (shard 2)", "checks",
     "deploy-staging"].map(name => ({ name, status: "completed", conclusion: "success", steps: name === "deploy-staging" ? steps : [] }))
 });
@@ -71,7 +71,7 @@ describe("production release qualification", () => {
       run.jobs.map(job => job.name === "playwright (field-mobile)" ? { ...job, conclusion: "failure" } : job)]) {
       expect(() => assertQualifiedMain({ ...run, jobs })).toThrow(/required main job/i);
     }
-    for (const shard of ["playwright (chromium, shard 2)", "playwright (field-mobile, shard 2)",
+    for (const shard of ["playwright (chromium, shard 2)", "playwright (chromium, shard 3)", "playwright (field-mobile, shard 2)", "playwright (field-mobile, shard 3)",
       "postgres-execution (shard 1)", "postgres-execution (shard 2)"]) {
       expect(() => assertQualifiedMain({ ...run, jobs: run.jobs.filter(job => job.name !== shard) }))
         .toThrow(shard);
@@ -80,10 +80,15 @@ describe("production release qualification", () => {
     }
   });
 
-  it("rejects a staging job that skipped a migration or alias check", () => {
+  it("requires exactly one completed migration, package, smoke and alias check", () => {
     const run = successfulRun();
-    const jobs = run.jobs.map(job => ({ ...job, steps: job.steps.filter(step => step.name !== "Assign stable staging alias") }));
-    expect(() => assertQualifiedMain({ ...run, jobs })).toThrow(/required staging step/i);
+    for (const required of steps) {
+      for (const changed of [steps.filter(step => step !== required), [...steps, required],
+        steps.map(step => step === required ? { ...step, conclusion: "skipped" } : step)]) {
+        const jobs = run.jobs.map(job => job.name === "deploy-staging" ? { ...job, steps: changed } : job);
+        expect(() => assertQualifiedMain({ ...run, jobs })).toThrow(/required staging step/i);
+      }
+    }
   });
 
   it("accepts only a healthy and ready candidate serving the approved sha and environment", () => {

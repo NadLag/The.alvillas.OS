@@ -93,6 +93,8 @@ jobs:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       - name: Build production
         run: VERCEL_GIT_COMMIT_SHA="$GITHUB_SHA" VERCEL_GIT_COMMIT_REF=main vercel build --prod
+      - name: Verify the Prisma engine in the prebuilt production candidate
+        run: node scripts/ci/verify-prebuilt-prisma.mjs
       - name: Stage production deployment
         id: stage
         run: |
