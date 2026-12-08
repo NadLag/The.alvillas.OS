@@ -18,9 +18,11 @@ type GuestOrderFixture = Awaited<ReturnType<typeof prepareGuestOrders>>;
 
 // Resolve the native data before the tests request a browser context or page.
 const test = base.extend<{ serviceOrder: GuestOrderFixture; transferOrder: GuestOrderFixture }>({
+  // eslint-disable-next-line no-empty-pattern -- Playwright requires fixture destructuring.
   serviceOrder: [async ({}, use) => {
     await use(await prepareGuestOrders("service"));
   }, { timeout: 65_000 }],
+  // eslint-disable-next-line no-empty-pattern -- Playwright requires fixture destructuring.
   transferOrder: [async ({}, use) => {
     await use(await prepareGuestOrders("transfer"));
   }, { timeout: 65_000 }]
