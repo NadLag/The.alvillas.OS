@@ -304,6 +304,7 @@ jobs:
             `RESEND_WEBHOOK_SECRET=whsec_${randomBytes(32).toString("base64")}`,
             `AUTH_SECRET=${randomBytes(32).toString("hex")}`,
             `ENCRYPTION_KEYS=ci:${randomBytes(32).toString("base64")}`,
+            `PERSONAL_ENCRYPTION_KEYS=ci-personal:${randomBytes(32).toString("base64")}`,
             ""
           ].join("\n"));
           NODE
