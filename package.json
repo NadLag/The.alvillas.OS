@@ -8,6 +8,7 @@
     "npm": ">=10.0.0"
   },
   "scripts": {
+    "ops:infrastructure-costs": "tsx scripts/infrastructure-costs.ts",
     "postinstall": "prisma generate && npm run worker:build",
     "worker:build": "tsx scripts/build-field-worker.ts",
     "predev": "npm run worker:build",
