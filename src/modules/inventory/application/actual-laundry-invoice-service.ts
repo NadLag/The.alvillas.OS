@@ -11,9 +11,9 @@ import {inspectActualLaundryInvoiceSource,lockActualLaundryInvoiceSource,actualL
 import {actualLaundryInvoiceDraftSchema,actualLaundryInvoiceSelectionSchema,actualLaundryExpectedSchema,actualLaundrySourceSchema,actualLaundryInvoiceCommandSchema,actualLaundryInvoiceReceiptSchema,actualLaundryInvoiceCancellationSchema,actualLaundryInvoiceReceiptKey} from "../domain/actual-laundry-invoice";
 import {InventoryMovementRepository} from "../infrastructure/movement-repository";
 import {ActualLaundryInvoiceRepository} from "../infrastructure/actual-laundry-invoice-repository";
+import {LaundryBatchRepository} from "../infrastructure/laundry-batch-repository";
 import {InventoryCatalogAccessError,InventoryCatalogConflictError} from "../domain/catalog-errors";
 import {expectedLaundryAssessmentInTransaction} from "./expected-laundry-invoice-service";
-import {verifyLaundryBatchSourcesInTransaction} from "./laundry-batch-service";
 import {inventoryMovementAuthorityInTransaction} from "./movement-service";
 type Dependencies={db?:TenantTransactionRunner;requestId?:string};
 const json=(value:unknown)=>JSON.parse(JSON.stringify(value))as Prisma.InputJsonObject;
@@ -30,21 +30,68 @@ async function prepare(actor:AccountActorContext,tx:TenantTransaction,draft:Retu
  return{repository,expected,batch,source,prior,claims,batchAssociations,fingerprint:jsonbFingerprint({expected:expected.value,batch:batch.witness,source:source.fingerprint,prior:prior?.head??null,claims,batchAssociations})};
 }
 async function verify(actor:AccountActorContext,tx:TenantTransaction,draft:ReturnType<typeof actualLaundryInvoiceDraftSchema.parse>,value:Awaited<ReturnType<typeof prepare>>,recorded=false){
- await value.source.recheck();await verifyLaundryBatchSourcesInTransaction(actor,tx,value.batch);const expected=await expectedLaundryAssessmentInTransaction(actor,tx,draft.expectedInvoiceId);if(expected.batch.witness!==value.batch.witness||jsonbFingerprint(expected.value)!==jsonbFingerprint(value.expected.value))throw new InventoryCatalogConflictError();if(value.prior)await association(actor,tx,value.prior.head.id);if(!recorded&&(jsonbFingerprint(await value.repository.activeBatch(draft.batchId))!==jsonbFingerprint(value.batchAssociations)||jsonbFingerprint(await value.repository.activeLines(draft.selection.lineIds))!==jsonbFingerprint(value.claims)||value.prior&&await value.repository.successor(value.prior.head.id)))throw new InventoryCatalogConflictError();await value.source.recheck();await recheckAccountAuthorization(actor,tx,await value.batch.context.inventory.catalogClock(),[...value.batch.source.checks,...value.expected.quote.selected.checks,...value.source.checks,...(value.prior?.source.checks??[])],new InventoryCatalogAccessError());
+ const sourceChecks=[...value.source.checks,...(value.prior?.source.checks??[])];
+ const writeAuthority=recorded?writeChecks(actor.organizationId,draft.operation):[];
+ await recheckAccountAuthorization(actor,tx,await value.batch.context.inventory.catalogClock(),[
+  ...value.batch.source.checks,...value.expected.quote.selected.checks,...sourceChecks,...writeAuthority
+ ],new InventoryCatalogAccessError());
+ // The retained assessment also rechecks the original batch and quote sources.
+ const expected=await expectedLaundryAssessmentInTransaction(actor,tx,draft.expectedInvoiceId);
+ if(expected.batch.witness!==value.batch.witness||jsonbFingerprint(expected.value)!==jsonbFingerprint(value.expected.value))throw new InventoryCatalogConflictError();
+ if(value.prior){
+  const prior=await association(actor,tx,value.prior.head.id);
+  if(jsonbFingerprint(prior.head)!==jsonbFingerprint(value.prior.head)||prior.source.fingerprint!==value.prior.source.fingerprint)throw new InventoryCatalogConflictError();
+ }
+ if(!recorded&&(jsonbFingerprint(await value.repository.activeBatch(draft.batchId))!==jsonbFingerprint(value.batchAssociations)||jsonbFingerprint(await value.repository.activeLines(draft.selection.lineIds))!==jsonbFingerprint(value.claims)||value.prior&&await value.repository.successor(value.prior.head.id)))throw new InventoryCatalogConflictError();
+ await value.source.recheck();
+ await recheckAccountAuthorization(actor,tx,await expected.batch.context.inventory.catalogClock(),[
+  ...expected.batch.source.checks,...expected.quote.selected.checks,...sourceChecks,...writeAuthority
+ ],new InventoryCatalogAccessError());
 }
 function projection(draft:ReturnType<typeof actualLaundryInvoiceDraftSchema.parse>,value:Awaited<ReturnType<typeof prepare>>){return{draft,reviewFingerprint:jsonbFingerprint({draft,source:value.fingerprint}),sourceFingerprint:value.fingerprint,expected:{id:value.expected.value.assessmentId,batchSequence:value.expected.value.batchSequence,currency:value.expected.value.result.currency,total:value.expected.value.result.total,status:value.expected.value.result.status},actual:actualLaundrySourceSchema.parse({invoice:value.source.invoice,lines:value.source.lines,total:value.source.total,receipt:value.source.receipt,fingerprint:value.source.fingerprint})};}
 /** A supplier's actual amount stays in its native invoice currency. Different
  * currencies remain explicit; this read never invents a conversion or a charge. */
 export async function previewActualLaundryInvoice(actor:AccountActorContext,raw:unknown,deps:Dependencies={}){
  const draft=actualLaundryInvoiceDraftSchema.parse(raw);return withTenant(deps.db??prisma,actor.organizationId,async tx=>{
-  const first=await prepare(actor,tx,draft),last=await prepare(actor,tx,draft);if(first.fingerprint!==last.fingerprint)throw new InventoryCatalogConflictError();await verify(actor,tx,draft,last);return projection(draft,last);
+  const value=await prepare(actor,tx,draft);
+  await verify(actor,tx,draft,value);
+  return projection(draft,value);
  });
 }
 async function saved(actor:AccountActorContext,tx:TenantTransaction,nonce:string){const repository=new ActualLaundryInvoiceRepository(tx,actor.organizationId),event=await repository.outbox.byIdempotencyKey(actualLaundryInvoiceReceiptKey(nonce));if(!event)return null;if(event.type!=="laundry.actual_invoice.recorded")throw new InventoryCatalogConflictError();const value=actualLaundryInvoiceReceiptSchema.parse(event.payload);if(value.organizationId!==actor.organizationId||value.actorId!==actor.actorId||value.idempotencyKey!==nonce)throw new InventoryCatalogAccessError();const current=await association(actor,tx,value.associationId);if(jsonbFingerprint(current.value)!==jsonbFingerprint(value))throw new InventoryCatalogConflictError();return value;}
-export async function publishActualLaundryInvoice(actor:AccountActorContext,raw:unknown,deps:Dependencies={}){const command=actualLaundryInvoiceCommandSchema.parse(raw),requestHash=jsonbFingerprint(command);return withTenant(deps.db??prisma,actor.organizationId,async tx=>{
- const repository=new ActualLaundryInvoiceRepository(tx,actor.organizationId);await repository.lockCommand(command.idempotencyKey);const authority=await inventoryMovementAuthorityInTransaction(actor,tx);await recheckAccountAuthorization(actor,tx,await authority.inventory.catalogClock(),writeChecks(actor.organizationId,command.draft.operation),new InventoryCatalogAccessError());const existing=await saved(actor,tx,command.idempotencyKey);if(existing){if(existing.requestHash!==requestHash)throw new InventoryCatalogConflictError();return{...existing,replayed:true};}
- await lockActualLaundryInvoiceSource(tx,actor.organizationId,command.draft.selection.invoiceId);await repository.lockInvoice(command.draft.selection.invoiceId);const first=await prepare(actor,tx,command.draft);await first.batch.repository.lock(command.draft.batchId);const latest=await prepare(actor,tx,command.draft),review=projection(command.draft,latest);if(review.reviewFingerprint!==command.reviewFingerprint)throw new InventoryCatalogConflictError();const{id,now}=await repository.identity(),value=actualLaundryInvoiceReceiptSchema.parse({schemaVersion:1,organizationId:actor.organizationId,actorId:actor.actorId,associationId:id,idempotencyKey:command.idempotencyKey,requestHash,createdAt:now.toISOString(),...review});await repository.insert(value);await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"laundry.actual_invoice.recorded",resourceType:"laundry_actual_invoice",resourceId:id,after:json(value),reason:command.draft.reason,requestId:deps.requestId??randomUUID(),occurredAt:now});await repository.outbox.append("laundry.actual_invoice.recorded",json(value),actualLaundryInvoiceReceiptKey(command.idempotencyKey),now);await recheckAccountAuthorization(actor,tx,await authority.inventory.catalogClock(),writeChecks(actor.organizationId,command.draft.operation),new InventoryCatalogAccessError());await verify(actor,tx,command.draft,latest,true);return{...value,replayed:false};
- });}
+export async function publishActualLaundryInvoice(actor:AccountActorContext,raw:unknown,deps:Dependencies={}){
+ const command=actualLaundryInvoiceCommandSchema.parse(raw);
+ const {draft,idempotencyKey}=command;
+ const {actorId,organizationId}=actor;
+ const requestHash=jsonbFingerprint(command);
+ return withTenant(deps.db??prisma,organizationId,async tx=>{
+  const repository=new ActualLaundryInvoiceRepository(tx,organizationId);
+  await repository.lockCommand(idempotencyKey);
+  const authority=await inventoryMovementAuthorityInTransaction(actor,tx);
+  await recheckAccountAuthorization(actor,tx,await authority.inventory.catalogClock(),writeChecks(organizationId,draft.operation),new InventoryCatalogAccessError());
+  const existing=await saved(actor,tx,idempotencyKey);
+  if(existing){
+   if(existing.requestHash!==requestHash)throw new InventoryCatalogConflictError();
+   return{...existing,replayed:true};
+  }
+  await lockActualLaundryInvoiceSource(tx,organizationId,draft.selection.invoiceId);
+  await repository.lockInvoice(draft.selection.invoiceId);
+  await new LaundryBatchRepository(tx,organizationId).lock(draft.batchId);
+
+  const latest=await prepare(actor,tx,draft);
+  const review=projection(draft,latest);
+  if(review.reviewFingerprint!==command.reviewFingerprint)throw new InventoryCatalogConflictError();
+  const {id,now}=await repository.identity();
+  const value=actualLaundryInvoiceReceiptSchema.parse({schemaVersion:1,organizationId,actorId,associationId:id,idempotencyKey,requestHash,
+   createdAt:now.toISOString(),...review});
+  await repository.insert(value);
+  await writeAuditEvent(tx,{organizationId,actorId,action:"laundry.actual_invoice.recorded",resourceType:"laundry_actual_invoice",resourceId:id,
+   after:json(value),reason:draft.reason,requestId:deps.requestId??randomUUID(),occurredAt:now});
+  await repository.outbox.append("laundry.actual_invoice.recorded",json(value),actualLaundryInvoiceReceiptKey(idempotencyKey),now);
+  await verify(actor,tx,draft,latest,true);
+  return{...value,replayed:false};
+ });
+}
 export async function recoverActualLaundryInvoice(actor:AccountActorContext,raw:unknown,deps:Dependencies={}){
  const input=z.object({idempotencyKey:z.uuid()}).strict().parse(raw);
  return withTenant(deps.db??prisma,actor.organizationId,async tx=>{
