@@ -9,10 +9,9 @@ const expected = (properties, days) => {
   const dispatchTicks = minutes / 5;
   const businessTicks = minutes / 15;
   const operationsTicks = minutes / 30;
-  const cleanupTicks = minutes / 60;
   const previousIdle = minutes * (22 + properties);
   const scheduled = dispatchTicks * 2 + businessTicks * 4
-    + operationsTicks * (1 + Math.ceil(properties / 100)) + cleanupTicks * 3;
+    + operationsTicks * (1 + Math.ceil(properties / 100));
   const feedSteps = dispatchTicks;
   // One handled event per property per day, 2.2 executions including retries,
   // and five new events per active outbox drain. Normal application writes

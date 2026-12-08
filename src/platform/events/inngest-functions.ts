@@ -156,12 +156,17 @@ async function scheduleOperationsBatch(organizationId: string, properties: strin
   return { processed, retry };
 }
 
+export function scheduledBusinessWorkTick(timestamp: number) {
+  const minute = new Date(timestamp).getUTCMinutes();
+  return { operations: minute % 30 === 29, temporaryUploads: minute === 14 };
+}
+
 export const scheduledBusinessWork = inngest.createFunction({
   id: "scheduled-business-work", name: "ALVILLAS OS scheduled business work", ...wakeRetry,
   // Include the final minute of the local day for quarter-hour UTC offsets.
   triggers: [{ cron: "14-59/15 * * * *" }]
 }, async ({ event, step }) => {
-  const minute = new Date(event.ts ?? Date.now()).getUTCMinutes();
+  const tick = scheduledBusinessWorkTick(event.ts ?? Date.now());
   const organizations = await step.run("list-organizations", () => OutboxRepository.organizations(prisma));
   const failures: string[] = [];
   for (const { id } of organizations) {
@@ -175,7 +180,8 @@ export const scheduledBusinessWork = inngest.createFunction({
         assetWarranty: () => tickAssetWarrantyReminders(id),
         supplierAlerts: () => tickSupplierAlerts(id),
         receivables: () => tickReceivableReminders(id),
-        digests: () => scheduleDigests(id)
+        digests: () => scheduleDigests(id),
+        ...(tick.temporaryUploads && { temporaryUploads: () => cleanupFieldUploadParts(id, { limit: 100 }) })
       })),
       step.run(`schedule-finance-${id}`, () => runScheduledServices({
         propertyExpenses: () => tickRecurringExpenses(id),
@@ -186,7 +192,7 @@ export const scheduledBusinessWork = inngest.createFunction({
     ]);
     if (completed.some(result => result.status === "rejected")) failures.push("organization-services");
 
-    if (minute % 30 !== 29) continue;
+    if (!tick.operations) continue;
     try {
       const properties = await step.run(`operations-properties-${id}`, () => operationSchedulerProperties(id));
       const pages = await Promise.allSettled(Array.from({ length: Math.ceil(properties.length / operationsBatchSize) }, async (_, index) => {
@@ -225,18 +231,6 @@ export const consumeAutomations = triggerGroups.map((triggers,index)=>inngest.cr
   for(const id of runs)await step.run(`execute-${id}`,()=>executeAutomationRun(organizationId,id));
   return {runs:runs.length};
 }));
-export const cleanupUploadParts = inngest.createFunction({ id: "cleanup-field-upload-parts", name: "ALVILLAS OS temporary upload cleanup",
-  triggers: [{ cron: "7 * * * *" }], concurrency: { limit: 1 }, retries: 3
-}, async ({ step }) => {
-  const organizations = await step.run("list-organizations", () => OutboxRepository.organizations(prisma));
-  let cleaned = 0, failed = false;
-  for (const { id } of organizations) {
-    try { cleaned += (await step.run(`cleanup-${id}`, () => cleanupFieldUploadParts(id, { limit: 100 }))).cleaned; }
-    catch { failed = true; }
-  }
-  if (failed) throw new Error("Temporary upload cleanup unavailable");
-  return { organizations: organizations.length, cleaned };
-});
 export const recognizeSupplierInvoices = inngest.createFunction({ id: "supplier-invoice-recognition", name: "ALVILLAS OS financial commands",
   triggers: [{ event: supplierInvoiceRecognitionRequested }, { event: supplierInvoiceReversalRequested },{event:employeeCompensationSubmissionRequested},{event:employeeCompensationRecognitionRequested},{event:employeeMonthlyRunRequested},{event:employeeEarningRunRequested},{event:externalPaymentCaptureRequested},{event:externalPaymentRefundRequested}], concurrency: { limit: 1 }, retries: 3
 }, async ({ event, step }) => event.name===externalPaymentRefundRequested?
@@ -292,4 +286,4 @@ export const advanceNativeOnboarding=inngest.createFunction({id:"native-onboardi
 export const reconcileInventoryMinimums=inngest.createFunction({id:"native-inventory-minimum-reconciliation",name:"ALVILLAS OS original inventory minimum reconciliation",triggers:[{event:inventoryReorderConfigurationRequested}],concurrency:{limit:1},retries:3},async({event,step})=>{
  const source=outboxDispatchInput.safeParse(event.data);if(!source.success)throw new NonRetriableError("inventory_reorder_reference_invalid");return step.run("reconcile-original-configured-inventory",()=>consumeInventoryReorderConfiguration(source.data.organizationId,source.data.outboxEventId));
 });
-export const inngestFunctions = [dispatchOutbox,...consumeAutomations,...(outboxRecovery ? [outboxRecovery] : []),...(schedulesEnabled ? [scheduledBusinessWork, cleanupUploadParts] : []),recognizeSupplierInvoices,failSupplierInvoiceRecognitions,generateDocuments,failDocumentGenerations,prepareSignatures,distributeSignatures,admitGuestAgreementSignatures,observeSignatureWebhooks,recoverSignatureIdentities,archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums];
+export const inngestFunctions = [dispatchOutbox,...consumeAutomations,...(outboxRecovery ? [outboxRecovery] : []),...(schedulesEnabled ? [scheduledBusinessWork] : []),recognizeSupplierInvoices,failSupplierInvoiceRecognitions,generateDocuments,failDocumentGenerations,prepareSignatures,distributeSignatures,admitGuestAgreementSignatures,observeSignatureWebhooks,recoverSignatureIdentities,archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums];

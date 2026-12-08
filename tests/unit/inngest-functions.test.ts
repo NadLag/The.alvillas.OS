@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { NonRetriableError } from "inngest";
 import { createHmac } from "node:crypto";
-import { cleanupUploadParts, consumeAutomations, dispatchOutbox, dispatchRequestOrganization, inngestFunctions, outboxDispatchEvent, recognizeSupplierInvoices, failSupplierInvoiceRecognitions, generateDocuments, failDocumentGenerations, prepareSignatures, distributeSignatures, admitGuestAgreementSignatures, observeSignatureWebhooks, recoverSignatureIdentities, archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums, scheduledBusinessWork } from "@/platform/events/inngest-functions";
+import { consumeAutomations, dispatchOutbox, dispatchRequestOrganization, inngestFunctions, outboxDispatchEvent, recognizeSupplierInvoices, failSupplierInvoiceRecognitions, generateDocuments, failDocumentGenerations, prepareSignatures, distributeSignatures, admitGuestAgreementSignatures, observeSignatureWebhooks, recoverSignatureIdentities, archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums, scheduledBusinessWork, scheduledBusinessWorkTick } from "@/platform/events/inngest-functions";
 import type { OutboxDatabase } from "@/platform/events/outbox-repository";
 import { inngestDispatchCadence, inngestSchedulesEnabled } from "@/platform/events/inngest-runtime";
 import * as operations from "@/modules/reservations/application/operation-automation";
@@ -19,7 +19,7 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe("Inngest signed outbox dispatcher", () => {
   it("registers the dispatcher and durable automation consumer", () => {
-    expect(inngestFunctions).toHaveLength(21);
+    expect(inngestFunctions).toHaveLength(20);
     expect(inngestFunctions).toContain(admitGuestAgreementSignatures);
     expect(admitGuestAgreementSignatures.opts.id).toBe("native-guest-agreement-signature-admission");
     expect(admitGuestAgreementSignatures.opts.triggers).toEqual([{event:"guest_hub.agreement_signature_requested"}]);
@@ -45,9 +45,13 @@ describe("Inngest signed outbox dispatcher", () => {
     expect(consumeAutomations.flatMap(consumer=>consumer.opts.triggers!.map(trigger=>"event" in trigger?trigger.event:undefined))).toEqual([...automationEvents]);
     expect(dispatchOutbox.opts.triggers).toEqual([{ event: outboxDispatchEvent }]);
     expect(dispatchOutbox.opts.concurrency).toEqual({ limit: 1 });
-    expect(cleanupUploadParts.opts.triggers).toEqual([{ cron: "7 * * * *" }]);
-    expect(cleanupUploadParts.opts.concurrency).toEqual({ limit: 1 });
-    expect(cleanupUploadParts.opts.retries).toBe(3);
+    expect(scheduledBusinessWork.opts.triggers).toEqual([{ cron: "14-59/15 * * * *" }]);
+    expect(scheduledBusinessWork.opts.concurrency).toEqual({ limit: 1 });
+    expect(scheduledBusinessWork.opts.retries).toBe(3);
+    const hour = Date.parse("2026-12-07T12:00:00Z");
+    const ticks = [14, 29, 44, 59].map(minute => scheduledBusinessWorkTick(hour + minute * 60_000));
+    expect(ticks.map(tick => tick.temporaryUploads)).toEqual([true, false, false, false]);
+    expect(ticks.map(tick => tick.operations)).toEqual([false, true, false, true]);
   });
 
   it("registers recurring recovery and automation consumers within staging concurrency limits", async () => {
@@ -63,7 +67,8 @@ describe("Inngest signed outbox dispatcher", () => {
     expect(response.status).toBe(200);
     const registration = await response.json() as { functions: Array<{ id: string; triggers: Array<{event?: string; cron?: string}>; idempotency?: string; rateLimit?: unknown; concurrency?: { limit: number } | Array<{ limit: number }>; steps: { step: { retries: { attempts: number } } } }> };
     // The terminal-failure consumer has its own explicit concurrency limit.
-    expect(registration.functions).toHaveLength(21);
+    expect(registration.functions).toHaveLength(20);
+    expect(registration.functions.some(fn => fn.id === "alvillas-os-cleanup-field-upload-parts")).toBe(false);
     expect(registration.functions.find(fn => fn.id === "alvillas-os-recover-due-outbox")?.triggers).toEqual([{ cron: "*/5 * * * *" }]);
     expect(registration.functions.find(fn => fn.id === "alvillas-os-scheduled-business-work")?.triggers).toEqual([{ cron: "14-59/15 * * * *" }]);
     expect(registration.functions.find(fn=>fn.id==="alvillas-os-native-inventory-minimum-reconciliation")).toMatchObject({triggers:[{event:"inventory.reorder.configuration.requested"}],concurrency:{limit:1},steps:{step:{retries:{attempts:3}}}});
@@ -111,7 +116,7 @@ describe("Inngest signed outbox dispatcher", () => {
     expect((await GET(new NextRequest("http://localhost:3000/api/inngest"), {})).status).toBe(401);
     const discovery = await GET(new NextRequest("http://localhost:3000/api/inngest", { headers: signature("") }), {});
     expect(discovery.status).toBe(200);
-    const body = await discovery.json() as { function_count: number }; expect(body.function_count).toBe(21);
+    const body = await discovery.json() as { function_count: number }; expect(body.function_count).toBe(20);
     expect(JSON.stringify(body)).not.toContain(process.env.INNGEST_SIGNING_KEY!);
     const execution = await POST(new NextRequest("http://localhost:3000/api/inngest?fnId=alvillas-os-dispatch-outbox&stepId=step", { method: "POST", body: "{}" }), {});
     expect(execution.status).toBe(401);
