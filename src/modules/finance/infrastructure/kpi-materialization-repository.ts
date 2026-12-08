@@ -20,14 +20,20 @@ export class KpiMaterializationRepository {
     return row?.revision ?? 0n;
   }
 
-  async fresh(input: Input, minimumComputedAt: Date) {
-    const [row] = await this.tx.$queryRaw<{ fresh: boolean }[]>(Prisma.sql`
-      SELECT EXISTS (SELECT 1 FROM report_calendar_materialization
-        WHERE organization_id=${this.organizationId}::uuid AND period_key=${input.key}
-          AND from_on=${input.fromOn}::date AND to_on=${input.toOn}::date AND timezone=${input.timezone}
-          AND source_revision=${input.sourceRevision} AND config_rule_id=${input.ruleId}::uuid
-          AND computed_at>=${minimumComputedAt}) AS fresh`);
-    return row.fresh;
+  async periodsNeedingRefresh(inputs: readonly Input[], minimumComputedAt: Date) {
+    if (!inputs.length) return [];
+    const periods = inputs.map(input => Prisma.sql`(${input.key},${input.fromOn}::date,${input.toOn}::date,
+      ${input.timezone},${input.sourceRevision}::bigint,${input.ruleId}::uuid)`);
+    const rows = await this.tx.$queryRaw<{ key: KpiMaterializationPeriod }[]>(Prisma.sql`
+      SELECT requested.period_key AS key
+      FROM (VALUES ${Prisma.join(periods)}) requested(period_key, from_on, to_on, timezone, source_revision, config_rule_id)
+      WHERE NOT EXISTS (SELECT 1 FROM report_calendar_materialization cache
+        WHERE cache.organization_id=${this.organizationId}::uuid AND cache.period_key=requested.period_key
+          AND cache.from_on=requested.from_on AND cache.to_on=requested.to_on AND cache.timezone=requested.timezone
+          AND cache.source_revision=requested.source_revision AND cache.config_rule_id=requested.config_rule_id
+          AND cache.computed_at>=${minimumComputedAt})`);
+    const due = new Set(rows.map(row => row.key));
+    return inputs.filter(input => due.has(input.key));
   }
 
   async lookup({ fromOn, toOn, timezone }: Period) {

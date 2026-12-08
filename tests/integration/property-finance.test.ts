@@ -186,19 +186,25 @@ describe("actual property-attributed finance and immutable mortgage history",()=
      await tx.property.update({ where: { id: f.property.id }, data: { status: "ACTIVE" } });
      await new ConfigRuleRepository(tx, f.org).createVersion({ key: "finance.kpi_refresh", scopeType: "organization",
        createdBy: f.account.id, effectiveFrom: new Date("2020-01-01"), reason: "Configured materialized calendar window",
-       value: { periods: ["CURRENT_MONTH"], refresh_minutes: 60 } });
+       value: { periods: ["CURRENT_MONTH", "CURRENT_QUARTER"], refresh_minutes: 60 } });
    });
    const calendarDue = () => withTenant(db, f.org, tx => kpiCalendarNeedsRefresh(tx, f.org));
    expect(await calendarDue()).toBe(true);
-   expect(await refreshKpiCalendar(f.org, db)).toBe(1);
+   expect(await refreshKpiCalendar(f.org, db)).toBe(2);
    expect(await calendarDue()).toBe(false);
    expect(await refreshKpiCalendar(f.org, db)).toBe(0);
    expect(await cache(f.org)).toMatchObject([{ propertyId: f.property.id, occupied: "0" }]);
    expect(await cache(another.org)).toBeNull();
+   await withTenant(db, f.org, tx => tx.$executeRaw`
+     UPDATE report_calendar_materialization SET computed_at=clock_timestamp()-interval '61 minutes'
+     WHERE organization_id=${f.org}::uuid AND period_key='CURRENT_QUARTER'`);
+   expect(await calendarDue()).toBe(true);
+   expect(await refreshKpiCalendar(f.org, db)).toBe(1);
+   expect(await calendarDue()).toBe(false);
    await withTenant(db, f.org, tx => tx.property.update({ where: { id: f.property.id }, data: { name: "Updated native property name" } }));
    expect(await cache(f.org)).toBeNull();
    expect(await calendarDue()).toBe(true);
-   expect(await refreshKpiCalendar(f.org, db)).toBe(1);
+   expect(await refreshKpiCalendar(f.org, db)).toBe(2);
    expect(await cache(f.org)).toMatchObject([{ propertyName: "Updated native property name" }]);
  });
 
