@@ -223,14 +223,58 @@ export async function consumeAutomationReference(input: unknown, eventType: stri
   return enqueueAutomationEvent(organizationId,outboxEventId,{db});
 }
 const triggerGroups = Array.from({length:Math.ceil(automationEvents.length/10)},(_,index)=>automationEvents.slice(index*10,index*10+10));
+const inventoryMinimumEvent = "InventoryBelowMinimum";
 export const consumeAutomations = triggerGroups.map((triggers,index)=>inngest.createFunction({ id:`automation-events-${index+1}`,name:`ALVILLAS OS automation events ${index+1}`,
-  triggers:triggers.map(event=>({event})),retries:3,concurrency:{limit:5}
+  triggers:triggers.filter(event => event !== inventoryMinimumEvent).map(event=>({event})),retries:3,concurrency:{limit:5}
 },async({event,step})=>{
   const runs=await step.run("resolve-durable-source",()=>consumeAutomationReference(event.data,event.name));
   const {organizationId}=outboxDispatchInput.parse(event.data);
   for(const id of runs)await step.run(`execute-${id}`,()=>executeAutomationRun(organizationId,id));
   return {runs:runs.length};
 }));
+
+export async function resolveInventoryMinimumBatch(events: readonly { name: string; data: unknown }[], db: OutboxDatabase = prisma) {
+  let organizationId: string | null = null;
+  let rejected = 0;
+  const seen = new Set<string>();
+  const runs = new Set<string>();
+
+  for (const event of events) {
+    const source = outboxDispatchInput.safeParse(event.data);
+    if (!source.success || event.name !== inventoryMinimumEvent ||
+        (organizationId && source.data.organizationId !== organizationId)) {
+      rejected++;
+      continue;
+    }
+    organizationId = source.data.organizationId;
+    if (seen.has(source.data.outboxEventId)) continue;
+    seen.add(source.data.outboxEventId);
+    try {
+      const admitted = await consumeAutomationReference(source.data, event.name, db);
+      for (const id of admitted) runs.add(id);
+    } catch (error) {
+      if (!(error instanceof NonRetriableError)) throw error;
+      rejected++;
+    }
+  }
+  return { organizationId, runs: [...runs], rejected };
+}
+
+export const consumeInventoryMinimums = inngest.createFunction({
+  id: "automation-inventory-minimums",
+  name: "ALVILLAS OS inventory minimum automation",
+  triggers: [{ event: inventoryMinimumEvent }],
+  batchEvents: { maxSize: 5, timeout: "5s", key: "event.data.organizationId" },
+  retries: 3,
+  concurrency: { limit: 5 }
+}, async ({ events, step }) => {
+  const { organizationId, runs, rejected } = await step.run("resolve-durable-sources", () => resolveInventoryMinimumBatch(events));
+  if (organizationId) {
+    for (const id of runs) await step.run(`execute-${id}`, () => executeAutomationRun(organizationId, id));
+  }
+  return { runs: runs.length, rejected };
+});
+
 export const recognizeSupplierInvoices = inngest.createFunction({ id: "supplier-invoice-recognition", name: "ALVILLAS OS financial commands",
   triggers: [{ event: supplierInvoiceRecognitionRequested }, { event: supplierInvoiceReversalRequested },{event:employeeCompensationSubmissionRequested},{event:employeeCompensationRecognitionRequested},{event:employeeMonthlyRunRequested},{event:employeeEarningRunRequested},{event:externalPaymentCaptureRequested},{event:externalPaymentRefundRequested}], concurrency: { limit: 1 }, retries: 3
 }, async ({ event, step }) => event.name===externalPaymentRefundRequested?
@@ -286,4 +330,4 @@ export const advanceNativeOnboarding=inngest.createFunction({id:"native-onboardi
 export const reconcileInventoryMinimums=inngest.createFunction({id:"native-inventory-minimum-reconciliation",name:"ALVILLAS OS original inventory minimum reconciliation",triggers:[{event:inventoryReorderConfigurationRequested}],concurrency:{limit:1},retries:3},async({event,step})=>{
  const source=outboxDispatchInput.safeParse(event.data);if(!source.success)throw new NonRetriableError("inventory_reorder_reference_invalid");return step.run("reconcile-original-configured-inventory",()=>consumeInventoryReorderConfiguration(source.data.organizationId,source.data.outboxEventId));
 });
-export const inngestFunctions = [dispatchOutbox,...consumeAutomations,...(outboxRecovery ? [outboxRecovery] : []),...(schedulesEnabled ? [scheduledBusinessWork] : []),recognizeSupplierInvoices,failSupplierInvoiceRecognitions,generateDocuments,failDocumentGenerations,prepareSignatures,distributeSignatures,admitGuestAgreementSignatures,observeSignatureWebhooks,recoverSignatureIdentities,archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums];
+export const inngestFunctions = [dispatchOutbox,...consumeAutomations,consumeInventoryMinimums,...(outboxRecovery ? [outboxRecovery] : []),...(schedulesEnabled ? [scheduledBusinessWork] : []),recognizeSupplierInvoices,failSupplierInvoiceRecognitions,generateDocuments,failDocumentGenerations,prepareSignatures,distributeSignatures,admitGuestAgreementSignatures,observeSignatureWebhooks,recoverSignatureIdentities,archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums];
