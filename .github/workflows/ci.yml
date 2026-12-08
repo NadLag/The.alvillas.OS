@@ -515,24 +515,7 @@ jobs:
           PDF_RENDERER_MODE: chromium
       - name: Verify the Prisma engine in the prebuilt Preview
         if: steps.staging_credentials.outputs.ready == 'true'
-        run: |
-          engine='libquery_engine-rhel-openssl-3.0.x.so.node'
-          if [[ ! -s "node_modules/.prisma/client/$engine" ]]; then
-            echo '::error::Prisma generation omitted the Vercel engine'
-            exit 1
-          fi
-          mapfile -d '' -t schemas < <(find -L .vercel/output/functions -path '*/node_modules/.prisma/client/schema.prisma' -print0)
-          if (( ${#schemas[@]} == 0 )); then
-            echo '::error::The prebuilt application has no packaged Prisma client'
-            exit 1
-          fi
-          for schema in "${schemas[@]}"; do
-            if [[ ! -s "${schema%/*}/$engine" ]]; then
-              echo "::error::The Prisma client at $schema omits the Vercel engine"
-              exit 1
-            fi
-          done
-          echo "Verified the Vercel engine in ${#schemas[@]} packaged Prisma clients"
+        run: node scripts/ci/verify-prebuilt-prisma.mjs
       - name: Deploy staging
         if: steps.staging_credentials.outputs.ready == 'true'
         id: deploy
