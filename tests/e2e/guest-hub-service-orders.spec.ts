@@ -1,18 +1,32 @@
-import { execFileSync } from "node:child_process";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import { z } from "zod";
 import { formatCurrencyAmount, formatDate, formatNumber, formatRecipeQuantity } from "@/i18n/format";
 import { ownedChefMenu } from "../support/chef-menu-definition";
 import ar from "../../messages/ar.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
 
-function prepareGuestOrders(kind: "service" | "chef" | "grocery" | "transfer" | "categories") {
-  return z.object({ token: z.string().min(1), serviceKey: z.string().min(1) }).strict().parse(JSON.parse(execFileSync(process.execPath,
+async function prepareGuestOrders(kind: "service" | "chef" | "grocery" | "transfer" | "categories") {
+  const { stdout } = await promisify(execFile)(process.execPath,
     ["node_modules/tsx/dist/cli.mjs", "tests/e2e/support/guest-service-order-fixture-worker.cts", kind],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60000 })));
+    { encoding: "utf8", timeout: 60_000 });
+  return z.object({ token: z.string().min(1), serviceKey: z.string().min(1) }).strict().parse(JSON.parse(stdout));
 }
 
-async function visitGuestOrders(page: Page, fixture: ReturnType<typeof prepareGuestOrders>) {
+type GuestOrderFixture = Awaited<ReturnType<typeof prepareGuestOrders>>;
+
+// Resolve the native data before the tests request a browser context or page.
+const test = base.extend<{ serviceOrder: GuestOrderFixture; transferOrder: GuestOrderFixture }>({
+  serviceOrder: [async ({}, use) => {
+    await use(await prepareGuestOrders("service"));
+  }, { timeout: 65_000 }],
+  transferOrder: [async ({}, use) => {
+    await use(await prepareGuestOrders("transfer"));
+  }, { timeout: 65_000 }]
+});
+
+async function visitGuestOrders(page: Page, fixture: GuestOrderFixture) {
   const visited = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/guest-hub/visit");
   await page.goto(`/ar/guest#${fixture.token}`, { waitUntil: "domcontentloaded" });
   expect((await visited).status()).toBe(200);
@@ -22,19 +36,15 @@ async function visitGuestOrders(page: Page, fixture: ReturnType<typeof prepareGu
   return { orders, serviceKey: fixture.serviceKey };
 }
 
-function openGuestOrders(page: Page, kind: Parameters<typeof prepareGuestOrders>[0]) {
-  return visitGuestOrders(page, prepareGuestOrders(kind));
-}
-
 async function browseGuestServices(page: Page, orders: Locator) {
   const listed = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/service-orders/view"));
   await orders.getByRole("button", { name: ar.GuestServiceOrders.browse }).click();
   expect((await listed).status()).toBe(200);
 }
 
-test("an Arabic Guest Hub capability orders an approved native service", async ({ page, context, request }) => {
+test("an Arabic Guest Hub capability orders an approved native service", async ({ serviceOrder, page, context, request }) => {
   test.setTimeout(150000);
-  const { orders, serviceKey } = await openGuestOrders(page, "service");
+  const { orders, serviceKey } = await visitGuestOrders(page, serviceOrder);
   expect(await page.evaluate(() => document.documentElement.dir)).toBe("rtl");
   const guest = new URL(page.url());
   const linkId = guest.pathname.split("/").at(-1);
@@ -73,8 +83,8 @@ test("an Arabic Guest Hub capability orders an approved native service", async (
 
 test.describe("retained guest service requests", () => {
   test.describe.configure({ timeout: 150000 });
-  let fixture: ReturnType<typeof prepareGuestOrders>;
-  test.beforeAll(() => { fixture = prepareGuestOrders("service"); });
+  let fixture: GuestOrderFixture;
+  test.beforeAll(async () => { fixture = await prepareGuestOrders("service"); });
 
   test("a guest reopens a recorded service request in Arabic and French without a command nonce", async ({ page }) => {
     const { orders } = await visitGuestOrders(page, fixture);
@@ -105,8 +115,8 @@ test.describe("retained guest service requests", () => {
 
 test.describe("released Chef menus", () => {
   test.describe.configure({ timeout: 150000 });
-  let fixture: ReturnType<typeof prepareGuestOrders>;
-  test.beforeAll(() => { fixture = prepareGuestOrders("chef"); });
+  let fixture: GuestOrderFixture;
+  test.beforeAll(async () => { fixture = await prepareGuestOrders("chef"); });
 
   test("an Arabic guest can review an approved Chef menu with its listed allergens", async ({ page }) => {
     const { orders, serviceKey } = await visitGuestOrders(page, fixture);
@@ -129,8 +139,8 @@ test.describe("released Chef menus", () => {
 
 test.describe("retained grocery requests", () => {
   test.describe.configure({ timeout: 150000 });
-  let fixture: ReturnType<typeof prepareGuestOrders>;
-  test.beforeAll(() => { fixture = prepareGuestOrders("grocery"); });
+  let fixture: GuestOrderFixture;
+  test.beforeAll(async () => { fixture = await prepareGuestOrders("grocery"); });
 
   test("an Arabic guest can submit exact grocery quantities with purchase instructions", async ({ page }) => {
     const { orders } = await visitGuestOrders(page, fixture);
@@ -174,9 +184,9 @@ test.describe("retained grocery requests", () => {
   });
 });
 
-test("an Arabic guest books one property-local transfer pickup", async ({ page }) => {
+test("an Arabic guest books one property-local transfer pickup", async ({ transferOrder, page }) => {
   test.setTimeout(150000);
-  const { orders } = await openGuestOrders(page, "transfer");
+  const { orders } = await visitGuestOrders(page, transferOrder);
   await browseGuestServices(page, orders);
   const fields = orders.getByTestId("transfer-request-fields");
   await fields.getByLabel(ar.Transfers.pickup, { exact: true }).fill("باب المطار");
@@ -202,8 +212,8 @@ test("an Arabic guest books one property-local transfer pickup", async ({ page }
 
 test.describe("categorized service requests", () => {
   test.describe.configure({ timeout: 150000 });
-  let fixture: ReturnType<typeof prepareGuestOrders>;
-  test.beforeAll(() => { fixture = prepareGuestOrders("categories"); });
+  let fixture: GuestOrderFixture;
+  test.beforeAll(async () => { fixture = await prepareGuestOrders("categories"); });
 
   test("an Arabic guest can choose approved cleaning and experiences for one stay", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 800 });
