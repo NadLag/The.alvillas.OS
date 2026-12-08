@@ -66,6 +66,8 @@ describe("Inngest signed outbox dispatcher", () => {
     expect(registration.functions).toHaveLength(21);
     expect(registration.functions.find(fn => fn.id === "alvillas-os-recover-due-outbox")?.triggers).toEqual([{ cron: "*/5 * * * *" }]);
     expect(registration.functions.find(fn => fn.id === "alvillas-os-scheduled-business-work")?.triggers).toEqual([{ cron: "14-59/15 * * * *" }]);
+    expect(registration.functions.map(fn => fn.id)).not.toContain("alvillas-os-report-scheduled-delivery");
+    expect(registration.functions.map(fn => fn.id)).not.toContain("alvillas-os-reporting-calendar-refresh");
     expect(registration.functions.find(fn=>fn.id==="alvillas-os-native-inventory-minimum-reconciliation")).toMatchObject({triggers:[{event:"inventory.reorder.configuration.requested"}],concurrency:{limit:1},steps:{step:{retries:{attempts:3}}}});
     expect(registration.functions.find(fn=>fn.id==="alvillas-os-native-guest-agreement-signature-admission")).toMatchObject({
       triggers:[{event:"guest_hub.agreement_signature_requested"}],

@@ -1,4 +1,6 @@
 import { tickSupplierAlerts } from "@/platform/notifications/supplier-alerts";
+import { kpiCalendarNeedsRefresh, refreshKpiCalendar } from "@/modules/finance/application/kpi-materialization-job";
+import { tickScheduledReports } from "@/modules/finance/application/scheduled-report-job";
 import { tickAssetWarrantyReminders } from "@/modules/assets/application/warranty-alerts";
 import {tickLeadWorkReminders} from "@/modules/crm/application/lead-work-reminders";
 import {inventoryReorderConfigurationRequested} from "@/platform/config/inventory-reorder-reference";
@@ -94,16 +96,18 @@ export async function dispatchOrganization(organizationId: string, db: OutboxDat
   return total;
 }
 
-async function dueOrganizations(includeFeeds: boolean) {
+async function dueOrganizations(includeSchedules: boolean) {
   const now = new Date();
   const organizations = await OutboxRepository.organizations(prisma);
-  const due: Array<{ id: string; outbox: boolean; feeds: boolean }> = [];
+  const due: Array<{ id: string; outbox: boolean; feeds: boolean; calendar: boolean }> = [];
   for (const { id } of organizations) {
     const [outbox, feeds] = await withTenant(prisma, id, tx => Promise.all([
       new OutboxRepository(tx, id).hasDue(now),
-      includeFeeds ? new ReservationRepository(tx, id).hasDueFeeds(now) : false
+      includeSchedules ? new ReservationRepository(tx, id).hasDueFeeds(now) : false
     ]));
-    if (outbox || feeds) due.push({ id, outbox, feeds });
+    // Retry an unavailable reporting probe in its own step so it cannot block outbox recovery.
+    const calendar = includeSchedules && await withTenant(prisma, id, tx => kpiCalendarNeedsRefresh(tx, id)).catch(() => true);
+    if (outbox || feeds || calendar) due.push({ id, outbox, feeds, calendar });
   }
   return due;
 }
@@ -122,7 +126,8 @@ const outboxRecovery = dispatchCadence ? inngest.createFunction({
 }, async ({ step }) => {
   const organizations = await step.run("find-due-organizations", () => dueOrganizations(schedulesEnabled));
   const total = { organizations: organizations.length, dispatched: 0, failed: 0, skipped: 0 };
-  for (const { id, outbox, feeds } of organizations) {
+  let calendarFailed = false;
+  for (const { id, outbox, feeds, calendar } of organizations) {
     if (outbox) {
       const dispatch = await step.run(`drain-due-outbox-${id}`, () => dispatchOrganization(id));
       total.dispatched += dispatch.dispatched;
@@ -130,7 +135,12 @@ const outboxRecovery = dispatchCadence ? inngest.createFunction({
       total.skipped += dispatch.skipped;
     }
     if (feeds) await step.run(`sync-reservation-feeds-${id}`, () => scheduleReservationSyncs(id));
+    if (calendar) {
+      try { await step.run(`refresh-calendar-${id}`, () => refreshKpiCalendar(id)); }
+      catch { calendarFailed = true; }
+    }
   }
+  if (calendarFailed) throw new Error("Scheduled KPI calendar refresh unavailable");
   return total;
 }) : null;
 
@@ -181,6 +191,7 @@ export const scheduledBusinessWork = inngest.createFunction({
         propertyExpenses: () => tickRecurringExpenses(id),
         companyExpenses: () => tickRecurringCompanyExpenses(id),
         payouts: async () => { await tickRecurringPayouts(id); await tickRecurringPayoutDrafts(id); },
+        reports: () => tickScheduledReports(id),
         ledgerIntegrity: () => tickLedgerIntegrity(id)
       }))
     ]);

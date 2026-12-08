@@ -1,5 +1,5 @@
 "use client";
-import {useCallback,useEffect,useRef,useState,type FormEvent} from "react";
+import {useCallback,useContext,useEffect,useRef,useState,type FormEvent} from "react";
 import {useTranslations} from "next-intl";
 import type {z} from "zod";
 import type {AppLocale} from "@/i18n/routing";
@@ -8,12 +8,14 @@ import {readCommandNonce,writeCommandNonce,clearCommandNonce} from "@/platform/h
 import {guestHubHouseRulesViewSchema,guestHubHouseRulesReviewSchema,guestHubHouseRulesReceiptSchema,guestHubHouseRulesRecoveryResultSchema} from "../domain/guest-hub-house-rules-contract";
 import {renderGuestHubHouseRulesContent,renderGuestHubHouseRulesNotice} from "../domain/guest-hub-house-rules-content";
 import {guestHubRequest,GuestHubBrowserError,type GuestHubBrowserState} from "./guest-hub-browser";
+import {GuestHubCheckInRefresh} from "./guest-hub-check-in-refresh";
 
 type View=z.infer<typeof guestHubHouseRulesViewSchema>;
 type Review=z.infer<typeof guestHubHouseRulesReviewSchema>;
 class HouseRulesNonceStorageError extends Error{}
 
 export function GuestHubHouseRulesForm({locale,linkId,onClose}:{locale:AppLocale;linkId:string;onClose:()=>void}){
+ const refreshCheckIn = useContext(GuestHubCheckInRefresh);
  const t=useTranslations("GuestHouseRules"),[view,setView]=useState<View|null>(null),[acknowledged,setAcknowledged]=useState(false),[review,setReview]=useState<Review|null>(null),[state,setState]=useState<GuestHubBrowserState|"storage_unavailable">("loading"),[busy,setBusy]=useState(true),[pending,setPending]=useState(false),[unrecorded,setUnrecorded]=useState(false),[notice,setNotice]=useState<"saved"|"recovered"|"previousEdition"|null>(null);
  const controller=useRef<AbortController|null>(null),epoch=useRef(0),busyRef=useRef(false),nonce=useRef<string|null>(null),key="alvillas:guest-house-rules:"+linkId,path="links/"+linkId+"/house-rules/";
  const active=useCallback((own:number)=>own===epoch.current&&!controller.current?.signal.aborted,[]);
@@ -21,9 +23,30 @@ export function GuestHubHouseRulesForm({locale,linkId,onClose}:{locale:AppLocale
  const clearPrivate=useCallback(()=>{setView(null);setReview(null);setAcknowledged(false);setNotice(null);},[]);
  const load=useCallback(async(signal:AbortSignal,own:number)=>{
   const original=nonce.current??readCommandNonce(key);
-  if(original){nonce.current=original;setPending(true);const result=guestHubHouseRulesRecoveryResultSchema.parse(await guestHubRequest(path+"recover",{idempotencyKey:original},signal));if(result.linkId!==linkId||result.idempotencyKey!==original)throw new GuestHubBrowserError("uncertain");if(!active(own))return;if(result.recorded){clearCommandNonce(key,original);nonce.current=null;setPending(false);setUnrecorded(false);setNotice(result.currentEdition?"recovered":"previousEdition");}else setUnrecorded(true);}
-  const current=guestHubHouseRulesViewSchema.parse(await guestHubRequest(path+"view",{},signal));if(current.linkId!==linkId)throw new GuestHubBrowserError("link_unavailable");if(active(own)){setView(current);setAcknowledged(false);setState("ready");}
- },[active,key,path,linkId]);
+  let recoveredCurrentEdition = false;
+  if (original) {
+   nonce.current = original;
+   setPending(true);
+   const result = guestHubHouseRulesRecoveryResultSchema.parse(await guestHubRequest(path+"recover", {idempotencyKey:original}, signal));
+   if (result.linkId !== linkId || result.idempotencyKey !== original) throw new GuestHubBrowserError("uncertain");
+   if (!active(own)) return;
+   if (result.recorded) {
+    clearCommandNonce(key, original);
+    nonce.current = null;
+    setPending(false);
+    setUnrecorded(false);
+    setNotice(result.currentEdition ? "recovered" : "previousEdition");
+    recoveredCurrentEdition = result.currentEdition;
+   } else setUnrecorded(true);
+  }
+  const current = guestHubHouseRulesViewSchema.parse(await guestHubRequest(path+"view", {}, signal));
+  if (current.linkId !== linkId) throw new GuestHubBrowserError("link_unavailable");
+  if (!active(own)) return;
+  setView(current);
+  setAcknowledged(false);
+  setState("ready");
+  if (recoveredCurrentEdition) refreshCheckIn("HOUSE_RULES");
+ },[active,key,path,linkId,refreshCheckIn]);
  const perform=useCallback(async(work:(signal:AbortSignal,own:number)=>Promise<void>)=>{
   if(busyRef.current)return;busyRef.current=true;setBusy(true);setState("loading");controller.current?.abort();const selected=new AbortController();controller.current=selected;const own=++epoch.current;
   try{await work(selected.signal,own);}catch(error){if(active(own)){clearPrivate();setState(error instanceof HouseRulesNonceStorageError?"storage_unavailable":error instanceof GuestHubBrowserError?error.state:"unavailable");}}finally{if(active(own)){busyRef.current=false;setBusy(false);}}
@@ -44,6 +67,7 @@ export function GuestHubHouseRulesForm({locale,linkId,onClose}:{locale:AppLocale
   const saved=guestHubHouseRulesReceiptSchema.parse(await guestHubRequest(path+"admit",{idempotencyKey:checked.idempotencyKey,locale:checked.locale,acknowledged:true,reviewFingerprint:checked.reviewFingerprint},signal));
   if(saved.linkId!==linkId||saved.idempotencyKey!==checked.idempotencyKey||saved.editionFingerprint!==checked.editionFingerprint||saved.requestedLocale!==checked.locale||saved.displayedLocale!==checked.content.locale||!saved.currentEdition)throw new GuestHubBrowserError("uncertain");if(!active(own))return;
   clearCommandNonce(key,checked.idempotencyKey);nonce.current=null;setPending(false);setUnrecorded(false);setNotice("saved");await load(signal,own);
+  if (active(own)) refreshCheckIn("HOUSE_RULES");
  });};
  const locked=busy||Boolean(pending&&!unrecorded),content=review?.content??(view?renderGuestHubHouseRulesContent(view.content,locale):null),processingNotice=review?.notice??(view?renderGuestHubHouseRulesNotice(view.notice,locale):null);
  return <section className="resource-form guest-house-rules-form" data-testid="guest-house-rules-form" aria-busy={busy}>

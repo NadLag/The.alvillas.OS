@@ -1,3 +1,17 @@
+import { dashboardAccess } from "@/platform/command-center/dashboard";
+import { searchCommandCenter } from "@/platform/command-center/search";
+import { operationManagement } from "@/modules/reservations/application/operation-management";
+import { getCommandFinance } from "@/modules/finance/application/command-center-finance";
+import { commandExceptionsPage } from "@/platform/command-center/exceptions";
+import { getCommandCenterToday } from "@/modules/reservations/application/command-center-today";
+import { getReservationWorkspace } from "@/modules/reservations/application/reservation-management-service";
+import { tickScheduledReports } from "@/modules/finance/application/scheduled-report-job";
+import { ScheduledReportRepository } from "@/modules/finance/infrastructure/scheduled-report-repository";
+import { notificationDestination } from "@/platform/notifications/notification";
+import { kpiCalendarNeedsRefresh, refreshKpiCalendar } from "@/modules/finance/application/kpi-materialization-job";
+import { KpiMaterializationRepository } from "@/modules/finance/infrastructure/kpi-materialization-repository";
+import { calendarDateAt } from "@/i18n/format";
+import { getKpiReport } from "@/modules/finance/application/kpi-report";
 import { getTeamPerformanceReport } from "@/modules/finance/application/team-performance-report";
 import { teamReportMetrics } from "@/modules/finance/domain/performance-report";
 import { exportCompanyPerformanceReport, getCompanyPerformanceReport } from "@/modules/finance/application/company-performance-report";
@@ -89,6 +103,22 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    expect(report.adr?.toJSON().amount).toBe("9007199254740993.07");
    expect(report.revpar?.toJSON().amount).toBe("4503599627370496.54");
    expect(report.ownerResult.toJSON().amount).toBe("9007199254740993.07");
+   await withTenant(db, f.org, async tx => {
+     const keys = ["inventory_item:view", "inventory_location:view", "inventory_movement:view", "issue:view",
+       "role:view", "service_allocation:view"];
+     const permissions = await tx.permission.findMany({ where: { organizationId: f.org, key: { in: keys } } });
+     expect(permissions).toHaveLength(keys.length);
+     await tx.rolePermission.createMany({ data: permissions.map(permission => ({ organizationId: f.org, roleId: f.role.id, permissionId: permission.id })) });
+   });
+   const kpiActor = { ...ctx, authContext: await authContextForAccount(f.org, f.account.id, { db }) };
+   const kpis = await getKpiReport(kpiActor, filter, { db });
+   expect(kpis.metrics.find(row => row.key === "occupancy")?.count).toBe("50.00%");
+   expect(kpis.metrics.find(row => row.key === "adr")?.amount?.toJSON().amount).toBe("9007199254740993.07");
+   expect(kpis.metrics.find(row => row.key === "kpiOwnerCash")?.amount).toBeNull();
+   const quarter = await getKpiReport(kpiActor, { propertyId: f.property.id, currency: "EUR", period: "2026-Q1" }, { db });
+   expect(quarter).toMatchObject({ fromOn: "2026-01-01", toOn: "2026-03-31" });
+   expect(quarter.metrics.find(row => row.key === "adr")?.amount?.toJSON().amount).toBe("71.13");
+   await expect(getKpiReport(kpiActor, { ...filter, ownerId: randomUUID() }, { db })).rejects.toBeInstanceOf(PerformanceReportAccessError);
    const eur = await getPropertyPerformanceReport(ctx, { ...filter, currency: "EUR" }, { db });
    expect(eur.adr?.toJSON().amount).toBe("71.13");
    for (const format of ["CSV", "EXCEL", "PDF"] as const) {
@@ -105,6 +135,166 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    const unrelated = await fixture();
    await expect(getPropertyPerformanceReport(unrelated.ctx, filter, { db })).rejects.toBeInstanceOf(PerformanceReportAccessError);
    expect(await financial(f)).toEqual(original);
+ });
+
+ it("refreshes and invalidates the materialized KPI calendar at the original tenant revision", async () => {
+   const f = await fixture(), another = await fixture();
+   const today = calendarDateAt(new Date(), "UTC"), fromOn = today.slice(0, 7) + "-01";
+   const range = { fromOn, toOn: today, timezone: "UTC" };
+   const cache = (organizationId: string) => withTenant(db, organizationId,
+     tx => new KpiMaterializationRepository(tx, organizationId).lookup(range));
+   await withTenant(db, f.org, async tx => {
+     await tx.property.update({ where: { id: f.property.id }, data: { status: "ACTIVE" } });
+     await new ConfigRuleRepository(tx, f.org).createVersion({ key: "finance.kpi_refresh", scopeType: "organization",
+       createdBy: f.account.id, effectiveFrom: new Date("2020-01-01"), reason: "Configured materialized calendar window",
+       value: { periods: ["CURRENT_MONTH"], refresh_minutes: 60 } });
+   });
+   const calendarDue = () => withTenant(db, f.org, tx => kpiCalendarNeedsRefresh(tx, f.org));
+   expect(await calendarDue()).toBe(true);
+   expect(await refreshKpiCalendar(f.org, db)).toBe(1);
+   expect(await calendarDue()).toBe(false);
+   expect(await refreshKpiCalendar(f.org, db)).toBe(0);
+   expect(await cache(f.org)).toMatchObject([{ propertyId: f.property.id, occupied: "0" }]);
+   expect(await cache(another.org)).toBeNull();
+   await withTenant(db, f.org, tx => tx.property.update({ where: { id: f.property.id }, data: { name: "Updated native property name" } }));
+   expect(await cache(f.org)).toBeNull();
+   expect(await calendarDue()).toBe(true);
+   expect(await refreshKpiCalendar(f.org, db)).toBe(1);
+   expect(await cache(f.org)).toMatchObject([{ propertyName: "Updated native property name" }]);
+ });
+
+ it("publishes one authorized scheduled report with immutable period and current recipient access", async () => {
+   const f = await fixture(), other = await fixture();
+   await grantPerformanceReports(f);
+   await withTenant(db, f.org, async tx => {
+     const permission = await tx.permission.findFirstOrThrow({ where: { organizationId: f.org, key: "config_rule:configure" } });
+     await tx.rolePermission.create({ data: { organizationId: f.org, roleId: f.role.id, permissionId: permission.id } });
+     await new ConfigRuleRepository(tx, f.org).createVersion({ key: "finance.report_schedules", scopeType: "organization",
+       createdBy: f.account.id, effectiveFrom: new Date("2020-01-01"), reason: "Send authorized reports on the configured calendar",
+       value: { schedules: [{ id: randomUUID(), kind: "COMPANY", recipients: [f.account.id, other.account.id], starts_on: "2020-01-01",
+         time: "00:00", occurrence: { frequency: "MONTHLY", day: 1 }, channels: ["in_app"] }] } });
+   });
+   const [first, second] = await Promise.all([tickScheduledReports(f.org, { db }), tickScheduledReports(f.org, { db })]);
+   expect(first.scheduled + second.scheduled).toBe(1);
+   const result = await withTenant(db, f.org, async tx => {
+     const item = await tx.notification.findFirstOrThrow({ where: { organizationId: f.org, kind: "report_ready", recipientId: f.account.id } });
+     const [run] = await new ScheduledReportRepository(tx, f.org).targets([item.targetId], f.account.id);
+     expect(await tx.notification.count({ where: { organizationId: f.org, kind: "report_ready" } })).toBe(1);
+     return { id: item.targetId, scope: run.target };
+   });
+   const input = { kind: "report_ready", recipientId: f.account.id, targetId: result.id } as const;
+   const actor = await authContextForAccount(f.org, f.account.id, { db });
+   expect(notificationDestination(actor, input, result.scope, "ar")).toBe(
+     "/ar/app/reports/company?fromOn="+result.scope.reportRun.fromOn+"&toOn="+result.scope.reportRun.toOn+"&currency=MAD");
+   expect(await withTenant(db, other.org, tx => new ScheduledReportRepository(tx, other.org).targets([result.id], other.account.id))).toEqual([]);
+   await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.grant.id }, data: { archivedAt: new Date() } }));
+   expect(notificationDestination(await authContextForAccount(f.org, f.account.id, { db }), input, result.scope, "en")).toBeNull();
+ });
+
+ it("shows local-day turnover and due work only from authorized native records", async () => {
+   const f = await fixture(), other = await fixture();
+   const authContext = await grantPerformanceReports(f);
+   await withTenant(db, f.org, async tx => {
+     await tx.property.update({ where: { id: f.property.id }, data: { timezone: "Pacific/Kiritimati" } });
+     const stay = { organizationId: f.org, propertyId: f.property.id, source: "DIRECT", guestName: "Private arrival name", nights: 1 };
+     await tx.reservation.create({ data: { ...stay, reference: "TODAY-OUT", checkIn: new Date("2026-03-08"),
+       checkOut: new Date("2026-03-09"), status: "CHECKED_OUT", idempotencyKey: randomUUID() } });
+     await tx.reservation.create({ data: { ...stay, reference: "TODAY-IN", checkIn: new Date("2026-03-09"),
+       checkOut: new Date("2026-03-10"), status: "CONFIRMED", idempotencyKey: randomUUID() } });
+     const task = { organizationId: f.org, propertyId: f.property.id, type: "TRANSFER",
+       titleTranslations: { en: "Actual transfer", fr: "Transfert réel" } };
+     await tx.operationTask.create({ data: { ...task, dueDate: new Date("2026-03-09"), state: "PLANNED", idempotencyKey: randomUUID() } });
+     await tx.operationTask.create({ data: { ...task, dueDate: new Date("2026-03-08"), state: "PLANNED", idempotencyKey: randomUUID() } });
+   });
+   const now = new Date("2026-03-08T12:00:00Z");
+   const actor = { ...authContext, personId: f.person.id };
+   const report = await getCommandCenterToday(actor, { db, now });
+   expect(report).toMatchObject({ arrivals: [{ reference: "TODAY-IN", date: "2026-03-09" }],
+     departures: [{ reference: "TODAY-OUT" }], turnovers: [{ propertyId: f.property.id }], incomplete: [{ date: "2026-03-09" }] });
+   expect(JSON.stringify(report)).not.toContain("Private arrival name");
+   const work = await operationManagement(actor, { propertyId: f.property.id, view: "LIST", from: "2026-03-09", until: "2026-03-09" },
+     { db, now, includeWorkload: true });
+   expect(work.workload).toEqual({ unassigned: 1, workers: [] });
+   expect(await getCommandCenterToday({ ...other.ctx, personId: other.person.id }, { db, now })).toBeNull();
+   await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.grant.id }, data: { validTo: new Date("2026-02-28") } }));
+   expect(await getCommandCenterToday(actor, { db, now })).toBeNull();
+ });
+
+ it("reads only open authorized booking conflicts and failed syncs in Command Center", async () => {
+   const f = await fixture(), other = await fixture();
+   const actor = { ...await grantPerformanceReports(f), personId: f.person.id };
+   const sources = await withTenant(db, f.org, async tx => {
+     const source = { organizationId: f.org, propertyId: f.property.id, details: { private: "Private feed URL" } };
+     const linked = await tx.reservation.create({ data: { organizationId: f.org, propertyId: f.property.id, reference: randomUUID(),
+       source: "DIRECT", status: "CONFIRMED", guestName: "Original imported guest", checkIn: new Date("2026-03-09"), checkOut: new Date("2026-03-10"),
+       nights: 1, idempotencyKey: randomUUID() } });
+     const review = await tx.reservationException.create({ data: { ...source, reservationId: linked.id, kind: "MISSING_FEED_ENTRY",
+       key: randomUUID(), createdAt: new Date("2021-01-01") } });
+     await tx.reservationException.createMany({ data: [
+       { ...source, kind: "DOUBLE_BOOKING", key: randomUUID() },
+       { ...source, kind: "FEED_SYNC_FAILED", key: randomUUID() },
+       { ...source, kind: "DOUBLE_BOOKING", status: "RESOLVED", key: randomUUID() }
+     ] });
+     return { review, linked };
+   });
+   const conflicts = await commandExceptionsPage(actor, { kind: "conflicts" }, db);
+   expect(conflicts).toMatchObject({ state: "ready", kind: "conflicts", next: null });
+   if (conflicts.state !== "ready" || conflicts.kind !== "conflicts") throw Error("Expected the authorized conflicts page");
+   expect(conflicts.items).toHaveLength(2);
+   expect(conflicts.items.find(row => row.kind === "DOUBLE_BOOKING")).toMatchObject({ propertyName: f.property.name });
+   expect(conflicts.items.find(row => row.id === sources.review.id)).toMatchObject({ kind: "MISSING_FEED_ENTRY", reservationId: sources.linked.id });
+   expect(JSON.stringify(conflicts)).not.toContain("Private feed URL");
+   expect(await commandExceptionsPage(actor, { kind: "sync" }, db)).toMatchObject({ state: "ready", items: [{ kind: "FEED_SYNC_FAILED" }] });
+   const calendar = { start: "2026-03-01", end: "2026-04-01", propertyId: f.property.id, exceptionId: sources.review.id };
+   expect((await getReservationWorkspace(actor, calendar, { db })).exceptions).toMatchObject([
+     { id: sources.review.id, kind: "MISSING_FEED_ENTRY", reservationId: sources.linked.id }
+   ]);
+   expect((await getReservationWorkspace(actor, { ...calendar, propertyId: other.property.id }, { db })).exceptions).toEqual([]);
+   const peer = { ...await grantPerformanceReports(other), personId: other.person.id };
+   expect((await getReservationWorkspace(peer, calendar, { db })).exceptions).toEqual([]);
+   await withTenant(db, f.org, tx => tx.reservationException.update({ where: { id: sources.review.id }, data: { status: "RESOLVED" } }));
+   expect((await getReservationWorkspace(actor, calendar, { db })).exceptions).toEqual([]);
+   expect(await commandExceptionsPage({ ...other.ctx, personId: other.person.id }, { kind: "conflicts" }, db)).toEqual({ state: "denied" });
+   await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.grant.id }, data: { archivedAt: new Date() } }));
+   expect(await commandExceptionsPage(actor, { kind: "conflicts" }, db)).toEqual({ state: "denied" });
+ });
+
+ it("finds original records through full-text and trigram search under current tenant grants", async () => {
+   const f = await fixture(), other = await fixture(), actor = await grantPerformanceReports(f);
+   const fullText = await searchCommandCenter(actor, { q: "Actual property" }, "en", db);
+   expect(fullText.find(group => group.kind === "property")?.items).toEqual([
+     { id: f.property.id, title: f.property.name, href: "/properties/" + f.property.id }
+   ]);
+   const typo = await searchCommandCenter(actor, { q: "Actual morgtage property", kind: "property" }, "fr", db);
+   expect(typo[0].items.map(item => item.id)).toEqual([f.property.id]);
+   const foreign = await searchCommandCenter(other.ctx, { q: "Actual property", kind: "property" }, "ar", db);
+   expect(foreign[0].items.map(item => item.id)).toEqual([other.property.id]);
+   await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.grant.id }, data: { archivedAt: new Date() } }));
+   expect(await searchCommandCenter(actor, { q: "Actual property", kind: "property" }, "en", db)).toEqual([]);
+ });
+
+ it("does not deliver a queued report after its schedule expires", async () => {
+   const f = await fixture();
+   await grantPerformanceReports(f);
+   const observedAt = await withTenant(db, f.org, async tx => {
+     const permission = await tx.permission.findFirstOrThrow({ where: { organizationId: f.org, key: "config_rule:configure" } });
+     await tx.rolePermission.create({ data: { organizationId: f.org, roleId: f.role.id, permissionId: permission.id } });
+     const now = await new FinanceRepository(tx, f.org).clock();
+     const previouslyObserved = new Date(now.getTime() - 60_000);
+     await new ConfigRuleRepository(tx, f.org).createVersion({
+       key: "finance.report_schedules", scopeType: "organization", createdBy: f.account.id,
+       effectiveFrom: new Date("2020-01-01"), effectiveTo: new Date(now.getTime() - 30_000),
+       reason: "Expire the previous configured report before the queued delivery starts",
+       value: { schedules: [{ id: randomUUID(), kind: "COMPANY", recipients: [f.account.id], starts_on: "2020-01-01",
+         time: "00:00", occurrence: { frequency: "MONTHLY", day: 1 }, channels: ["in_app"] }] },
+     });
+     return previouslyObserved;
+   });
+   expect(await tickScheduledReports(f.org, { db, observedAt })).toEqual({ scheduled: 0, blocked: 1 });
+   await withTenant(db, f.org, async tx => {
+     expect(await tx.reportRun.count({ where: { organizationId: f.org } })).toBe(0);
+     expect(await tx.notification.count({ where: { organizationId: f.org, kind: "report_ready" } })).toBe(0);
+  });
  });
 
  it("separates company profit and portfolio performance from location and owner claim balances", async () => {
@@ -147,6 +337,15 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    expect(report.profit.toJSON().amount).toBe("739.91");
    expect(report.cashPosition.toJSON().amount).toBe("1517.68");
    expect(report.outsidePortfolio.toJSON().amount).toBe("-9.99");
+   const asRole = (roleKey: string) => ({ ...ctx.authContext, assignments: ctx.authContext.assignments?.map(grant => ({ ...grant, roleKey })) });
+   expect(dashboardAccess(asRole("finance")).profiles).toEqual(["finance"]);
+   expect(dashboardAccess(asRole("operations_manager")).profiles).toEqual(["manager", "operations"]);
+   const dashboard = await getCommandFinance(ctx, filter, { db });
+   expect([dashboard.revenue, dashboard.expenses, dashboard.cash, dashboard.ownerPayable, dashboard.companyBalance]
+     .map(value => value.toJSON().amount)).toEqual(["1000.01", "260.10", "1517.68", "1077.77", "739.91"]);
+   const euroDashboard = await getCommandFinance(ctx, { ...filter, currency: "EUR" }, { db });
+   expect(euroDashboard.ownerPayable.toJSON()).toEqual({ amount: "0.00", currency: "EUR" });
+   await expect(getCommandFinance(f.ctx, filter, { db })).rejects.toBeInstanceOf(PerformanceReportAccessError);
    expect(report.margin).toBe("73.99");
    expect(report.properties[0]).toMatchObject({ propertyId: f.property.id, occupied: "1", available: "2", occupancy: "50.00" });
    const eur = await getCompanyPerformanceReport(ctx, { ...filter, currency: "EUR" }, { db });

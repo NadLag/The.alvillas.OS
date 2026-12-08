@@ -20,8 +20,12 @@ import {guestHubStayDetailsPolicyKey,guestHubStayDetailsPolicySchema} from "@/mo
 import {guestHubIdentityDocumentPolicyKey,guestHubIdentityDocumentPolicySchema} from "@/modules/guest-hub/domain/guest-hub-identity-document-policy";
 import {guestHubHouseRulesPolicyKey,guestHubHouseRulesPolicySchema} from "@/modules/guest-hub/domain/guest-hub-house-rules-policy";
 import {guestHubAgreementPolicyKey,guestHubAgreementPolicySchema} from "@/modules/guest-hub/domain/guest-hub-agreement-policy";
+import {guestHubServiceOrderPolicyKey,guestHubServiceOrderPolicySchema} from "@/modules/guest-hub/domain/guest-hub-service-order-policy";
 import {guestHubProfilePolicyKey,guestHubProfilePolicySchema} from "@/modules/guest-hub/domain/guest-hub-profile-policy";
 import {guestHubPresentationPolicyKey,guestHubPresentationPolicySchema} from "@/modules/guest-hub/domain/guest-hub-presentation";
+import { guestHubPropertyInformationKey, guestHubStoredPropertyInformationSchema } from "./guest-hub-property-information";
+import { guestHubCheckInPolicyKey, guestHubCheckInPolicySchema } from "./guest-hub-check-in-policy";
+import { guestHubLinkDeliveryPolicyKey, guestHubLinkDeliveryPolicySchema } from "./guest-hub-link-delivery-policy";
 import {guestHubLinkPolicyKey,guestHubLinkPolicySchema,guestHubVerificationPolicyKey,guestHubVerificationPolicySchema} from "@/modules/guest-hub/domain/guest-hub-policy";
 import {leadPipelinePolicyKey,leadPipelinePolicySchema} from "@/modules/crm/domain/lead-pipeline";
 import {leadProfilePolicyKey,leadProfilePolicySchema} from "@/modules/crm/domain/lead-profile";
@@ -41,6 +45,8 @@ import {companyExpensePolicyKey,companyExpensePolicySchema,recurringCompanyExpen
 import {recurringExpensePolicyKey,recurringExpensePolicySchema} from "@/modules/finance/domain/recurring-expense";
 import {recurringPayoutPolicyKey,recurringPayoutPolicySchema} from "@/modules/finance/domain/recurring-payout";
 import { automationRuleSchema, ruleConditionSchema } from "@/platform/automation/rule";
+import { reportSchedulesKey, reportSchedulesPolicy } from "@/modules/finance/domain/scheduled-report";
+import { kpiRefreshKey, kpiRefreshPolicy } from "@/modules/finance/domain/kpi-materialization";
 import { operationPolicySchema, recurringTasksSchema } from "./operation-policy";
 import { teamPolicyKey, teamPolicySchema } from "@/modules/identity/domain/team";
 import { pinLockoutConfigKey, pinLockoutPolicySchema } from "@/modules/identity/domain/pin-lockout";
@@ -335,6 +341,8 @@ export const configRuleSchemas = {
   "finance.expense_allocation": expenseTreatmentConfigSchema,
   "finance.approval_thresholds": approvalThresholdsConfigSchema,
   "finance.payout_schedule": payoutScheduleConfigSchema,
+  [reportSchedulesKey]: reportSchedulesPolicy,
+  [kpiRefreshKey]: kpiRefreshPolicy,
   [recurringExpensePolicyKey]:recurringExpensePolicySchema,
   [companyExpensePolicyKey]:companyExpensePolicySchema,
   [recurringCompanyExpensePolicyKey]:recurringCompanyExpensePolicySchema,
@@ -367,11 +375,15 @@ export const configRuleSchemas = {
   [onboardingOwnerDeliveryPolicyKey]:onboardingOwnerDeliveryPolicySchema,
   [guestHubLinkPolicyKey]:guestHubLinkPolicySchema,
   [guestHubPresentationPolicyKey]:guestHubPresentationPolicySchema,
+  [guestHubPropertyInformationKey]: guestHubStoredPropertyInformationSchema,
   [guestHubProfilePolicyKey]:guestHubProfilePolicySchema,
   [guestHubStayDetailsPolicyKey]:guestHubStayDetailsPolicySchema,
   [guestHubIdentityDocumentPolicyKey]:guestHubIdentityDocumentPolicySchema,
   [guestHubHouseRulesPolicyKey]:guestHubHouseRulesPolicySchema,
   [guestHubAgreementPolicyKey]:guestHubAgreementPolicySchema,
+  [guestHubServiceOrderPolicyKey]:guestHubServiceOrderPolicySchema,
+  [guestHubCheckInPolicyKey]: guestHubCheckInPolicySchema,
+  [guestHubLinkDeliveryPolicyKey]:guestHubLinkDeliveryPolicySchema,
   [guestHubVerificationPolicyKey]:guestHubVerificationPolicySchema,
   [onboardingOwnerPackageContentKey]:onboardingOwnerPackageContentSchema,
   [leadPipelinePolicyKey]:leadPipelinePolicySchema,
