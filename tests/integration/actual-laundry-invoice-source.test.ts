@@ -21,7 +21,7 @@ import {previewExpectedLaundryInvoice,publishExpectedLaundryInvoice} from "@/mod
 import {previewLaundryBatch,createLaundryBatch} from "@/modules/inventory/application/laundry-batch-service";
 import {createConfigRuleVersion} from "@/modules/config/application/config-service";
 import {DocumentRepository} from "@/modules/documents/infrastructure/document-repository";
-import {InventoryCatalogAccessError} from "@/modules/inventory/domain/catalog-errors";
+import {InventoryCatalogAccessError,InventoryCatalogConflictError} from "@/modules/inventory/domain/catalog-errors";
 import {readVarianceWorkflow,commandVarianceWorkflow,recoverVarianceWorkflow,readVarianceWorkflowHistory} from "@/modules/finance/application/variance-workflow-service";
 import {readVarianceCenter} from "@/modules/finance/application/variance-center-service";
 import {VarianceWorkflowRepository} from "@/modules/finance/infrastructure/variance-workflow-repository";
@@ -137,6 +137,28 @@ async function priceChangeFixture(){
  const draft={kind:"CREATE",supplierId:context.basis.supplier.id,scope:context.basis.scope,policy:{...context.basis.policy,prices:context.basis.policy.prices.map(price=>({...price,amount:price.item===f.item.key?"17.20":price.amount}))},lifecycle:"DRAFT",effectiveFrom:new Date().toISOString(),effectiveTo:null,evidence:context.evidence,reason:"Confirm original supplier-stated unit rates without inferring tax or charges from the invoice total"};
  return{...f,priceContext:context,priceDraft:draft};
 }
+it("rejects a newer native supplier price version committed during the protected price read",async()=>{
+ const f=await priceChangeFixture();
+ const prior=originalPrototypeMethod(SupplierPriceRepository.prototype,"head");
+ const latest=originalPrototypeMethod(ConfigRuleRepository.prototype,"latestScopeMetadata");
+ let basisSelected=false,recorded=false;
+ vi.spyOn(ConfigRuleRepository.prototype,"latestScopeMetadata").mockImplementation(function(this:ConfigRuleRepository,...input){
+  if(input[0]===f.key)basisSelected=true;
+  return latest.apply(this,input);
+ });
+ vi.spyOn(SupplierPriceRepository.prototype,"head").mockImplementation(async function(this:SupplierPriceRepository,id){
+  const result=await prior.call(this,id);
+  if(basisSelected&&id===f.priceContext.basis.id&&!recorded){
+   recorded=true;
+   const update={...f.priceDraft,evidence:undefined,reason:"Record a new native supplier price draft while the original price is being read"};
+   const review=await previewSupplierPrice(f.actor,update,f.deps);
+   await publishSupplierPrice(f.actor,{draft:review.draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID()},f.deps);
+  }
+  return result;
+ });
+ await expect(readLaundryPriceChange(f.actor,{associationId:f.recorded.associationId},f.deps)).rejects.toBeInstanceOf(InventoryCatalogConflictError);
+ expect(recorded).toBe(true);
+});
 it("detects a possible laundry rate change and publishes/replays a source-bound native price version without changing prior invoices or stock",async()=>{
  const f=await priceChangeFixture();expect(f.priceContext).toMatchObject({state:"POSSIBLE_CHANGE",expected:{amount:"159.00"},actual:{amount:"172.00"},affected:[f.item.key]});
  const review=await previewSupplierPrice(f.actor,f.priceDraft,f.deps),nonce=randomUUID(),command={draft:review.draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:nonce},saved=await Promise.all([publishSupplierPrice(f.actor,command,f.deps),publishSupplierPrice(f.actor,command,f.deps)]);expect(saved[0].versionId).toBe(saved[1].versionId);expect(saved.map(row=>row.replayed).sort()).toEqual([false,true]);
