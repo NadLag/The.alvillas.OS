@@ -80,9 +80,21 @@ describe("actual property-attributed finance and immutable mortgage history",()=
  it("derives property performance from exact sealed postings and original stay dates", async () => {
    const f = await fixture();
    const ctx = await grantPerformanceReports(f);
-   await withTenant(db, f.org, async tx => {
+   const operationalRoles = await withTenant(db, f.org, async tx => {
      const finance = new FinanceRepository(tx, f.org);
      const claim = await finance.ensureLedgerAccount({ code: "OWNER_PAYABLE", name: "Original claim", accountType: "CLAIM_OWNERSHIP", normalSide: "CREDIT" });
+     const cashBank = await finance.ensureLedgerAccount({ code: "BANK_KPI_CASH", name: "Operating cash bank", accountType: "ASSET_LOCATION", normalSide: "DEBIT" });
+     const wallet = await finance.ensureLedgerAccount({ code: "WALLET_KPI_CASH", name: "Staff cash wallet", accountType: "STAFF_WALLET", normalSide: "DEBIT" });
+     const unlinkedWallet = await finance.ensureLedgerAccount({ code: "WALLET_KPI_UNLINKED", name: "Unlinked internal account", accountType: "STAFF_WALLET", normalSide: "DEBIT" });
+     await tx.teamWallet.create({ data: { organizationId: f.org, personId: f.person.id, ledgerAccountId: wallet.id, createdBy: f.account.id } });
+     for (const [debit, credit, amount] of [[cashBank.id, claim.id, "20.07"], [wallet.id, cashBank.id, "8.02"], [unlinkedWallet.id, claim.id, "99.07"]]) {
+       const value = Money.of(amount, "MAD");
+       await finance.createFinancialTransaction({ reference: randomUUID(), description: "Original cash position movement", occurredAt: new Date("2026-03-08T08:00:00Z"),
+         idempotencyKey: randomUUID(), createdBy: f.account.id, postings: [
+           { ledgerAccountId: debit, side: "DEBIT", amount: value, bucket: "REPORT_CASH_TRANSFER", dimensions: {} },
+           { ledgerAccountId: credit, side: "CREDIT", amount: value, bucket: "REPORT_CASH_TRANSFER", dimensions: {} }
+         ] });
+     }
      const dimensions = { property_id: f.property.id };
      for (const [currency, amount] of [["MAD", "9007199254740993.07"], ["EUR", "71.13"]]) {
        await finance.createFinancialTransaction({ reference: randomUUID(), description: "Original posted lodging revenue", occurredAt: new Date("2026-03-08T09:00:00Z"),
@@ -96,6 +108,25 @@ describe("actual property-attributed finance and immutable mortgage history",()=
        nights: 1, idempotencyKey: randomUUID() } });
      await tx.calendarBlock.create({ data: { organizationId: f.org, propertyId: f.property.id, kind: "MAINTENANCE", source: "MANUAL",
        checkIn: new Date("2026-03-09"), checkOut: new Date("2026-03-10"), idempotencyKey: randomUUID() } });
+     const region = await tx.region.create({ data: { organizationId: f.org, name: "Report region" } });
+     const city = await tx.city.create({ data: { organizationId: f.org, regionId: region.id, name: "Report city" } });
+     await tx.property.update({ where: { id: f.property.id }, data: { cityId: city.id, regionId: region.id } });
+     const outside = await tx.property.create({ data: { organizationId: f.org, name: "Other report property", addressLine1: "Other address",
+       city: "Other city", timezone: "UTC", propertyType: "VILLA", bedrooms: 1, bathrooms: 1, maxGuests: 2, amenities: [], photoUrls: [] } });
+     const completedAt = new Date("2026-03-08T13:00:00Z");
+     const task = { organizationId: f.org, type: "TRANSFER", state: "COMPLETED" as const, dueDate: new Date("2026-03-08"),
+       completedAt, completedByPersonId: f.person.id, titleTranslations: { en: "Scoped report job", fr: "Tâche liée au rapport" } };
+     const insideTask = await tx.operationTask.create({ data: { ...task, propertyId: f.property.id, idempotencyKey: randomUUID() } });
+     await tx.operationTask.create({ data: { ...task, propertyId: outside.id, idempotencyKey: randomUUID() } });
+     const roles: { id: string; expected: string }[] = [];
+     for (const [scopeType, scopeId, expired] of [["city", city.id, false], ["region", region.id, false], ["job", insideTask.id, false],
+       ["city", city.id, true]] as const) {
+       const role = await tx.role.create({ data: { organizationId: f.org, key: `report-${randomUUID()}`, name: "Historical operational role" } });
+       await tx.roleAssignment.create({ data: { organizationId: f.org, roleId: role.id, personId: f.person.id, scopeType, scopeId,
+         validFrom: new Date("2026-03-01"), validTo: expired ? new Date("2026-03-08T12:00:00Z") : new Date("2026-04-01") } });
+       roles.push({ id: role.id, expected: expired ? "0" : "1" });
+     }
+     return roles;
    });
    const filter = { propertyId: f.property.id, fromOn: "2026-03-08", toOn: "2026-03-10", currency: "MAD" };
    const original = await financial(f), report = await getPropertyPerformanceReport(ctx, filter, { db });
@@ -114,7 +145,15 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    const kpis = await getKpiReport(kpiActor, filter, { db });
    expect(kpis.metrics.find(row => row.key === "occupancy")?.count).toBe("50.00%");
    expect(kpis.metrics.find(row => row.key === "adr")?.amount?.toJSON().amount).toBe("9007199254740993.07");
+   expect(kpis.metrics.find(row => row.key === "kpiCashBalance")?.amount).toBeNull();
    expect(kpis.metrics.find(row => row.key === "kpiOwnerCash")?.amount).toBeNull();
+   const portfolio = await getKpiReport(kpiActor, { ...filter, propertyId: undefined }, { db });
+   expect(portfolio.metrics.find(row => row.key === "kpiCashBalance")?.amount?.toJSON().amount).toBe("20.07");
+   for (const role of operationalRoles) {
+     const scoped = await getKpiReport(kpiActor, { ...filter, propertyId: undefined, roleId: role.id }, { db });
+     expect(scoped.metrics.find(row => row.key === "kpiCompleted")?.count).toBe(role.expected);
+     expect(scoped.metrics.find(row => row.key === "kpiCashBalance")?.amount).toBeNull();
+   }
    const quarter = await getKpiReport(kpiActor, { propertyId: f.property.id, currency: "EUR", period: "2026-Q1" }, { db });
    expect(quarter).toMatchObject({ fromOn: "2026-01-01", toOn: "2026-03-31" });
    expect(quarter.metrics.find(row => row.key === "adr")?.amount?.toJSON().amount).toBe("71.13");
