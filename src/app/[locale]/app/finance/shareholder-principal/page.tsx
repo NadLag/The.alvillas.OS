@@ -13,7 +13,9 @@ export default async function ShareholderPrincipalPage({ params, searchParams }:
 }) {
   const locale = safeLocale((await params).locale);
   setRequestLocale(locale);
-  const [actor, t, query] = await Promise.all([requireCompensationSession(locale), getTranslations("ShareholderPrincipal"), searchParams]);
+  const [actor, t, bank, query] = await Promise.all([
+    requireCompensationSession(locale), getTranslations("ShareholderPrincipal"), getTranslations("BankStatements"), searchParams
+  ]);
   const category = typeof query.category === "string" && query.category.length <= 80 ? query.category : undefined;
   const workspace = await readShareholderPrincipalWorkspace(actor, category).catch((error: unknown) => {
     if (error instanceof ShareholderPrincipalAccessError) notFound();
@@ -21,7 +23,7 @@ export default async function ShareholderPrincipalPage({ params, searchParams }:
   });
 
   return <AdminShell className="resource-page" testId="shareholder-principal-page">
-    <ShellHeader title={t("title")} actions={<Link className="secondary-button" href={`/${locale}/app/finance/bank-statements`}>{t("bankStatements")}</Link>} />
+    <ShellHeader eyebrow={bank("eyebrow")} title={t("title")} actions={<Link className="secondary-button" href={`/${locale}/app/finance/bank-statements`}>{t("bankStatements")}</Link>} />
     {workspace.categories.length ? <form className="statement-filters">
       <label className="field"><span>{t("mapping")}</span><select name="category" defaultValue={category ?? ""} required>
         <option value="" disabled>{t("chooseMapping")}</option>
