@@ -2,8 +2,10 @@ import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { withTenant } from "@/platform/db/tenant";
+import { recordPublicPageView, utcAnalyticsDate } from "@/platform/website/analytics-service";
+import { PublicWebsiteAnalyticsRepository } from "@/platform/website/analytics-repository";
 import { readWebsiteLegalPublication } from "@/platform/website/legal-publication";
-import { websiteLegalPolicyKey } from "@/platform/website/website-policy";
+import { websiteAnalyticsPolicyKey, websiteLegalPolicyKey } from "@/platform/website/website-policy";
 import { provisionIntegrationRole } from "./support/database-role";
 import { nativeGuestHubFixture } from "./support/guest-hub-fixture";
 
@@ -56,4 +58,45 @@ it("publishes only an effective reviewed document from the configured tenant and
   }));
   expect(await readWebsiteLegalPublication(database, { env, now: new Date("2026-04-08T00:00:00Z") })).toEqual([]);
   expect(await readWebsiteLegalPublication(database, { env, now: afterApproval })).toEqual(published);
+});
+
+it("preserves existing anonymous counts and declines a page view waiting behind a policy withdrawal", async () => {
+  const { organizationId, account } = await nativeGuestHubFixture(admin, database);
+  const day = utcAnalyticsDate();
+  const count = () => withTenant(database, organizationId, tx =>
+    new PublicWebsiteAnalyticsRepository(tx, organizationId).list(day));
+  const view = { locale: "ar", path: "/services" };
+
+  await recordPublicPageView(organizationId, view, database);
+  expect(await count()).toEqual([]);
+
+  const approval = await withTenant(database, organizationId, tx =>
+    new ConfigRuleRepository(tx, organizationId).createVersion({
+      key: websiteAnalyticsPolicyKey, scopeType: "organization", createdBy: account.id,
+      effectiveFrom: new Date("2020-01-01"), reason: "Approve isolated aggregate analytics for this test",
+      value: { enabled: true, approval_reference: "Isolated aggregate analytics approval", window_seconds: 86_400, maximum_events: 10 }
+    }));
+  await recordPublicPageView(organizationId, view, database);
+  const before = [{ ...view, pageViews: 1n }];
+  expect(await count()).toEqual(before);
+
+  let recording: Promise<unknown> | undefined;
+  await withTenant(database, organizationId, async tx => {
+    const policies = new ConfigRuleRepository(tx, organizationId);
+    await policies.retireVersion({ ruleId: approval.id, effectiveFrom: new Date(), createdBy: account.id,
+      reason: "Withdraw isolated analytics approval while a page view arrives" });
+    const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    recording = recordPublicPageView(organizationId, view, database).catch((error: unknown) => error);
+
+    await expect.poll(async () => {
+      const [{ waiting }] = await admin.$queryRaw<{ waiting: boolean }[]>`
+        SELECT EXISTS (
+          SELECT FROM pg_stat_activity
+          WHERE wait_event = 'advisory' AND ${pid}::integer = ANY(pg_blocking_pids(pg_stat_activity.pid))
+        ) AS waiting`;
+      return waiting;
+    }, { timeout: 8_000 }).toBe(true);
+  });
+  expect(await recording).toBeUndefined();
+  expect(await count()).toEqual(before);
 });
