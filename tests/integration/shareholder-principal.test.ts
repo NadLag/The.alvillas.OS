@@ -106,7 +106,10 @@ describe("native shareholder principal approval and bank reconciliation", () => 
     const firstCommand = await reviewed(input(advance.id));
     await expect(approveShareholderPrincipal({ ...fixture.ctx, authContext: await authContextForAccount(organizationId, fixture.account.id, { db }) },
       firstCommand, { db })).rejects.toBeInstanceOf(ShareholderPrincipalAccessError);
-    const first = await approveShareholderPrincipal(actor, firstCommand, { db });
+    const approvals = await Promise.all([approveShareholderPrincipal(actor, firstCommand, { db }), approveShareholderPrincipal(actor, firstCommand, { db })]);
+    const first = approvals[0];
+    expect(approvals.map(result => result.transactionId)).toEqual([first.transactionId, first.transactionId]);
+    expect(approvals.map(result => result.idempotent).sort()).toEqual([false, true]);
     expect(await approveShareholderPrincipal(actor, firstCommand, { db })).toEqual({ transactionId: first.transactionId, idempotent: true });
     const confirm = (businessTransactionId: string, bankLine: typeof advance, direction: "TO_BUSINESS" | "TO_PERSONAL") =>
       household.scoped(householdActor, householdId, async scope => {
