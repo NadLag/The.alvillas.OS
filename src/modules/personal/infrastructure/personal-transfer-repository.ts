@@ -71,7 +71,9 @@ export class PersonalTransferRepository {
         && request.resolution.businessTransactionId === businessTransactionId) return;
       throw new PersonalConflict();
     }
-    const rule = await new ConfigRuleRepository(tx, organizationId).resolve({
+    const policies = new ConfigRuleRepository(tx, organizationId);
+    await policies.lockVersion(businessPersonalTransferPolicyKey, "organization");
+    const rule = await policies.resolve({
       key: businessPersonalTransferPolicyKey, scopes: [{ scopeType: "organization", scopeId: null }], asOf: new Date()
     });
     const policy = businessPersonalTransferPolicySchema.safeParse(rule?.parsedValue);
