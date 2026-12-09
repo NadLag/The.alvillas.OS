@@ -161,7 +161,9 @@ test("Shareholder approval reconciles original bank evidence and confirms the Pe
     const advance = await approve("en", "advance", "1000.07", "advance");
     const repayment = await approve("fr", "repayment", "250.04", "repayment");
     const denied = await review("ar", "overpayment");
-    await expect(page.getByRole("alert")).toHaveText(denied.changed);
+    await expect(page.getByTestId("shareholder-principal-page").getByRole("alert")).toHaveText(denied.changed);
+    const overpaymentKey = `shareholder-principal:${lineId("overpayment")}`;
+    expect(await tenant(tx => tx.financialTransaction.count({ where: { organizationId, idempotencyKey: overpaymentKey } }))).toBe(0);
     const reversal = await approve("ar", "reversal", "250.04", "advance", "repayment");
     expect(reversal.reversesTransactionId).toBe(repayment.id);
     await page.getByRole("link", { name: ar.ShareholderPrincipal.another, exact: true }).click();
@@ -187,8 +189,8 @@ test("Shareholder approval reconciles original bank evidence and confirms the Pe
     await request.getByRole("button", { name: t.save, exact: true }).click();
     const requested = page.locator("li").filter({ hasText: category });
     await expect(requested.getByText(t.pendingTransfer, { exact: true })).toBeVisible();
-    await requested.getByText(t.approveTransfer, { exact: true }).click();
-    await requested.getByLabel(t.transferReference, { exact: true }).fill(advance.id);
+    await requested.getByText(t.approveTransfer, { exact: true }).and(requested.locator("summary")).click();
+    await requested.getByRole("textbox", { name: t.transferReference, exact: true }).fill(advance.id);
     await requested.getByRole("button", { name: t.approveTransfer, exact: true }).click();
     await expect(requested.getByText(t.confirmedTransfer, { exact: true })).toBeVisible();
     await expect(requested).toContainText(formatCurrencyAmount("ar", "1000.07", "MAD"));
