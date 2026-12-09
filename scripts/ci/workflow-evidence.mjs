@@ -7,20 +7,22 @@ import { fileURLToPath, URL } from "node:url";
 export const browserProjects = Object.freeze(["chromium", "field-mobile"]);
 export const browserShards = Object.freeze([1, 2, 3]);
 export const postgresShards = Object.freeze([1, 2]);
+export const browserJobName = (project, shard) => shard === 1 ? `playwright (${project})` : `playwright (${project}, shard ${shard})`;
+export const postgresJobName = shard => `postgres-execution (shard ${shard})`;
 
 const sources = {
   static: { job: "static", name: "static", manifest: "static", artifact: "static" },
   "restore-build": { job: "restore-build", name: "restore-build", manifest: "restore-build", artifact: "restore-build" },
   ...Object.fromEntries(postgresShards.map(postgresShard => [
     `postgres:${postgresShard}`, {
-      job: "postgres-execution", postgresShard, name: `postgres-execution (shard ${postgresShard})`,
+      job: "postgres-execution", postgresShard, name: postgresJobName(postgresShard),
       manifest: `postgres-execution-${postgresShard}`, artifact: `postgres-execution-${postgresShard}`
     }
   ])),
   ...Object.fromEntries(browserProjects.flatMap(project => browserShards.map(shard => [
     `playwright:${project}:${shard}`, {
       job: "playwright", project, shard,
-      name: shard === 1 ? `playwright (${project})` : `playwright (${project}, shard ${shard})`,
+      name: browserJobName(project, shard),
       manifest: `playwright-${project}`,
       artifact: `playwright-${project}-${shard}`
     }

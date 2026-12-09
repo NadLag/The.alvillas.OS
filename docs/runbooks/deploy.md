@@ -80,12 +80,23 @@ For acceptance, use labeled properties, import reservation CSV twice, modify dat
 
 Production promotion is manual and requires owner approval.
 
+### PostgreSQL and restore qualification
+
+Obtain provider approval, the recovery window, and the accepted recovery objectives before binding production. The handbook proposes an RPO of at most 15 minutes and an RTO of at most four hours. Keep the approved provider and database identity, the private runner identity, the restore timestamp and the drill result with the production approval.
+
+1. Provision an independent production PostgreSQL database with PITR after owner approval. Use an encrypted connection and compare both production endpoints against the approved provider database identity. Confirm that neither endpoint identifies the staging database.
+2. Bind `DATABASE_URL` privately in the Vercel Production environment to the restricted application login. Store `DIRECT_DATABASE_URL` for the approved direct endpoint and migration login in the protected production migration environment. For the approved migration subprocess, supply that direct binding as Prisma's `DATABASE_URL`. Confirm both logins connect to the same production database through their intended network paths. Verify the runtime role is non-owner, has no `BYPASSRLS`, and cannot mutate retained financial or audit history.
+3. Rehearse provider PITR into a fresh isolated recovery database. Record the selected point, measured data loss and elapsed recovery time. Run the checks in [Restore](restore.md) and verify preserved migration, ledger, audit and inventory history. Pair the approved private object snapshot and verify restricted downloads against the isolated application.
+4. Confirm the owner approved the exact tested revision, the restore result and the migration window. Keep staging, synthetic QA and the real-villa pilot evidence independently identifiable. Keep all credentials and connection URLs out of evidence output.
+
 Before production promotion:
 
 1. Confirm the target is the ALVILLAS OS production project, not `alvillas.com`.
 2. Confirm a fresh database backup or restore point exists.
 3. Apply forward-only migrations with production approval.
 4. Exercise the tested staging build.
-5. Promote only the tested build.
+5. Verify health, readiness and exact version on the candidate before promotion and on the production domain after promotion. Readiness requires HTTP 200 and every required service check to pass.
+
+Run `Promote Production` from the exact approved main commit with the approval reference. The repository owner approves the run in GitHub's protected `Production` environment. Administrator bypass is disabled. The workflow verifies the recorded approval, all required main CI jobs and the permanent staging deployment before it builds. It stages the production artifact without assigning the production domain, then checks the candidate's health, readiness and exact production revision before promotion. If a check fails, investigate the candidate without moving the production alias. The database migration, restore evidence and approval remain part of the release procedure.
 
 Rollback follows [rollback.md](rollback.md).
