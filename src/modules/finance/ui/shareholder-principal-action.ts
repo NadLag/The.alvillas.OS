@@ -19,19 +19,20 @@ export type ShareholderPrincipalFormState =
 export async function shareholderPrincipalAction(category: string, state: ShareholderPrincipalFormState, form: FormData): Promise<ShareholderPrincipalFormState> {
   const actor = await financeActorContextFromSession(await auth());
   if (!actor) return { status: "error", error: "denied" };
-  const suppliedReversal = form.get("reversesBankLineId");
-  const input = {
-    category,
-    bankLineId: String(form.get("bankLineId") ?? ""),
-    reason: String(form.get("reason") ?? ""),
-    reversesBankLineId: suppliedReversal ? String(suppliedReversal) : null
-  };
   try {
     if (form.get("command") === "approve" && state.status === "review" && state.input.category === category) {
       await approveShareholderPrincipal(actor, { ...state.input, reviewFingerprint: state.review.reviewFingerprint });
       return { status: "approved" };
     }
     if (form.get("command") !== "review") return { status: "error", error: "invalid" };
+    const bankLineId = form.get("bankLineId");
+    const reason = form.get("reason");
+    const reversesBankLineId = form.get("reversesBankLineId");
+    if (typeof bankLineId !== "string" || typeof reason !== "string" ||
+        (reversesBankLineId !== null && typeof reversesBankLineId !== "string")) {
+      return { status: "error", error: "invalid" };
+    }
+    const input = { category, bankLineId, reason, reversesBankLineId: reversesBankLineId || null };
     return { status: "review", input, review: await reviewShareholderPrincipal(actor, input) };
   } catch (error) {
     if (error instanceof ShareholderPrincipalAccessError || error instanceof BankReconciliationAccessError) return { status: "error", error: "denied" };

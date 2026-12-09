@@ -1,4 +1,4 @@
-import { Prisma } from "@prisma/client";
+import type { Prisma } from "@prisma/client";
 import type { TenantTransaction } from "@/platform/db/tenant";
 import { shareholderPrincipalAccountType, shareholderPrincipalBucket } from "@/platform/ledger/business-personal-transfer-policy";
 import { Money } from "@/platform/money/money";

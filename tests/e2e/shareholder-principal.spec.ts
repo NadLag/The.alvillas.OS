@@ -142,7 +142,8 @@ test("Shareholder approval reconciles original bank evidence and confirms the Pe
       const t = copy[locale].ShareholderPrincipal;
       await expect(page.getByTestId("shareholder-principal-page").getByRole("heading", { name: t.title })).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
-      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      const scrollWidth = await page.locator("html").evaluate((element: { scrollWidth: number }) => element.scrollWidth);
+      expect(scrollWidth).toBeLessThanOrEqual(360);
       await page.getByLabel(t.bankLine, { exact: true }).selectOption(lineId(key));
       if (reversal) await page.getByLabel(t.reversal, { exact: true }).selectOption(lineId(reversal));
       await page.getByLabel(t.reason, { exact: true }).fill(`Review original synthetic ${key} ${marker}`);
