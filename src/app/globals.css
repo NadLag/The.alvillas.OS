@@ -744,6 +744,16 @@
   overflow-wrap: anywhere;
 }
 
+.resource-page[data-testid="command-center-today"] .resource-row {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.resource-page[data-testid="command-center-today"] .resource-row > * {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
 .data-row {
   display: flex;
   align-items: center;
