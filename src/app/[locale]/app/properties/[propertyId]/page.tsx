@@ -18,6 +18,7 @@ import {
 import {
   ManagementAgreementForm,
   PropertyBookingChannelForm,
+  PropertyHouseRulesForm,
   PropertyLifecycleForm,
   PropertyOnboardingHeadlineForm,
   PropertyOperatingProfileForm,
@@ -1401,6 +1402,27 @@ export default async function PropertyDetailPage({
               reason: t("properties.lifecycle.reason"),
               save: t("properties.headlineSave"),
               saved: t("properties.headlineSaved"),
+              saving: t("common.saving"),
+              validation: t("forms.validation"),
+              unauthorized: t("forms.unauthorized"),
+              forbidden: t("forms.forbidden"),
+              notFound: t("forms.notFound"),
+              generic: t("forms.generic")
+            }}
+            locale={appLocale}
+            propertyId={property.id}
+          />
+        ) : null}
+        {canEditProperty ? (
+          <PropertyHouseRulesForm
+            houseRules={property.onboardingProfile?.houseRules ?? []}
+            labels={{
+              rules: t("properties.form.houseRules"),
+              instructions: t("properties.houseRulesInstructions"),
+              reason: t("properties.lifecycle.reason"),
+              save: t("properties.houseRulesSave"),
+              saved: t("properties.houseRulesSaved"),
+              sourceChanged: t("properties.houseRulesChanged"),
               saving: t("common.saving"),
               validation: t("forms.validation"),
               unauthorized: t("forms.unauthorized"),

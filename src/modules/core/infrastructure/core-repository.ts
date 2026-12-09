@@ -735,6 +735,14 @@ export class CoreRepository {
     });
   }
 
+  async updatePropertyHouseRules(propertyId: string, houseRules: string[], actorId: string) {
+    await this.tx.propertyOnboardingProfile.upsert({
+      where: { propertyId, organizationId: this.organizationId },
+      create: { propertyId, organizationId: this.organizationId, houseRules, createdBy: actorId },
+      update: { houseRules }
+    });
+  }
+
   async listPropertyLifecycleEvents(propertyId: string): Promise<PropertyLifecycleEventSummary[]> {
     const events = await this.tx.auditLog.findMany({
       where: {

@@ -918,6 +918,10 @@
       "noOnboardingProfile": "Aucun profil onboarding renseigne.",
       "headlineSave": "Enregistrer le titre",
       "headlineSaved": "Titre de la propriété enregistré.",
+      "houseRulesInstructions": "Saisissez une règle par ligne. Toute modification nécessite une nouvelle version approuvée dans l’espace voyageur.",
+      "houseRulesSave": "Enregistrer le règlement intérieur",
+      "houseRulesSaved": "Règlement intérieur de la propriété enregistré.",
+      "houseRulesChanged": "Le règlement a été modifié ailleurs. Copiez votre brouillon, rechargez la propriété et vérifiez le règlement actuel avant d’enregistrer.",
       "photoCount": "Photos",
       "lifecycle": {
         "title": "Cycle de vie de la propriete",

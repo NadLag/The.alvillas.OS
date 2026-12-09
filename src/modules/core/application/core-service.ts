@@ -15,6 +15,7 @@ import {
   managementAgreementConfigValues,
   managementAgreementAmendmentInputSchema,
   ownerInputSchema,
+  propertyHouseRulesUpdateSchema,
   propertyLifecycleTransitionInputSchema,
   propertyOnboardingHeadlineUpdateSchema,
   propertyOperatingProfileInputSchema,
@@ -564,6 +565,40 @@ export async function updatePropertyOnboardingHeadline(ctx: CoreActorContext, ra
       reason: input.reason,
       requestId: meta.requestId,
       occurredAt: await repository.clock()
+    });
+    await checkAccess();
+  });
+}
+
+export class PropertyHouseRulesConflictError extends Error {
+  constructor() { super("property_house_rules_changed"); }
+}
+
+export async function updatePropertyHouseRules(ctx: CoreActorContext, raw: unknown, deps: CoreServiceDeps = {}) {
+  if (ctx.organizationId !== ctx.authContext.organizationId || ctx.actorId !== ctx.authContext.userAccountId ||
+      !ctx.authContext.permissions.has("property:edit")) throw new CoreAuthorizationError();
+  const input = propertyHouseRulesUpdateSchema.parse(raw);
+  const meta = await auditMeta(deps);
+
+  return withTenant(db(deps), ctx.organizationId, async tx => {
+    const repository = new CoreRepository(tx, ctx.organizationId);
+    await repository.lockOnboardingProperty(input.propertyId);
+    const property = await repository.findProperty(input.propertyId);
+    if (!property) throw new CoreNotFoundError();
+    const checks: CurrentAuthorityCheck[] = [{ action: "edit", resource: {
+      type: "property", organizationId: ctx.organizationId, id: property.id, propertyId: property.id,
+      city: property.cityId ?? undefined, region: property.regionId ?? undefined, status: property.status, occurredAt: property.createdAt
+    } }];
+    const checkAccess = async () => recheckAccountAuthorization(ctx, tx, await repository.clock(), checks, new CoreAuthorizationError());
+    await checkAccess();
+    const original = property.onboardingProfile?.houseRules ?? [];
+    if (JSON.stringify(original) !== JSON.stringify(input.expectedRules)) throw new PropertyHouseRulesConflictError();
+    if (JSON.stringify(original) === JSON.stringify(input.rules)) return;
+    await repository.updatePropertyHouseRules(property.id, input.rules, ctx.actorId);
+    await writeAuditEvent(tx, {
+      organizationId: ctx.organizationId, actorId: ctx.actorId, action: "property.house_rules.update", resourceType: "property",
+      resourceId: property.id, propertyScopeId: property.id, before: { houseRules: original }, after: { houseRules: input.rules },
+      reason: input.reason, requestId: meta.requestId, ipAddress: meta.ipAddress, occurredAt: await repository.clock()
     });
     await checkAccess();
   });
