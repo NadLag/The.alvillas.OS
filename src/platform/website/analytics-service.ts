@@ -22,8 +22,10 @@ export async function recordPublicPageView(organizationId: string, raw: unknown,
   assertOrganizationId(organizationId);
   const input = publicWebsiteAnalyticsInput.parse(raw);
   await withTenant(db, organizationId, async tx => {
+    const policies = new ConfigRuleRepository(tx, organizationId);
+    await policies.lockVersion(websiteAnalyticsPolicyKey, "organization");
     const now = new Date();
-    const rule = await new ConfigRuleRepository(tx, organizationId).resolve({
+    const rule = await policies.resolve({
       key: websiteAnalyticsPolicyKey, scopes: [{ scopeType: "organization", scopeId: null }], asOf: now
     });
     const policy = websiteAnalyticsPolicySchema.safeParse(rule?.parsedValue);

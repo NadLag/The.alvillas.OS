@@ -33,7 +33,7 @@ export class KpiReportRepository {
     const { ownerId, bookingSource, personId, roleId } = scope;
     const [row] = await this.tx.$queryRaw<KpiOperations[]>(Prisma.sql`
       WITH properties AS (
-        SELECT property.id,property.timezone FROM property WHERE organization_id=${this.organizationId}::uuid
+        SELECT property.id,property.timezone,property.city_id,property.region_id FROM property WHERE organization_id=${this.organizationId}::uuid
           AND (${propertyId}::uuid IS NULL OR property.id=${propertyId}::uuid)
           ${ownerId ? Prisma.sql`AND EXISTS (SELECT 1 FROM property_owner owner
              WHERE owner.organization_id=property.organization_id AND owner.property_id=property.id AND owner.owner_id=${ownerId}::uuid
@@ -56,7 +56,15 @@ export class KpiReportRepository {
               AND grant_role.valid_from<=coalesce(task.completed_at,${endsAt})
               AND (grant_role.valid_to IS NULL OR grant_role.valid_to>coalesce(task.completed_at,${endsAt}))
               AND (grant_role.archived_at IS NULL OR grant_role.archived_at>coalesce(task.completed_at,${endsAt}))
-              AND (grant_role.scope_type='organization' OR grant_role.scope_type='property' AND grant_role.scope_id=task.property_id)
+              AND CASE grant_role.scope_type
+                WHEN 'organization' THEN true
+                WHEN 'region' THEN grant_role.scope_id=p.region_id
+                WHEN 'city' THEN grant_role.scope_id=p.city_id
+                WHEN 'property' THEN grant_role.scope_id=task.property_id
+                WHEN 'reservation' THEN grant_role.scope_id=task.reservation_id
+                WHEN 'job' THEN grant_role.scope_id=task.id
+                ELSE false
+              END
               AND (grant_role.conditions IS NULL OR grant_role.conditions='{}'::jsonb))` : Prisma.empty}
       ), completions AS (
         SELECT * FROM tasks WHERE state='COMPLETED' AND completed_at>=${startsAt} AND completed_at<${endsAt}
@@ -163,9 +171,10 @@ export class KpiReportRepository {
           JOIN financial_transaction t ON (t.organization_id,t.id)=(p.organization_id,p.transaction_id)
           JOIN ledger_account a ON (a.organization_id,a.id)=(p.organization_id,p.ledger_account_id)
           WHERE ${broad && !propertyId} AND p.organization_id=${this.organizationId}::uuid AND p.currency=${currency}
-            AND t.sealed AND t.occurred_at<${endsAt} AND a.normal_side='DEBIT' AND a.account_type='ASSET_LOCATION'
-            AND (a.code ~ '^(BANK|CASH)($|[_:])' OR EXISTS (SELECT 1 FROM team_wallet w
-              WHERE w.organization_id=a.organization_id AND w.ledger_account_id=a.id))) AS "cashBalances",
+            AND t.sealed AND t.occurred_at<${endsAt} AND a.normal_side='DEBIT'
+            AND ((a.account_type='ASSET_LOCATION' AND a.code ~ '^(BANK|CASH)($|[_:])')
+              OR (a.account_type='STAFF_WALLET' AND EXISTS (SELECT 1 FROM team_wallet w
+                WHERE w.organization_id=a.organization_id AND w.ledger_account_id=a.id)))) AS "cashBalances",
         CASE WHEN ${broad} THEN (SELECT count(*)::text FROM variances WHERE resolved_at IS NULL OR resolved_at>=${endsAt}) END AS "varianceOpen",
         (SELECT sum(CASE WHEN resolved_at IS NULL OR resolved_at>=${endsAt} THEN abs(variance_amount) ELSE 0 END)::text FROM variances) AS "varianceAmount",
         (SELECT sum(abs(expected_amount))::text FROM variances) AS "varianceExpected"`);

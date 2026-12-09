@@ -5,15 +5,18 @@ import {authContextForAccount} from "@/platform/authz/account-context";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {previewServiceCatalogChange,publishServiceCatalogChange} from "@/modules/services/application/service-catalog-service";
 import {nativeServiceCatalogFixture} from "./service-catalog-fixture";
+import {createIndependentFixtureGrants} from "./independent-fixture-grants";
 import type {NativeGuestHubFixtureIdentity} from "./guest-hub-fixture";
 
 export async function nativeServiceOrderFixture(admin:PrismaClient,db:PrismaClient,identity?:NativeGuestHubFixtureIdentity){
  const f=await nativeServiceCatalogFixture(admin,db,identity),grants={...f.grants};
  await withTenant(db,f.organizationId,async tx=>{
-  for(const key of[...["view","create","edit","approve","void","reject","validate"].map(action=>"service_order:"+action),"task:view","task:edit","task:assign","task:validate"]){
-   const permission=await tx.permission.findFirstOrThrow({where:{organizationId:f.organizationId,key}}),role=await tx.role.create({data:{organizationId:f.organizationId,key:"service_order_"+randomUUID(),name:"Independent owned service order "+key}});await tx.rolePermission.create({data:{organizationId:f.organizationId,roleId:role.id,permissionId:permission.id}});
-   const grant=await tx.roleAssignment.create({data:{organizationId:f.organizationId,userAccountId:f.account.id,personId:f.person.id,roleId:role.id,scopeType:"property",scopeId:f.property.id,validFrom:new Date("2020-01-01")}});grants[key]=grant.id;
-  }
+  const keys=[...["view","create","edit","approve","void","reject","validate"].map(action=>"service_order:"+action),"task:view","task:edit","task:assign","task:validate"];
+  Object.assign(grants,await createIndependentFixtureGrants(tx,{
+   organizationId:f.organizationId,personId:f.person.id,userAccountId:f.account.id
+  },{
+   rolePrefix:"service_order_",roleName:"Independent owned service order ",scopes:keys.map(key=>({key,propertyId:f.property.id}))
+  }));
   await new ConfigRuleRepository(tx,f.organizationId).createVersion({key:"services.ordering",scopeType:"property",scopeId:f.property.id,createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),reason:"Explicit fictional native order request policy",value:{schemaVersion:1,max_quantity:10,max_service_days:10,participant_basis:"SELECTED_RESERVATION_GUESTS",date_basis:"INCLUSIVE_RESERVATION_DATES"}});
   await new ConfigRuleRepository(tx,f.organizationId).createVersion({key:"ops.checklists",scopeType:"property",scopeId:f.property.id,createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),reason:"Explicit fictional native service checklist",value:{checklists:[{key:"owned_service",name:f.entry.name,items:[{key:"complete",label:f.entry.name}]}]}});
  });

@@ -17,14 +17,29 @@ import {inventoryMovementReceiptSchema} from "../domain/movement-command";
 import {inventoryPurchaseEntrySchema,inventoryPurchaseContextSchema,inventoryPurchaseDraftSchema,inventoryPurchaseCommandSchema,inventoryPurchaseProofSchema,inventoryPurchaseReceiptSchema,inventoryPurchaseReviewSchema,inventoryPurchaseReceived,inventoryPurchaseSourceReceived,inventoryPurchaseCancelled,inventoryPurchaseReceiptKey,inventoryPurchaseSourceKey,canonicalInventoryPurchaseLines,type InventoryPurchaseDraft} from "../domain/purchase-expense";
 type Dependencies={db?:TenantTransactionRunner;requestId?:string};
 const json=(value:unknown)=>JSON.parse(JSON.stringify(value))as Prisma.InputJsonObject;
-async function prepare(actor:AccountActorContext,tx:TenantTransaction,draft:InventoryPurchaseDraft){
- const context=await inventoryMovementAuthorityInTransaction(actor,tx,["create"]),repository=new InventoryPurchaseRepository(tx,actor.organizationId),{recheck,...source}=await inspectInventoryPurchaseExpense(actor,tx,draft.source),proof=inventoryPurchaseProofSchema.parse(source),lines=[],stocks=[];
+async function purchaseSources(actor:AccountActorContext,tx:TenantTransaction,draft:InventoryPurchaseDraft){
+ const context=await inventoryMovementAuthorityInTransaction(actor,tx,["create"]);
+ const repository=new InventoryPurchaseRepository(tx,actor.organizationId);
+ const {recheck,...source}=await inspectInventoryPurchaseExpense(actor,tx,draft.source);
+ const proof=inventoryPurchaseProofSchema.parse(source);
  if(await repository.byOriginal(proof.kind,proof.rootId))throw new InventoryCatalogConflictError();
- for(const line of canonicalInventoryPurchaseLines(draft.lines)){
-  const stock=await inventoryMovementSourcesInTransaction(actor,context,line.itemId,[line.locationId],[],true);if(proof.propertyId&&stock.locations.some(location=>location.propertyId&&location.propertyId!==proof.propertyId))throw new InventoryCatalogDefinitionError();stocks.push(stock);
-  lines.push(await previewInventoryMovement(actor,{kind:"PURCHASE",...line,reason:draft.reason},{db:repository.runner()}));
+ const draftLines=canonicalInventoryPurchaseLines(draft.lines);
+ const stocks=[];
+ for(const line of draftLines){
+  const stock=await inventoryMovementSourcesInTransaction(actor,context,line.itemId,[line.locationId],[],true);
+  if(proof.propertyId&&stock.locations.some(location=>location.propertyId&&location.propertyId!==proof.propertyId))throw new InventoryCatalogDefinitionError();
+  stocks.push(stock);
  }
- await recheck();return{...context,checks:[...context.checks,...stocks.flatMap(stock=>stock.checks)],repository,proof,recheck,lines,stocks,reviewFingerprint:jsonbFingerprint({draft,source:proof.fingerprint,lines:lines.map(line=>line.reviewFingerprint)})};
+ return {...context,checks:[...context.checks,...stocks.flatMap(stock=>stock.checks)],repository,proof,recheck,draftLines,stocks};
+}
+async function prepare(actor:AccountActorContext,tx:TenantTransaction,draft:InventoryPurchaseDraft){
+ const {draftLines,...sources}=await purchaseSources(actor,tx,draft);
+ const lines=[];
+ for(const line of draftLines){
+  lines.push(await previewInventoryMovement(actor,{kind:"PURCHASE",...line,reason:draft.reason},{db:sources.repository.runner()}));
+ }
+ await sources.recheck();
+ return {...sources,lines,reviewFingerprint:jsonbFingerprint({draft,source:sources.proof.fingerprint,lines:lines.map(line=>line.reviewFingerprint)})};
 }
 export async function previewInventoryPurchase(actor:AccountActorContext,raw:unknown,deps:Dependencies={}){
  const draft=inventoryPurchaseDraftSchema.parse(raw);return withTenant(deps.db??prisma,actor.organizationId,async tx=>{const first=await prepare(actor,tx,draft),last=await prepare(actor,tx,draft);if(first.reviewFingerprint!==last.reviewFingerprint)throw new InventoryCatalogConflictError();return inventoryPurchaseReviewSchema.parse({draft,reviewFingerprint:last.reviewFingerprint,source:last.proof,lines:last.lines});});
@@ -36,7 +51,14 @@ async function receipt(actor:AccountActorContext,tx:TenantTransaction,nonce:stri
 export async function publishInventoryPurchase(actor:AccountActorContext,raw:unknown,deps:Dependencies={}){
  const command=inventoryPurchaseCommandSchema.parse(raw);return withTenant(deps.db??prisma,actor.organizationId,async tx=>{
   const inventory=new InventoryRepository(tx,actor.organizationId),repository=new InventoryPurchaseRepository(tx,actor.organizationId);await inventory.lockMovementCommand("purchase:"+command.idempotencyKey);await inventoryMovementAuthorityInTransaction(actor,tx);const existing=await repository.byNonce(command.idempotencyKey);if(existing){if(existing.type!==inventoryPurchaseReceived)throw new InventoryCatalogConflictError();const value=await receipt(actor,tx,command.idempotencyKey);if(jsonbFingerprint({draft:value.draft,reviewFingerprint:value.reviewFingerprint})!==jsonbFingerprint({draft:command.draft,reviewFingerprint:command.reviewFingerprint}))throw new InventoryCatalogConflictError();return{...value,replayed:true};}
-  await lockInventoryPurchaseExpenseSource(actor,tx,command.draft.source);const initial=await prepare(actor,tx,command.draft);await inventory.lockMovementCommand("purchase-source:"+initial.proof.kind+":"+initial.proof.rootId);await inventory.lockMovementStreamBatch(initial.stocks.map(stock=>({item:stock.item,locations:stock.locations})));const prepared=await prepare(actor,tx,command.draft);if(prepared.reviewFingerprint!==command.reviewFingerprint)throw new InventoryCatalogConflictError();const movements=[];
+  await lockInventoryPurchaseExpenseSource(actor,tx,command.draft.source);
+  const initial=await purchaseSources(actor,tx,command.draft);
+  await initial.recheck();
+  await inventory.lockMovementCommand("purchase-source:"+initial.proof.kind+":"+initial.proof.rootId);
+  await inventory.lockMovementStreamBatch(initial.stocks.map(stock=>({item:stock.item,locations:stock.locations})));
+  const prepared=await prepare(actor,tx,command.draft);
+  if(prepared.reviewFingerprint!==command.reviewFingerprint)throw new InventoryCatalogConflictError();
+  const movements=[];
   for(const line of prepared.lines){const{replayed,...movement}=await publishInventoryMovement(actor,{draft:line.draft,reviewFingerprint:line.reviewFingerprint,idempotencyKey:randomUUID()},{db:repository.runner(),requestId:deps.requestId});if(replayed)throw new InventoryCatalogConflictError();movements.push(movement);}
   const now=await inventory.catalogClock(),value=inventoryPurchaseReceiptSchema.parse({schemaVersion:1,organizationId:actor.organizationId,actorId:actor.actorId,idempotencyKey:command.idempotencyKey,draft:command.draft,reviewFingerprint:command.reviewFingerprint,source:prepared.proof,movements,receivedAt:now.toISOString()});await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:inventoryPurchaseReceived,resourceType:"inventory_purchase",resourceId:command.idempotencyKey,propertyScopeId:prepared.proof.propertyId,after:json({receiptId:value.idempotencyKey,movementGroupIds:value.movements.map(movement=>movement.groupId),sourceKind:value.source.kind}),reason:command.draft.reason,requestId:deps.requestId??randomUUID(),occurredAt:now});await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"inventory.purchase.financial_source_linked",resourceType:"financial_transaction",resourceId:value.source.transactionId,propertyScopeId:value.source.propertyId,after:json({receiptId:value.idempotencyKey,movementGroupIds:value.movements.map(movement=>movement.groupId)}),reason:command.draft.reason,requestId:deps.requestId??randomUUID(),occurredAt:now});await repository.outbox.append(inventoryPurchaseReceived,json(value),inventoryPurchaseReceiptKey(command.idempotencyKey),now);await repository.outbox.append(inventoryPurchaseSourceReceived,json(value),inventoryPurchaseSourceKey(value.source.kind,value.source.rootId),now);await prepared.recheck();for(const stock of prepared.stocks)await verifyInventoryMovementSourcesInTransaction(actor,tx,{source:stock,checks:prepared.checks,cap:prepared.cap});await recheckAccountAuthorization(actor,tx,await inventory.catalogClock(),prepared.checks,new InventoryCatalogAccessError());await prepared.recheck();return{...value,replayed:false};
  });
