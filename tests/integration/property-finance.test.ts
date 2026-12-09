@@ -80,9 +80,21 @@ describe("actual property-attributed finance and immutable mortgage history",()=
  it("derives property performance from exact sealed postings and original stay dates", async () => {
    const f = await fixture();
    const ctx = await grantPerformanceReports(f);
-   await withTenant(db, f.org, async tx => {
+   const operationalRoles = await withTenant(db, f.org, async tx => {
      const finance = new FinanceRepository(tx, f.org);
      const claim = await finance.ensureLedgerAccount({ code: "OWNER_PAYABLE", name: "Original claim", accountType: "CLAIM_OWNERSHIP", normalSide: "CREDIT" });
+     const cashBank = await finance.ensureLedgerAccount({ code: "BANK_KPI_CASH", name: "Operating cash bank", accountType: "ASSET_LOCATION", normalSide: "DEBIT" });
+     const wallet = await finance.ensureLedgerAccount({ code: "WALLET_KPI_CASH", name: "Staff cash wallet", accountType: "STAFF_WALLET", normalSide: "DEBIT" });
+     const unlinkedWallet = await finance.ensureLedgerAccount({ code: "WALLET_KPI_UNLINKED", name: "Unlinked internal account", accountType: "STAFF_WALLET", normalSide: "DEBIT" });
+     await tx.teamWallet.create({ data: { organizationId: f.org, personId: f.person.id, ledgerAccountId: wallet.id, createdBy: f.account.id } });
+     for (const [debit, credit, amount] of [[cashBank.id, claim.id, "20.07"], [wallet.id, cashBank.id, "8.02"], [unlinkedWallet.id, claim.id, "99.07"]]) {
+       const value = Money.of(amount, "MAD");
+       await finance.createFinancialTransaction({ reference: randomUUID(), description: "Original cash position movement", occurredAt: new Date("2026-03-08T08:00:00Z"),
+         idempotencyKey: randomUUID(), createdBy: f.account.id, postings: [
+           { ledgerAccountId: debit, side: "DEBIT", amount: value, bucket: "REPORT_CASH_TRANSFER", dimensions: {} },
+           { ledgerAccountId: credit, side: "CREDIT", amount: value, bucket: "REPORT_CASH_TRANSFER", dimensions: {} }
+         ] });
+     }
      const dimensions = { property_id: f.property.id };
      for (const [currency, amount] of [["MAD", "9007199254740993.07"], ["EUR", "71.13"]]) {
        await finance.createFinancialTransaction({ reference: randomUUID(), description: "Original posted lodging revenue", occurredAt: new Date("2026-03-08T09:00:00Z"),
@@ -96,6 +108,25 @@ describe("actual property-attributed finance and immutable mortgage history",()=
        nights: 1, idempotencyKey: randomUUID() } });
      await tx.calendarBlock.create({ data: { organizationId: f.org, propertyId: f.property.id, kind: "MAINTENANCE", source: "MANUAL",
        checkIn: new Date("2026-03-09"), checkOut: new Date("2026-03-10"), idempotencyKey: randomUUID() } });
+     const region = await tx.region.create({ data: { organizationId: f.org, name: "Report region" } });
+     const city = await tx.city.create({ data: { organizationId: f.org, regionId: region.id, name: "Report city" } });
+     await tx.property.update({ where: { id: f.property.id }, data: { cityId: city.id, regionId: region.id } });
+     const outside = await tx.property.create({ data: { organizationId: f.org, name: "Other report property", addressLine1: "Other address",
+       city: "Other city", timezone: "UTC", propertyType: "VILLA", bedrooms: 1, bathrooms: 1, maxGuests: 2, amenities: [], photoUrls: [] } });
+     const completedAt = new Date("2026-03-08T13:00:00Z");
+     const task = { organizationId: f.org, type: "TRANSFER", state: "COMPLETED" as const, dueDate: new Date("2026-03-08"),
+       completedAt, completedByPersonId: f.person.id, titleTranslations: { en: "Scoped report job", fr: "Tâche liée au rapport" } };
+     const insideTask = await tx.operationTask.create({ data: { ...task, propertyId: f.property.id, idempotencyKey: randomUUID() } });
+     await tx.operationTask.create({ data: { ...task, propertyId: outside.id, idempotencyKey: randomUUID() } });
+     const roles: { id: string; expected: string }[] = [];
+     for (const [scopeType, scopeId, expired] of [["city", city.id, false], ["region", region.id, false], ["job", insideTask.id, false],
+       ["city", city.id, true]] as const) {
+       const role = await tx.role.create({ data: { organizationId: f.org, key: `report-${randomUUID()}`, name: "Historical operational role" } });
+       await tx.roleAssignment.create({ data: { organizationId: f.org, roleId: role.id, personId: f.person.id, scopeType, scopeId,
+         validFrom: new Date("2026-03-01"), validTo: expired ? new Date("2026-03-08T12:00:00Z") : new Date("2026-04-01") } });
+       roles.push({ id: role.id, expected: expired ? "0" : "1" });
+     }
+     return roles;
    });
    const filter = { propertyId: f.property.id, fromOn: "2026-03-08", toOn: "2026-03-10", currency: "MAD" };
    const original = await financial(f), report = await getPropertyPerformanceReport(ctx, filter, { db });
@@ -114,7 +145,15 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    const kpis = await getKpiReport(kpiActor, filter, { db });
    expect(kpis.metrics.find(row => row.key === "occupancy")?.count).toBe("50.00%");
    expect(kpis.metrics.find(row => row.key === "adr")?.amount?.toJSON().amount).toBe("9007199254740993.07");
+   expect(kpis.metrics.find(row => row.key === "kpiCashBalance")?.amount).toBeNull();
    expect(kpis.metrics.find(row => row.key === "kpiOwnerCash")?.amount).toBeNull();
+   const portfolio = await getKpiReport(kpiActor, { ...filter, propertyId: undefined }, { db });
+   expect(portfolio.metrics.find(row => row.key === "kpiCashBalance")?.amount?.toJSON().amount).toBe("20.07");
+   for (const role of operationalRoles) {
+     const scoped = await getKpiReport(kpiActor, { ...filter, propertyId: undefined, roleId: role.id }, { db });
+     expect(scoped.metrics.find(row => row.key === "kpiCompleted")?.count).toBe(role.expected);
+     expect(scoped.metrics.find(row => row.key === "kpiCashBalance")?.amount).toBeNull();
+   }
    const quarter = await getKpiReport(kpiActor, { propertyId: f.property.id, currency: "EUR", period: "2026-Q1" }, { db });
    expect(quarter).toMatchObject({ fromOn: "2026-01-01", toOn: "2026-03-31" });
    expect(quarter.metrics.find(row => row.key === "adr")?.amount?.toJSON().amount).toBe("71.13");
@@ -147,19 +186,25 @@ describe("actual property-attributed finance and immutable mortgage history",()=
      await tx.property.update({ where: { id: f.property.id }, data: { status: "ACTIVE" } });
      await new ConfigRuleRepository(tx, f.org).createVersion({ key: "finance.kpi_refresh", scopeType: "organization",
        createdBy: f.account.id, effectiveFrom: new Date("2020-01-01"), reason: "Configured materialized calendar window",
-       value: { periods: ["CURRENT_MONTH"], refresh_minutes: 60 } });
+       value: { periods: ["CURRENT_MONTH", "CURRENT_QUARTER"], refresh_minutes: 60 } });
    });
    const calendarDue = () => withTenant(db, f.org, tx => kpiCalendarNeedsRefresh(tx, f.org));
    expect(await calendarDue()).toBe(true);
-   expect(await refreshKpiCalendar(f.org, db)).toBe(1);
+   expect(await refreshKpiCalendar(f.org, db)).toBe(2);
    expect(await calendarDue()).toBe(false);
    expect(await refreshKpiCalendar(f.org, db)).toBe(0);
    expect(await cache(f.org)).toMatchObject([{ propertyId: f.property.id, occupied: "0" }]);
    expect(await cache(another.org)).toBeNull();
+   await withTenant(db, f.org, tx => tx.$executeRaw`
+     UPDATE report_calendar_materialization SET computed_at=clock_timestamp()-interval '61 minutes'
+     WHERE organization_id=${f.org}::uuid AND period_key='CURRENT_QUARTER'`);
+   expect(await calendarDue()).toBe(true);
+   expect(await refreshKpiCalendar(f.org, db)).toBe(1);
+   expect(await calendarDue()).toBe(false);
    await withTenant(db, f.org, tx => tx.property.update({ where: { id: f.property.id }, data: { name: "Updated native property name" } }));
    expect(await cache(f.org)).toBeNull();
    expect(await calendarDue()).toBe(true);
-   expect(await refreshKpiCalendar(f.org, db)).toBe(1);
+   expect(await refreshKpiCalendar(f.org, db)).toBe(2);
    expect(await cache(f.org)).toMatchObject([{ propertyName: "Updated native property name" }]);
  });
 
@@ -311,10 +356,13 @@ describe("actual property-attributed finance and immutable mortgage history",()=
        location("OTA_CLEARING_BOOKING"), finance.ensureLedgerAccount({ code: "OWNER_PAYABLE", name: "Private owner payable",
          normalSide: "CREDIT", accountType: "CLAIM_OWNERSHIP" })
      ]);
-     const record = async (debit: string, credit: string, amount: string, propertyId?: string, currency = "MAD") => {
+     const wallet = (code: string) => finance.ensureLedgerAccount({ code, name: code, normalSide: "DEBIT", accountType: "STAFF_WALLET" });
+     const [linked, unlinked] = await Promise.all([wallet("WALLET_ORIGINAL_REPORT"), wallet("WALLET_UNLINKED_REPORT")]);
+     await tx.teamWallet.create({ data: { organizationId: f.org, personId: f.person.id, ledgerAccountId: linked.id, createdBy: f.account.id } });
+     const record = async (debit: string, credit: string, amount: string, propertyId?: string, currency = "MAD", occurredAt = "2026-03-08T12:00:00Z") => {
        const value = Money.of(amount, currency), dimensions = propertyId ? { property_id: propertyId } : {};
        await finance.createFinancialTransaction({ reference: randomUUID(), description: "Native source of company performance",
-         idempotencyKey: randomUUID(), occurredAt: new Date("2026-03-08T12:00:00Z"), createdBy: f.account.id, postings: [
+         idempotencyKey: randomUUID(), occurredAt: new Date(occurredAt), createdBy: f.account.id, postings: [
            { ledgerAccountId: debit, side: "DEBIT", amount: value, bucket: "REPORT_TEST", dimensions },
            { ledgerAccountId: credit, side: "CREDIT", amount: value, bucket: "REPORT_TEST", dimensions }
          ] });
@@ -327,6 +375,8 @@ describe("actual property-attributed finance and immutable mortgage history",()=
      await record(custody.id, claim.id, "100.00", f.property.id);
      await record(clearing.id, claim.id, "200.00", f.property.id);
      await record(bank.id, commission.id, "55.25", f.property.id, "EUR");
+     await record(linked.id, bank.id, "7.31", undefined, "MAD", "2026-03-07T12:00:00Z");
+     await record(unlinked.id, bank.id, "2.05");
      await tx.reservation.create({ data: { organizationId: f.org, propertyId: f.property.id, reference: randomUUID(),
        source: "DIRECT", status: "CHECKED_OUT", guestName: "Private individual", checkIn: new Date("2026-03-08"), checkOut: new Date("2026-03-09"),
        nights: 1, idempotencyKey: randomUUID() } });
@@ -335,14 +385,14 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    const original = await financial(f), report = await getCompanyPerformanceReport(ctx, filter, { db });
    expect(report.revenue.toJSON().amount).toBe("1000.01");
    expect(report.profit.toJSON().amount).toBe("739.91");
-   expect(report.cashPosition.toJSON().amount).toBe("1517.68");
+   expect(report.cashPosition.toJSON().amount).toBe("1515.63");
    expect(report.outsidePortfolio.toJSON().amount).toBe("-9.99");
    const asRole = (roleKey: string) => ({ ...ctx.authContext, assignments: ctx.authContext.assignments?.map(grant => ({ ...grant, roleKey })) });
    expect(dashboardAccess(asRole("finance")).profiles).toEqual(["finance"]);
    expect(dashboardAccess(asRole("operations_manager")).profiles).toEqual(["manager", "operations"]);
    const dashboard = await getCommandFinance(ctx, filter, { db });
    expect([dashboard.revenue, dashboard.expenses, dashboard.cash, dashboard.ownerPayable, dashboard.companyBalance]
-     .map(value => value.toJSON().amount)).toEqual(["1000.01", "260.10", "1517.68", "1077.77", "739.91"]);
+     .map(value => value.toJSON().amount)).toEqual(["1000.01", "260.10", "1515.63", "1077.77", "739.91"]);
    const euroDashboard = await getCommandFinance(ctx, { ...filter, currency: "EUR" }, { db });
    expect(euroDashboard.ownerPayable.toJSON()).toEqual({ amount: "0.00", currency: "EUR" });
    await expect(getCommandFinance(f.ctx, filter, { db })).rejects.toBeInstanceOf(PerformanceReportAccessError);
@@ -356,7 +406,7 @@ describe("actual property-attributed finance and immutable mortgage history",()=
      return performanceReportFile({ ...original, organizationId: f.org, kind: "COMPANY_PERFORMANCE", propertyId: null,
        metrics: [...metrics.financial, ...metrics.cash] }, "CSV", "en", policy, "companyTitle");
    } }, { db });
-   expect(new TextDecoder().decode(bytes)).toContain("1517.68");
+   expect(new TextDecoder().decode(bytes)).toContain("1515.63");
    await expect(getCompanyPerformanceReport(f.ctx, filter, { db })).rejects.toBeInstanceOf(PerformanceReportAccessError);
    expect(await financial(f)).toEqual(original);
  });

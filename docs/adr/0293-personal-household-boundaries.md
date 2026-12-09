@@ -14,4 +14,6 @@ The staging workflow injects the dedicated GitHub staging environment secret int
 
 F-PER-11 uses the explicit transfer record and an append-only resolution. Confirmation requires current household edit access, independent organization journal view and approval, an effective approved `finance.business_personal_transfers` account mapping, and an exact match against one sealed company posting pair. The journal remains read-only in this workflow. A unique settlement reference prevents counting a company posting twice. Personal reports use confirmed bridge records as a distinct transfer total and never return the source journal identity.
 
+Transfer confirmation acquires the organization policy version lock before reading the approved account mapping. Policy writers use the same lock. If a withdrawal commits first, confirmation sees the withdrawn mapping and leaves the transfer pending with its original journal intact.
+
 A posted company reversal reconciles as a separate, explicitly approved opposite transfer linked to the original household confirmation. Confirmation shares the journal reversal lock and preserves both original records. Reports use the effective dates of the two confirmations and continue to read the household bridge alone.

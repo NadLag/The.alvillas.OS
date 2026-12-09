@@ -227,14 +227,37 @@ describe("Personal OS on isolated PostgreSQL", () => {
       new PersonalTransferRepository(scope).confirm(confirm))).rejects.toBeInstanceOf(PersonalAccessDenied);
     await expect(households.scoped(financeActor, household, (scope) =>
       new PersonalTransferRepository(scope).confirm(confirm))).rejects.toBeInstanceOf(PersonalConflict);
-    const policy = await withTenant(db, organizationId, (tx) =>
-      new ConfigRuleRepository(tx, organizationId).createVersion({
-        key: businessPersonalTransferPolicyKey, scopeType: "organization", createdBy: financeActor.accountId,
-        effectiveFrom: new Date("2020-01-01"), reason: "Approved fixture categories",
-        value: { approval_reference: "CONFIRMED-FIXTURE", categories: [
-          { category: "Approved settlement", cash_account_code: "BANK", company_account_code: "CAPITAL" }
-        ] }
-      }));
+    const approvedCategory = {
+      key: businessPersonalTransferPolicyKey, scopeType: "organization", createdBy: financeActor.accountId,
+      effectiveFrom: new Date("2020-01-01"), reason: "Approved fixture categories",
+      value: { approval_reference: "CONFIRMED-FIXTURE", categories: [
+        { category: "Approved settlement", cash_account_code: "BANK", company_account_code: "CAPITAL" }
+      ] }
+    };
+    const approve = () => withTenant(db, organizationId, (tx) =>
+      new ConfigRuleRepository(tx, organizationId).createVersion(approvedCategory));
+    await approve();
+    let confirmation: Promise<unknown> | undefined;
+    await withTenant(db, organizationId, async (tx) => {
+      const policies = new ConfigRuleRepository(tx, organizationId);
+      await policies.lockVersion(businessPersonalTransferPolicyKey, "organization");
+      const [{ pid }] = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      confirmation = households.scoped(financeActor, household, (scope) =>
+        new PersonalTransferRepository(scope).confirm(confirm)).catch((error: unknown) => error);
+      await expect.poll(async () => {
+        const [{ waiting }] = await admin.$queryRaw<{ waiting: boolean }[]>`
+          SELECT EXISTS (
+            SELECT FROM pg_stat_activity
+            WHERE wait_event = 'advisory' AND ${pid}::integer = ANY(pg_blocking_pids(pg_stat_activity.pid))
+          ) AS waiting
+        `;
+        return waiting;
+      }, { timeout: 8_000 }).toBe(true);
+      await policies.createVersion({ ...approvedCategory, lifecycle: "RETIRED", reason: "Withdraw the fixture categories" });
+    });
+    expect(await confirmation).toBeInstanceOf(PersonalConflict);
+    expect(await getJournal()).toEqual(before);
+    const policy = await approve();
     await households.scoped(financeActor, household, async (scope) => {
       const transfers = new PersonalTransferRepository(scope);
       await transfers.confirm(confirm);

@@ -23,11 +23,9 @@ async function calendarWork(tx: TenantTransaction, organizationId: string) {
   const sourceRevision = await calendar.revision();
   const today = calendarDateAt(now, timezone);
   const minimum = new Date(now.getTime() - policy.refresh_minutes * 60_000);
-  const pending = [];
-  for (const key of policy.periods) {
-    const input = { ...reportCalendarBounds(key, today), key, ruleId: rule.id, timezone, sourceRevision, observedAt: now };
-    if (!await calendar.fresh(input, minimum)) pending.push(input);
-  }
+  const periods = policy.periods.map(key => ({ ...reportCalendarBounds(key, today), key, ruleId: rule.id,
+    timezone, sourceRevision, observedAt: now }));
+  const pending = await calendar.periodsNeedingRefresh(periods, minimum);
   return { calendar, source, pending };
 }
 
