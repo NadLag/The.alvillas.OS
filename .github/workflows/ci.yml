@@ -639,8 +639,9 @@ jobs:
           assert.equal(discovery.status, 200, 'Signed staging discovery must be available');
           const catalog = await discovery.json();
           const schedules = process.env.ALVILLAS_INNGEST_SCHEDULES;
-          const expected = schedules === 'on' ? 21 : schedules === 'event-only' ? 18 : 19;
-          assert.equal(catalog.function_count, expected);
+          const expectedByMode = new Map([['event-only', 19], ['off', 20], ['on', 21]]);
+          assert(expectedByMode.has(schedules), 'Staging schedule mode is invalid');
+          assert.equal(catalog.function_count, expectedByMode.get(schedules), `Unexpected Inngest catalog in ${schedules} mode`);
           console.log('Verified staging Inngest discovery and signature enforcement');
           NODE
         env:

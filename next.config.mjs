@@ -2,6 +2,7 @@ import createNextIntlPlugin from "next-intl/plugin";
 import process from "node:process";
 
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
+const documentPolicy = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'";
 const pdfRenderAssets = ["./node_modules/@sparticuz/chromium/bin/*.br", "./src/platform/exports/fonts/*.ttf"];
 
 /** @type {import('next').NextConfig} */
@@ -29,11 +30,24 @@ const nextConfig = {
   experimental: { serverActions: { bodySizeLimit: "4mb" } },
   logging: { serverFunctions: false },
   async headers() {
-    return [{ source: "/sw.js", headers: [
-      { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
-      { key: "Service-Worker-Allowed", value: "/" },
-      { key: "Content-Security-Policy", value: "default-src 'self'; connect-src 'self'" }
-    ] }];
+    return [
+      { source: "/:path*", headers: [
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+        ...(process.env.NODE_ENV === "production"
+          ? [{ key: "Strict-Transport-Security", value: "max-age=31536000" }]
+          : [])
+      ] },
+      { source: "/:locale(en|fr|ar)/:path*", headers: [
+        { key: "Content-Security-Policy", value: documentPolicy },
+        { key: "X-Frame-Options", value: "DENY" }
+      ] },
+      { source: "/sw.js", headers: [
+        { key: "Cache-Control", value: "no-cache, no-store, must-revalidate" },
+        { key: "Service-Worker-Allowed", value: "/" },
+        { key: "Content-Security-Policy", value: "default-src 'self'; connect-src 'self'" }
+      ] }
+    ];
   }
 };
 

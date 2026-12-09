@@ -1,4 +1,4 @@
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { withTenant } from "@/platform/db/tenant";
@@ -8,8 +8,13 @@ import { nativeGuestCategorizedOrdersFixture, nativeGuestSpecialOrderFixture, na
 import { nativeChefMenuFixture } from "../../integration/support/chef-menu-fixture";
 import { provisionIntegrationRole } from "../../integration/support/database-role";
 
-function recordPhase(phase: string) {
-  process.stderr.write(`Guest order fixture ${phase}\n`);
+let phase = "validating the isolated database";
+const startedAt = process.hrtime.bigint();
+const elapsedMilliseconds = () => Number((process.hrtime.bigint() - startedAt) / 1_000_000n);
+
+function recordPhase(next: string) {
+  phase = next;
+  process.stderr.write(`Guest order fixture ${phase} (${elapsedMilliseconds()} ms)\n`);
 }
 
 async function prepare() {
@@ -46,7 +51,7 @@ async function prepare() {
     await decide("GRANTED");
     return { token: capability.token, serviceKey: fixture.entry.key };
   } finally {
-    recordPhase("disconnecting database clients");
+    process.stderr.write(`Guest order fixture disconnecting database clients (${elapsedMilliseconds()} ms)\n`);
     await db?.$disconnect();
     await admin.$disconnect();
   }
@@ -55,6 +60,11 @@ async function prepare() {
 void prepare().then(result => {
   process.stdout.write(JSON.stringify(result), error => process.exit(error ? 1 : 0));
 }, (error: unknown) => {
-  process.stderr.write(error instanceof Error ? error.name : "FixtureError");
+  process.stderr.write(JSON.stringify({
+    phase,
+    durationMs: elapsedMilliseconds(),
+    name: error instanceof Error ? error.name : "FixtureError",
+    databaseCode: error instanceof Prisma.PrismaClientKnownRequestError ? error.code : undefined
+  }) + "\n");
   process.exitCode = 1;
 });

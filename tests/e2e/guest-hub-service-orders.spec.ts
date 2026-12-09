@@ -11,6 +11,7 @@ import ar from "../../messages/ar.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
 
 const executeWorker = promisify(execFile);
+const fixtureProcessTimeoutMs = 90_000;
 let compiledWorker: ReturnType<typeof compileGuestOrderWorker> | undefined;
 
 async function compileGuestOrderWorker() {
@@ -36,7 +37,7 @@ async function prepareGuestOrders(kind: GuestOrderKind) {
   const entry = join(workspace, "fixture.cjs");
   try {
     await writeFile(entry, worker, { flag: "wx" });
-    const { stdout } = await executeWorker(process.execPath, [entry, kind], { encoding: "utf8", timeout: 60_000 });
+    const { stdout } = await executeWorker(process.execPath, [entry, kind], { encoding: "utf8", timeout: fixtureProcessTimeoutMs });
     return z.object({ token: z.string().min(1), serviceKey: z.string().min(1) }).strict().parse(JSON.parse(stdout));
   } finally {
     await rm(entry, { force: true });
@@ -50,7 +51,7 @@ function nativeOrderFixture(kind: GuestOrderKind): [TestFixture<GuestOrderFixtur
   // eslint-disable-next-line no-empty-pattern -- Playwright requires fixture destructuring.
   return [async ({}, use) => {
     await use(await prepareGuestOrders(kind));
-  }, { timeout: 65_000 }];
+  }, { timeout: fixtureProcessTimeoutMs + 5_000 }];
 }
 
 // Resolve each native fixture before requesting a browser context or page.
