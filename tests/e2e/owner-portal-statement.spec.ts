@@ -122,8 +122,12 @@ test.describe("owner portal live balance and statement", () => {
     );
 
     const arabicProperty = `/ar/app/owner-portal/properties/${scenario.propertyId}`;
+    await page.goto("/ar/app/owner-portal");
+    await expect(page.getByTestId("owner-portal-page").getByRole("heading", { name: "بوابة المالك", exact: true })).toBeVisible();
+    await expect(page.getByTestId("owner-property-row")).toHaveCount(1);
     await page.goto(`${arabicProperty}?${periodQuery}`);
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await expect(page.getByTestId("owner-statement-page").getByText("الرصيد الافتتاحي", { exact: true })).toBeVisible();
     await expect(page.getByTestId("owner-statement-closing")).toHaveAttribute("data-amount", totals.closing);
     await expect(page.getByTestId("owner-property-condition")).toContainText(ar.OwnerPortal.condition.states.CLEAR);
     const arabicWorkspaces = [
