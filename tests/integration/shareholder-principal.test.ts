@@ -54,14 +54,14 @@ function privateAgreementStore() {
 }
 
 describe("native shareholder principal approval and bank reconciliation", () => {
-  it("retains the verified original bank lines, refuses overpayment and records an attributed immutable reversal", async () => {
-    const fixture = await actualBankReconciliationFixture(db, admin, ["1000.07", "-250.04", "-750.04", "250.04"]);
+  it("retains original bank evidence, separates shareholder balances, refuses overpayment and seals reversals", async () => {
+    const fixture = await actualBankReconciliationFixture(db, admin, ["1000.07", "-250.04", "-750.04", "250.04", "25.08", "-25.09"]);
     const organizationId = fixture.org;
     const category = "shareholder_principal_mad";
-    const { approver, approverPerson, shareholder, liability } = await withTenant(db, organizationId, async tx => {
+    const secondCategory = "second_shareholder_principal_mad";
+    const { approver, approverPerson, mappings } = await withTenant(db, organizationId, async tx => {
       const approverPerson = await tx.person.create({ data: { organizationId, displayName: "Synthetic independent principal approver" } });
       const approver = await tx.userAccount.create({ data: { organizationId, personId: approverPerson.id } });
-      const shareholder = await tx.person.create({ data: { organizationId, displayName: "Synthetic approved shareholder" } });
       const role = await tx.role.create({ data: { organizationId, key: "synthetic_principal_approver", name: "Synthetic principal approver" } });
       const permissions = await tx.permission.findMany({ where: { organizationId, key: { in: required } } });
       expect(permissions).toHaveLength(required.length);
@@ -69,44 +69,53 @@ describe("native shareholder principal approval and bank reconciliation", () => 
       await tx.roleAssignment.createMany({ data: [{ userAccountId: approver.id, personId: approverPerson.id },
         { userAccountId: fixture.account.id, personId: fixture.person.id }].map(identity => ({ ...identity, organizationId, roleId: role.id,
         scopeType: "organization", validFrom: new Date("2020-01-01") })) });
-      const liability = await tx.ledgerAccount.create({ data: { organizationId, code: "SYNTHETIC_SHAREHOLDER_4463_A", name: "Synthetic principal liability",
-        accountType: shareholderPrincipalAccountType, normalSide: "CREDIT" } });
+      const mappings = [];
+      for (const [letter, key] of [["A", category], ["B", secondCategory]]) {
+        const shareholder = await tx.person.create({ data: { organizationId, displayName: `Synthetic shareholder ${letter}` } });
+        const liability = await tx.ledgerAccount.create({ data: { organizationId, code: `SYNTHETIC_SHAREHOLDER_4463_${letter}`,
+          name: `Synthetic principal liability ${letter}`, accountType: shareholderPrincipalAccountType, normalSide: "CREDIT" } });
+        mappings.push({ category: key, shareholder, liability });
+      }
       await new ConfigRuleRepository(tx, organizationId).createVersion({ key: documentArchivePolicyKey, scopeType: "organization",
         createdBy: approver.id, effectiveFrom: new Date("2020-01-01"), reason: "Authorize the synthetic shareholder agreement archive",
         value: { source: "NATIVE_DOCUMENT_ARCHIVE", encryption: "APP_MANAGED_AEAD", history: "APPEND_ONLY", downloads: "AUTHORIZED_SERVER_PROXY",
           types: [{ key: "shareholder_agreement", labels: { en: "Shareholder agreement", fr: "Convention d’associé", ar: "اتفاقية الشريك" },
             sources: ["PERSON"], privacy: ["sensitive","financial"], content_types: ["application/pdf"], max_bytes: 20000 }],
           upload_admission: { window_seconds: 3600, max_requests: 10 }, storage_url_seconds: 30 } });
-      return { approver, approverPerson, shareholder, liability };
+      return { approver, approverPerson, mappings };
     });
     const actor = { organizationId, actorId: approver.id, personId: approverPerson.id,
       authContext: await authContextForAccount(organizationId, approver.id, { db }) };
     const household = new HouseholdRepository(db);
     const householdActor = { organizationId, accountId: approver.id };
     const householdId = await household.provision(householdActor, "Synthetic approved shareholder household", "Synthetic transfer steward");
-    const bytes = Buffer.from("%PDF-1.7\nSynthetic signed principal agreement\n%%EOF\n");
-    const document = { documentId: null, source: { kind: "PERSON", id: shareholder.id }, typeKey: "shareholder_agreement", kind: "FILE", locale: "en",
-      title: "Synthetic signed shareholder agreement", fileName: "shareholder-agreement.pdf", contentType: "application/pdf", fileSize: bytes.length,
-      sha256: createHash("sha256").update(bytes).digest("hex"), supersedesId: null, effectiveFrom: null, templateKey: null };
-    const reviewedDocument = await reviewDocumentUpload(actor, document, { db });
-    const admission = await admitDocumentUpload(actor, { ...document, reviewFingerprint: reviewedDocument.reviewFingerprint,
-      idempotencyKey: randomUUID(), reason: "Retain the exact signed synthetic shareholder agreement" }, { db });
-    const uploaded = await uploadDocumentBytes(actor, { admissionId: admission.id }, bytes, { db, objects: privateAgreementStore() });
-    expect(uploaded.version).toBeDefined();
+    const categories = [];
+    const objects = privateAgreementStore();
+    for (const { category, shareholder, liability } of mappings) {
+      const bytes = Buffer.from(`%PDF-1.7\nSynthetic signed principal agreement for ${shareholder.displayName}\n%%EOF\n`);
+      const document = { documentId: null, source: { kind: "PERSON", id: shareholder.id }, typeKey: "shareholder_agreement", kind: "FILE", locale: "en",
+        title: `Synthetic agreement for ${shareholder.displayName}`, fileName: "shareholder-agreement.pdf", contentType: "application/pdf", fileSize: bytes.length,
+        sha256: createHash("sha256").update(bytes).digest("hex"), supersedesId: null, effectiveFrom: null, templateKey: null };
+      const reviewedDocument = await reviewDocumentUpload(actor, document, { db });
+      const admission = await admitDocumentUpload(actor, { ...document, reviewFingerprint: reviewedDocument.reviewFingerprint,
+        idempotencyKey: randomUUID(), reason: "Retain the exact signed synthetic shareholder agreement" }, { db });
+      const uploaded = await uploadDocumentBytes(actor, { admissionId: admission.id }, bytes, { db, objects });
+      expect(uploaded.version).toBeDefined();
+      categories.push({ category, cash_account_code: fixture.banks.receipt.code, company_account_code: liability.code,
+        principal: { shareholder_person_id: shareholder.id, household_id: householdId, agreement_document_id: uploaded.documentId, currency: "MAD" } });
+    }
     await withTenant(db, organizationId, tx => new ConfigRuleRepository(tx, organizationId).createVersion({ key: businessPersonalTransferPolicyKey,
       scopeType: "organization", createdBy: approver.id, effectiveFrom: new Date("2020-01-01"), reason: "Approve synthetic separate MAD shareholder principal",
-      value: { approval_reference: "SYNTHETIC-ACCOUNTING-APPROVAL", categories: [{ category, cash_account_code: fixture.banks.receipt.code,
-        company_account_code: liability.code, principal: { shareholder_person_id: shareholder.id, household_id: householdId,
-          agreement_document_id: uploaded.documentId, currency: "MAD" } }] } }));
+      value: { approval_reference: "SYNTHETIC-ACCOUNTING-APPROVAL", categories } }));
 
-    const [advance, repayment, overpayment, reversal] = fixture.lines;
+    const [advance, repayment, overpayment, reversal, secondAdvance, secondOverpayment] = fixture.lines;
     const input = (bankLineId: string, reversesBankLineId: string | null = null) => ({ category, bankLineId, reversesBankLineId,
       reason: "Retain original synthetic statement and approved principal" });
     const reviewed = async (draft: ReturnType<typeof input>) => ({ ...draft, reviewFingerprint: (await reviewShareholderPrincipal(actor, draft, { db })).reviewFingerprint });
     const firstCommand = await reviewed(input(advance.id));
     const importer = { ...fixture.ctx, authContext: await authContextForAccount(organizationId, fixture.account.id, { db }) };
     expect((await readShareholderPrincipalWorkspace(importer, category, { db })).selected?.bankLines).toEqual([]);
-    const workspace = () => readShareholderPrincipalWorkspace(actor, category, { db });
+    const workspace = (mapping = category) => readShareholderPrincipalWorkspace(actor, mapping, { db });
     expect((await workspace()).selected?.bankLines.map(line => line.id)).toContain(advance.id);
     await expect(approveShareholderPrincipal(importer, firstCommand, { db })).rejects.toBeInstanceOf(ShareholderPrincipalAccessError);
     const approvals = await Promise.all([approveShareholderPrincipal(actor, firstCommand, { db }), approveShareholderPrincipal(actor, firstCommand, { db })]);
@@ -130,26 +139,33 @@ describe("native shareholder principal approval and bank reconciliation", () => 
     await confirm(first.transactionId, advance, "TO_BUSINESS");
     const paid = await approveShareholderPrincipal(actor, await reviewed(input(repayment.id)), { db });
     await confirm(paid.transactionId, repayment, "TO_PERSONAL");
+    const other = await approveShareholderPrincipal(actor, await reviewed({ ...input(secondAdvance.id), category: secondCategory }), { db });
+    const otherWorkspace = (await workspace(secondCategory)).selected;
+    expect(otherWorkspace?.balance).toEqual({ currency: "MAD", amount: "25.08" });
+    expect(otherWorkspace?.originals.map(line => line.id)).toEqual([secondAdvance.id]);
+    expect((await workspace()).selected?.balance).toEqual({ currency: "MAD", amount: "750.03" });
+    await expect(reviewShareholderPrincipal(actor, { ...input(secondOverpayment.id), category: secondCategory }, { db })).rejects.toBeInstanceOf(ShareholderPrincipalConflict);
     await expect(reviewShareholderPrincipal(actor, input(overpayment.id), { db })).rejects.toBeInstanceOf(ShareholderPrincipalConflict);
     const reversed = await approveShareholderPrincipal(actor, await reviewed(input(reversal.id, repayment.id)), { db });
     await confirm(reversed.transactionId, reversal, "TO_BUSINESS");
     const afterReversal = (await workspace()).selected;
-    expect(afterReversal?.bankLines.map(line => line.id)).toEqual([overpayment.id]);
+    expect(afterReversal?.bankLines.map(line => line.id)).toEqual(expect.arrayContaining([overpayment.id, secondOverpayment.id]));
+    expect(afterReversal?.bankLines).toHaveLength(2);
     expect(afterReversal?.originals.map(line => line.id)).toEqual([advance.id]);
     await household.scoped(householdActor, householdId, async scope => {
       expect(await new PersonalTransferRepository(scope).settledTotals("2026-11-01", "2026-11-30")).toEqual([{ currency: "MAD", amount: "-1000.07" }]);
     });
 
     await withTenant(db, organizationId, async tx => {
-      const journals = await tx.financialTransaction.findMany({ where: { organizationId, id: { in: [first.transactionId, paid.transactionId, reversed.transactionId] } },
+      const journals = await tx.financialTransaction.findMany({ where: { organizationId, id: { in: [first.transactionId, paid.transactionId, reversed.transactionId, other.transactionId] } },
         include: { postings: true } });
-      expect(journals).toHaveLength(3);
+      expect(journals).toHaveLength(4);
       expect(journals.every(journal => journal.sealed && journal.postings.length === 2 &&
         journal.postings.every(posting => posting.bucket === shareholderPrincipalBucket))).toBe(true);
       expect(journals.find(journal => journal.id === reversed.transactionId)?.reversesTransactionId).toBe(paid.transactionId);
-      expect(await tx.bankReconciliationEntry.count({ where: { organizationId, actorId: approver.id, action: "MATCH" } })).toBe(3);
-      expect(await tx.auditLog.count({ where: { organizationId, actorId: approver.id, action: "finance.shareholder_principal.approved" } })).toBe(3);
-      expect(await tx.bankStatementLine.count({ where: { organizationId } })).toBe(4);
+      expect(await tx.bankReconciliationEntry.count({ where: { organizationId, actorId: approver.id, action: "MATCH" } })).toBe(4);
+      expect(await tx.auditLog.count({ where: { organizationId, actorId: approver.id, action: "finance.shareholder_principal.approved" } })).toBe(4);
+      expect(await tx.bankStatementLine.count({ where: { organizationId } })).toBe(6);
     });
   });
 });
