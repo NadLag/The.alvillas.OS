@@ -343,7 +343,7 @@ F-SEC-03 | DONE | The required static CI gate runs the existing dependency audit
 F-SEC-04 | TODO |
 F-SEC-05 | TODO |
 F-SEC-06 | TODO |
-F-SEC-07 | IN-PROGRESS | Public readiness keeps internal diagnostics private. Sign-in, invitation redemption and recovery emit a threshold signal without logging credential identifiers. Hosted verification is pending. |
+F-SEC-07 | DONE | [PR #336](https://github.com/NadLag/The.alvillas.OS/pull/336) merged as `9c3cec7ddded6e7dbbe36a354ed63a0a0a53c390`. [Exact main CI 47194280571](https://github.com/NadLag/The.alvillas.OS/actions/runs/47194280571) passed all seven gates and deployed to staging. Authenticated staging verified readiness and protected application routes. The same four implementation files were unchanged on staged `21ceac0a190ea0cf70005eb00b48ed3ed9f71b7c` (`dpl_AF1HgVhVpWWBvRzxmNLLJQdKpmcN`). On 2026-12-04 UTC, synthetic browser attempts crossed the sign-in, invitation redemption and recovery limits. Each request correlated to its `identity.rate_limit.threshold_exceeded` runtime event without credential identifiers in the event payload. Provider request IDs `zzclj-1796389288034-27957347e805`, `n58wd-1796389566433-c6d43e9762d1` and `lctjr-1796389955709-ffeac00e260d`. Public readiness returns only supported status and dependency fields. |
 F-PRF-01 | TODO |
 F-PRF-02 | TODO |
 F-PRF-03 | TODO |
