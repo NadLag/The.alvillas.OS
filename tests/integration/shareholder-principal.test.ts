@@ -5,7 +5,7 @@ import { authContextForAccount } from "@/platform/authz/account-context";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { withTenant } from "@/platform/db/tenant";
 import { businessPersonalTransferPolicyKey, shareholderPrincipalAccountType, shareholderPrincipalBucket } from "@/platform/ledger/business-personal-transfer-policy";
-import { approveShareholderPrincipal, reviewShareholderPrincipal, ShareholderPrincipalAccessError } from "@/modules/finance/application/shareholder-principal-service";
+import { approveShareholderPrincipal, readShareholderPrincipalWorkspace, reviewShareholderPrincipal, ShareholderPrincipalAccessError } from "@/modules/finance/application/shareholder-principal-service";
 import { ShareholderPrincipalConflict } from "@/modules/finance/domain/shareholder-principal";
 import { DocumentObjectStore } from "@/modules/documents/infrastructure/document-object-store";
 import { admitDocumentUpload, reviewDocumentUpload, uploadDocumentBytes } from "@/modules/documents/application/document-archive";
@@ -104,13 +104,20 @@ describe("native shareholder principal approval and bank reconciliation", () => 
       reason: "Retain original synthetic statement and approved principal" });
     const reviewed = async (draft: ReturnType<typeof input>) => ({ ...draft, reviewFingerprint: (await reviewShareholderPrincipal(actor, draft, { db })).reviewFingerprint });
     const firstCommand = await reviewed(input(advance.id));
-    await expect(approveShareholderPrincipal({ ...fixture.ctx, authContext: await authContextForAccount(organizationId, fixture.account.id, { db }) },
-      firstCommand, { db })).rejects.toBeInstanceOf(ShareholderPrincipalAccessError);
+    const importer = { ...fixture.ctx, authContext: await authContextForAccount(organizationId, fixture.account.id, { db }) };
+    expect((await readShareholderPrincipalWorkspace(importer, category, { db })).selected?.bankLines).toEqual([]);
+    const workspace = () => readShareholderPrincipalWorkspace(actor, category, { db });
+    expect((await workspace()).selected?.bankLines.map(line => line.id)).toContain(advance.id);
+    await expect(approveShareholderPrincipal(importer, firstCommand, { db })).rejects.toBeInstanceOf(ShareholderPrincipalAccessError);
     const approvals = await Promise.all([approveShareholderPrincipal(actor, firstCommand, { db }), approveShareholderPrincipal(actor, firstCommand, { db })]);
     const first = approvals[0];
     expect(approvals.map(result => result.transactionId)).toEqual([first.transactionId, first.transactionId]);
     expect(approvals.map(result => result.idempotent).sort()).toEqual([false, true]);
     expect(await approveShareholderPrincipal(actor, firstCommand, { db })).toEqual({ transactionId: first.transactionId, idempotent: true });
+    const afterAdvance = (await workspace()).selected;
+    expect(afterAdvance?.bankLines.map(line => line.id)).not.toContain(advance.id);
+    expect(afterAdvance?.originals.map(line => line.id)).toEqual([advance.id]);
+    expect(afterAdvance?.balance).toEqual({ currency: "MAD", amount: "1000.07" });
     const confirm = (businessTransactionId: string, bankLine: typeof advance, direction: "TO_BUSINESS" | "TO_PERSONAL") =>
       household.scoped(householdActor, householdId, async scope => {
         const transfers = new PersonalTransferRepository(scope);
@@ -126,6 +133,9 @@ describe("native shareholder principal approval and bank reconciliation", () => 
     await expect(reviewShareholderPrincipal(actor, input(overpayment.id), { db })).rejects.toBeInstanceOf(ShareholderPrincipalConflict);
     const reversed = await approveShareholderPrincipal(actor, await reviewed(input(reversal.id, repayment.id)), { db });
     await confirm(reversed.transactionId, reversal, "TO_BUSINESS");
+    const afterReversal = (await workspace()).selected;
+    expect(afterReversal?.bankLines.map(line => line.id)).toEqual([overpayment.id]);
+    expect(afterReversal?.originals.map(line => line.id)).toEqual([advance.id]);
     await household.scoped(householdActor, householdId, async scope => {
       expect(await new PersonalTransferRepository(scope).settledTotals("2026-11-01", "2026-11-30")).toEqual([{ currency: "MAD", amount: "-1000.07" }]);
     });

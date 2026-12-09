@@ -37,10 +37,32 @@ export class ShareholderPrincipalRepository {
     await this.tx.$queryRaw`SELECT id FROM document WHERE organization_id=${this.organizationId}::uuid AND id=${id}::uuid FOR SHARE`;
   }
 
-  bankLines(accountId: string) {
-    return this.tx.bankStatementLine.findMany({ where: { organizationId: this.organizationId, ledgerAccountId: accountId,
-      currency: "MAD", postedOn: { not: null }, amount: { not: null } }, orderBy: [{ postedOn: "desc" }, { id: "desc" }], take: 51,
-      select: { id: true, externalId: true, postedOn: true, amount: true } });
+  bankLines(accountId: string, bankIdentityHash: string, actorId: string, effectiveFrom: string, through: string) {
+    return this.tx.$queryRaw<{ id: string; externalId: string | null; postedOn: Date; amount: Prisma.Decimal }[]>`
+      SELECT l.id, l.external_id AS "externalId", l.posted_on AS "postedOn", l.amount
+      FROM bank_statement_line l
+      JOIN bank_statement_import imported ON (imported.organization_id, imported.id) = (l.organization_id, l.original_import_id)
+      JOIN bank_statement_admission admission ON (admission.organization_id, admission.id) = (imported.organization_id, imported.admission_id)
+      WHERE l.organization_id = ${this.organizationId}::uuid AND l.ledger_account_id = ${accountId}::uuid
+        AND l.currency = 'MAD' AND l.bank_identity_hash = ${bankIdentityHash} AND l.amount <> 0
+        AND l.posted_on BETWEEN ${effectiveFrom}::date AND ${through}::date
+        AND admission.actor_id <> ${actorId}::uuid
+        AND app_bank_statement_line_is_current(l.organization_id, l.id)
+        AND NOT EXISTS (
+          SELECT 1 FROM financial_transaction journal WHERE journal.organization_id = l.organization_id
+            AND journal.idempotency_key = 'shareholder-principal:' || l.id::text
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM bank_reconciliation_entry entry
+          WHERE entry.organization_id = l.organization_id AND entry.ledger_account_id = l.ledger_account_id AND entry.action = 'MATCH'
+            AND (EXISTS (SELECT 1 FROM bank_reconciliation_allocation a WHERE a.organization_id = entry.organization_id
+                  AND a.entry_id = entry.id AND a.line_id = l.id)
+              OR EXISTS (SELECT 1 FROM bank_reconciliation_evidence e WHERE e.organization_id = entry.organization_id
+                  AND e.entry_id = entry.id AND e.line_id = l.id))
+            AND NOT EXISTS (SELECT 1 FROM bank_reconciliation_entry released WHERE released.organization_id = entry.organization_id
+                AND released.previous_entry_id = entry.id)
+        )
+      ORDER BY l.posted_on DESC, l.id DESC LIMIT 50`;
   }
 
   originalJournals(liabilityId: string) {

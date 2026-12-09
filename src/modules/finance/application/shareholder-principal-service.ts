@@ -132,7 +132,7 @@ export async function readShareholderPrincipalWorkspace(ctx: FinanceActorContext
     const mappings = rule?.createdBy && policy.success ? policy.data.categories.filter(mapping => mapping.principal) : [];
     const categories = mappings.map(mapping => mapping.category);
     const selection = mappings.find(mapping => mapping.category === category);
-    if (!selection?.principal) return { categories, selected: null };
+    if (!rule || !selection?.principal) return { categories, selected: null };
 
     const repository = new ShareholderPrincipalRepository(tx, org);
     const accounts = await repository.accountCodes(selection.cash_account_code, selection.company_account_code);
@@ -140,11 +140,17 @@ export async function readShareholderPrincipalWorkspace(ctx: FinanceActorContext
     const liability = accounts.find(account => account.code === selection.company_account_code);
     if (!bank || !liability) return { categories, selected: null };
     await authority(ctx, tx, now, true, bank.id, { id: selection.principal.agreement_document_id, shareholderId: selection.principal.shareholder_person_id });
-    const [bankLines, originals, principal] = await Promise.all([repository.bankLines(bank.id), repository.originalJournals(liability.id),
+    const bankRule = await rules.resolve({ key: bankStatementPolicyKey, scopes, asOf: now });
+    const bankPolicy = bankStatementPolicySchema.safeParse(bankRule?.value);
+    const binding = bankPolicy.success ? bankPolicy.data.accounts.find(row => row.account_code === bank.code && row.currency === selection.principal?.currency) : undefined;
+    if (!binding) return { categories, selected: null };
+    const availableBankLines = repository.bankLines(bank.id, bankStatementBankIdentity(binding), ctx.actorId,
+      calendarDateAt(rule.effectiveFrom, timezone), calendarDateAt(now, timezone));
+    const [bankLines, originals, principal] = await Promise.all([availableBankLines, repository.originalJournals(liability.id),
       repository.availablePrincipal(liability.id, selection.principal.shareholder_person_id, now)]);
     return { categories, selected: { category: selection.category, balance: principal.toJSON(),
-      bankLines: bankLines.flatMap(line => line.amount && line.postedOn ? [{ id: line.id, reference: line.externalId,
-        amount: line.amount.toFixed(2), postedOn: line.postedOn.toISOString().slice(0, 10) }] : []),
+      bankLines: bankLines.map(line => ({ id: line.id, reference: line.externalId,
+        amount: line.amount.toFixed(2), postedOn: line.postedOn.toISOString().slice(0, 10) })),
       originals: originals.flatMap(row => {
         const source = shareholderPrincipalJournalSource.safeParse(row.dimensions);
         return source.success && source.data.shareholder_person_id === selection.principal?.shareholder_person_id
