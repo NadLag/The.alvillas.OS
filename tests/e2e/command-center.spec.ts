@@ -9,7 +9,7 @@ import en from "../../messages/en.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
 import ar from "../../messages/ar.json" with { type: "json" };
 
-test("Command Center search and Today keep scoped results usable on mobile in each locale", async ({ page }) => {
+test("Command Center search keeps unrelated property and finance results private in each locale", async ({ page }) => {
   test.setTimeout(120_000);
   const url = new URL(process.env.DATABASE_URL ?? "");
   if (process.env.VERCEL || !["127.0.0.1", "localhost"].includes(url.hostname) ||
@@ -89,6 +89,7 @@ test("Command Center search and Today keep scoped results usable on mobile in ea
       await page.setViewportSize({ width: 360, height: 800 });
       await page.goto(`/${locale}/app/command-center?view=turnovers`);
       const today = page.getByTestId("command-center-today");
+      await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
       const turnover = today.locator("li.resource-row").filter({ has: page.getByRole("heading", { name: allowedName, exact: true }) });
       for (const booking of [fixture.arrival, fixture.departure]) {
         await expect(turnover.locator(`a[href="/${locale}/app/reservations/${booking.id}"]`)).toContainText(booking.reference);
@@ -113,6 +114,7 @@ test("Command Center search and Today keep scoped results usable on mobile in ea
       for (const job of [fixture.skipped, fixture.unrelatedJob]) {
         await expect(today.locator(`a[href="/${locale}/app/operations/${job.id}"]`)).toHaveCount(0);
       }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
       await jobLink.click();
       await expect(page.getByTestId("operation-detail-page").getByRole("heading", { name: jobTitle[locale], exact: true })).toBeVisible();
     }
