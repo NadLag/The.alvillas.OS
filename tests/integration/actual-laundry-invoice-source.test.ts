@@ -21,9 +21,10 @@ import {previewExpectedLaundryInvoice,publishExpectedLaundryInvoice} from "@/mod
 import {previewLaundryBatch,createLaundryBatch} from "@/modules/inventory/application/laundry-batch-service";
 import {createConfigRuleVersion} from "@/modules/config/application/config-service";
 import {DocumentRepository} from "@/modules/documents/infrastructure/document-repository";
-import {InventoryCatalogAccessError} from "@/modules/inventory/domain/catalog-errors";
+import {InventoryCatalogAccessError,InventoryCatalogConflictError} from "@/modules/inventory/domain/catalog-errors";
 import {readVarianceWorkflow,commandVarianceWorkflow,recoverVarianceWorkflow,readVarianceWorkflowHistory} from "@/modules/finance/application/variance-workflow-service";
 import {readVarianceCenter} from "@/modules/finance/application/variance-center-service";
+import {VarianceWorkflowRepository} from "@/modules/finance/infrastructure/variance-workflow-repository";
 import {authorizeVarianceSource} from "@/platform/reconciliation/variance-source-authority";
 import {VarianceWorkflowSourceError} from "@/modules/finance/domain/variance-workflow";
 import {varianceDetailSchema} from "@/modules/finance/domain/variance-workspace";
@@ -33,6 +34,25 @@ import {SupplierPriceRepository} from "@/modules/inventory/infrastructure/suppli
 let admin:PrismaClient,db:PrismaClient;
 beforeAll(async()=>{const url=new URL(process.env.TEST_DATABASE_URL!);if(!["127.0.0.1","localhost"].includes(url.hostname)||!(url.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&url.pathname==="/alvillas_os"))throw Error("Owned native laundry invoice source database required");admin=new PrismaClient({datasourceUrl:url.toString()});await provisionIntegrationRole(admin,"alvillas_ops_tests");url.username=url.password="alvillas_ops_tests";db=new PrismaClient({datasourceUrl:url.toString()});});
 afterAll(async()=>{vi.restoreAllMocks();await db?.$disconnect();await admin?.$disconnect();});afterEach(()=>vi.restoreAllMocks());
+it("rejects invoice history when receipt access is revoked during the final page read", async () => {
+  const fixture = await associationFixture();
+  const reviewed = await previewActualLaundryInvoice(fixture.actor, fixture.input, fixture.deps);
+  await publishActualLaundryInvoice(fixture.actor, { draft: reviewed.draft, reviewFingerprint: reviewed.reviewFingerprint,
+    idempotencyKey: randomUUID() }, fixture.deps);
+  const originalPage = originalPrototypeMethod(ActualLaundryInvoiceRepository.prototype, "page");
+  let reads = 0;
+  vi.spyOn(ActualLaundryInvoiceRepository.prototype, "page").mockImplementation(async function (this: ActualLaundryInvoiceRepository, ...args) {
+    const rows = await originalPage.call(this, ...args);
+    if (++reads === 2) {
+      await withTenant(db, fixture.organizationId, tx => tx.roleAssignment.update({ where: { id: fixture.grants["document:view"] },
+        data: { archivedAt: new Date() } }));
+    }
+    return rows;
+  });
+  await expect(actualLaundryInvoiceHistory(fixture.actor, { batchId: fixture.batch.batchId,
+    expectedInvoiceId: fixture.input.expectedInvoiceId }, fixture.deps)).rejects.toBeInstanceOf(InventoryCatalogAccessError);
+  expect(reads).toBe(2);
+});
 it("associates original lines exactly once, recovers their durable original receipt and closes an unrecorded command without posting again",async()=>{const f=await associationFixture(),review=await previewActualLaundryInvoice(f.actor,f.input,f.deps),command={draft:review.draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID()},values=await Promise.all([publishActualLaundryInvoice(f.actor,command,f.deps),publishActualLaundryInvoice(f.actor,command,f.deps)]);expect(values[0].associationId).toBe(values[1].associationId);expect(values.map(value=>value.replayed).sort()).toEqual([false,true]);expect(values[0].actual.total.amount).toBe("172.00");
  const monetary = await withTenant(db, f.organizationId, tx => new InventoryReportRepository(tx, f.organizationId).money({
    propertyId: null, currency: values[0].actual.total.currency, startsAt: new Date(Date.now() - 86_400_000), endsAt: new Date(Date.now() + 1_000)
@@ -62,6 +82,24 @@ async function varianceFixture(){
  const f=await associationFixture(),review=await previewActualLaundryInvoice(f.actor,f.input,f.deps),recorded=await publishActualLaundryInvoice(f.actor,{draft:review.draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID()},f.deps);
  return{...f,recorded,source:{provider:"LAUNDRY" as const,id:f.expected.assessmentId},varianceDeps:{...f.deps,authorizeSource:authorizeVarianceSource}};
 }
+it("withholds a laundry variance and rolls back its read audit when receipt permission changes after source capture",async()=>{
+ const f=await varianceFixture();
+ const original=originalPrototypeMethod(VarianceWorkflowRepository.prototype,"source");
+ let withdrawn=false;
+ vi.spyOn(VarianceWorkflowRepository.prototype,"source").mockImplementation(async function(this:VarianceWorkflowRepository,input){
+  const result=await original.call(this,input);
+  if(!withdrawn&&input.provider==="LAUNDRY"&&input.id===f.source.id){
+   withdrawn=true;
+   await withTenant(db,f.organizationId,tx=>tx.roleAssignment.update({where:{id:f.grants["document:view"]},data:{archivedAt:new Date()}}));
+  }
+  return result;
+ });
+ await expect(readVarianceWorkflow(f.actor,{source:f.source},f.varianceDeps)).rejects.toBeInstanceOf(VarianceWorkflowSourceError);
+ expect(withdrawn).toBe(true);
+ const audits=await withTenant(db,f.organizationId,tx=>tx.auditLog.count({where:{organizationId:f.organizationId,
+  resourceId:f.source.id,action:"finance.variance_workflow.read"}}));
+ expect(audits).toBe(0);
+});
 it("routes exact laundry totals through the existing variance queue and attributed resolution/recovery without another posting",async()=>{
  const f=await varianceFixture(),detail=varianceDetailSchema.parse(await readVarianceWorkflow(f.actor,{source:f.source},f.varianceDeps));
  expect(detail).toMatchObject({status:"OPEN",facts:{kind:"MONEY",currency:"MAD",expected:"159.00",actual:"172.00",variance:"13.00"}});
@@ -99,6 +137,28 @@ async function priceChangeFixture(){
  const draft={kind:"CREATE",supplierId:context.basis.supplier.id,scope:context.basis.scope,policy:{...context.basis.policy,prices:context.basis.policy.prices.map(price=>({...price,amount:price.item===f.item.key?"17.20":price.amount}))},lifecycle:"DRAFT",effectiveFrom:new Date().toISOString(),effectiveTo:null,evidence:context.evidence,reason:"Confirm original supplier-stated unit rates without inferring tax or charges from the invoice total"};
  return{...f,priceContext:context,priceDraft:draft};
 }
+it("rejects a newer native supplier price version committed during the protected price read",async()=>{
+ const f=await priceChangeFixture();
+ const prior=originalPrototypeMethod(SupplierPriceRepository.prototype,"head");
+ const latest=originalPrototypeMethod(ConfigRuleRepository.prototype,"latestScopeMetadata");
+ let basisSelected=false,recorded=false;
+ vi.spyOn(ConfigRuleRepository.prototype,"latestScopeMetadata").mockImplementation(function(this:ConfigRuleRepository,...input){
+  if(input[0]===f.key)basisSelected=true;
+  return latest.apply(this,input);
+ });
+ vi.spyOn(SupplierPriceRepository.prototype,"head").mockImplementation(async function(this:SupplierPriceRepository,id){
+  const result=await prior.call(this,id);
+  if(basisSelected&&id===f.priceContext.basis.id&&!recorded){
+   recorded=true;
+   const update={...f.priceDraft,evidence:undefined,reason:"Record a new native supplier price draft while the original price is being read"};
+   const review=await previewSupplierPrice(f.actor,update,f.deps);
+   await publishSupplierPrice(f.actor,{draft:review.draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID()},f.deps);
+  }
+  return result;
+ });
+ await expect(readLaundryPriceChange(f.actor,{associationId:f.recorded.associationId},f.deps)).rejects.toBeInstanceOf(InventoryCatalogConflictError);
+ expect(recorded).toBe(true);
+});
 it("detects a possible laundry rate change and publishes/replays a source-bound native price version without changing prior invoices or stock",async()=>{
  const f=await priceChangeFixture();expect(f.priceContext).toMatchObject({state:"POSSIBLE_CHANGE",expected:{amount:"159.00"},actual:{amount:"172.00"},affected:[f.item.key]});
  const review=await previewSupplierPrice(f.actor,f.priceDraft,f.deps),nonce=randomUUID(),command={draft:review.draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:nonce},saved=await Promise.all([publishSupplierPrice(f.actor,command,f.deps),publishSupplierPrice(f.actor,command,f.deps)]);expect(saved[0].versionId).toBe(saved[1].versionId);expect(saved.map(row=>row.replayed).sort()).toEqual([false,true]);

@@ -13,3 +13,8 @@ authorization, effective dates, audit, nonce recovery and source guards apply.
 
 This comparison never changes an earlier quote, expected invoice, actual invoice,
 posting, payable or stock movement. Currency mismatch has no automatic conversion.
+
+Price review captures the original receipt and retained estimate once per transaction.
+It rechecks current permissions, custody, invoice and receipt evidence, and the latest
+price version before returning the review. Publication holds the original source locks
+and rechecks those facts after recording the version and receipt, before commit.
