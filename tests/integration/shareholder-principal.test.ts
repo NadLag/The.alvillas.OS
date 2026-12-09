@@ -1,10 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { z } from "zod";
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { withTenant } from "@/platform/db/tenant";
-import { businessPersonalTransferPolicyKey, shareholderPrincipalAccountType, shareholderPrincipalBucket } from "@/platform/ledger/business-personal-transfer-policy";
+import { businessPersonalTransferPolicyKey, shareholderPrincipalAccountType, shareholderPrincipalBucket,
+  type businessPersonalTransferPolicySchema } from "@/platform/ledger/business-personal-transfer-policy";
 import { approveShareholderPrincipal, readShareholderPrincipalWorkspace, reviewShareholderPrincipal, ShareholderPrincipalAccessError } from "@/modules/finance/application/shareholder-principal-service";
 import { ShareholderPrincipalConflict } from "@/modules/finance/domain/shareholder-principal";
 import { DocumentObjectStore } from "@/modules/documents/infrastructure/document-object-store";
@@ -89,7 +91,7 @@ describe("native shareholder principal approval and bank reconciliation", () => 
     const household = new HouseholdRepository(db);
     const householdActor = { organizationId, accountId: approver.id };
     const householdId = await household.provision(householdActor, "Synthetic approved shareholder household", "Synthetic transfer steward");
-    const categories = [];
+    const categories: z.input<typeof businessPersonalTransferPolicySchema>["categories"] = [];
     const objects = privateAgreementStore();
     for (const { category, shareholder, liability } of mappings) {
       const bytes = Buffer.from(`%PDF-1.7\nSynthetic signed principal agreement for ${shareholder.displayName}\n%%EOF\n`);
