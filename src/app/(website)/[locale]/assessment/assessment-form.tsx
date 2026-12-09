@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { getWebsiteAssessmentForm } from "@/modules/crm/application/lead-capture-service";
 import type { LeadCaptureInput } from "@/modules/crm/domain/lead-capture";
 import { websiteAssessmentFields } from "@/modules/crm/domain/lead-field-limits";
@@ -17,6 +17,10 @@ function textValue(data: FormData, key: string) {
 
 export function AssessmentForm({ form, labels }: { form: FormConfig; labels: Record<string, string> }) {
   const [status, setStatus] = useState<Status>("idle");
+  const confirmation = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (status === "accepted") confirmation.current?.focus();
+  }, [status]);
   const busy = status === "sending";
   const emailRequired = form.contactRequirement === "EMAIL" || form.contactRequirement === "PHONE_AND_EMAIL";
   const phoneRequired = form.contactRequirement === "PHONE" || form.contactRequirement === "PHONE_AND_EMAIL";
@@ -42,9 +46,12 @@ export function AssessmentForm({ form, labels }: { form: FormConfig; labels: Rec
       notes: textValue(data, "notes"),
     };
     const sourceKey = form.sources.length === 1 ? form.sources[0].key : textValue(data, "sourceKey");
-    if ((contactEither && !fields.phone && !fields.email) || (required("currentOtaKeys") && !currentOtaKeys.length) ||
+    const requiresContact = contactEither && !fields.phone && !fields.email;
+    if (requiresContact || (required("currentOtaKeys") && !currentOtaKeys.length) ||
       !sourceKey || data.get("acknowledge") !== "on") {
       setStatus("validation");
+      const email = event.currentTarget.elements.namedItem("email");
+      if (requiresContact && email instanceof HTMLInputElement) email.focus();
       return;
     }
     setStatus("sending");
@@ -84,7 +91,7 @@ export function AssessmentForm({ form, labels }: { form: FormConfig; labels: Rec
     );
   }
 
-  if (status === "accepted") return <p className="form-status" role="status">{labels.accepted}</p>;
+  if (status === "accepted") return <p ref={confirmation} className="form-status" role="status" tabIndex={-1}>{labels.accepted}</p>;
 
   return (
     <form className={`resource-form ${styles.assessmentForm}`} method="post" action="/api/public/assessment-requests" onSubmit={event => { void submit(event); }} aria-busy={busy}>

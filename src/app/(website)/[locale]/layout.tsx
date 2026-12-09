@@ -28,6 +28,7 @@ export default async function WebsiteLayout({ children, params }: {
   return (
     <html lang={locale} dir={localeDirection(locale)}>
       <body className={styles.site}>
+        <a className={styles.skipLink} href="#website-main">{t("skipToContent")}</a>
         <header className={styles.header}>
           <div className={styles.frame}>
             <Link className={styles.brand} href={home} lang="en" prefetch={false}>
@@ -45,7 +46,7 @@ export default async function WebsiteLayout({ children, params }: {
             </a>
           </div>
         </header>
-        <main>{children}</main>
+        <main id="website-main" tabIndex={-1}>{children}</main>
         {publicAnalyticsEnabled() && <PageViewCounter locale={locale} />}
         <footer className={styles.footer}>
           <div className={styles.frame}>
