@@ -8,6 +8,10 @@ import { nativeGuestCategorizedOrdersFixture, nativeGuestSpecialOrderFixture, na
 import { nativeChefMenuFixture } from "../../integration/support/chef-menu-fixture";
 import { provisionIntegrationRole } from "../../integration/support/database-role";
 
+function recordPhase(phase: string) {
+  process.stderr.write(`Guest order fixture ${phase}\n`);
+}
+
 async function prepare() {
   const url = new URL(process.env.DATABASE_URL ?? "postgresql://127.0.0.1/undefined");
   if (!["127.0.0.1", "localhost"].includes(url.hostname) ||
@@ -17,6 +21,7 @@ async function prepare() {
   const admin = new PrismaClient({ datasourceUrl: url.toString() });
   let db: PrismaClient | undefined;
   try {
+    recordPhase("provisioning database role");
     await provisionIntegrationRole(admin, "alvillas_ops_tests");
     await withTenant(admin, bootstrapOrganizationId, async tx => {
       const repository = new ConfigRuleRepository(tx, bootstrapOrganizationId);
@@ -31,20 +36,25 @@ async function prepare() {
     url.username = url.password = "alvillas_ops_tests";
     db = new PrismaClient({ datasourceUrl: url.toString() });
     const mode = process.argv[2];
+    recordPhase("preparing reservation, catalog and capability");
     const { capability, fixture, decide } = mode === "chef"
       ? await prepareGuestServiceOrderCapability(await nativeChefMenuFixture(admin, db), db, process.env)
       : mode === "categories" ? await nativeGuestCategorizedOrdersFixture(admin, db, process.env)
       : mode === "grocery" || mode === "transfer" ? await nativeGuestSpecialOrderFixture(admin, db, process.env, mode)
       : await nativeGuestServiceOrderFixture(admin, db, process.env);
+    recordPhase("recording publication authority");
     await decide("GRANTED");
-    process.stdout.write(JSON.stringify({ token: capability.token, serviceKey: fixture.entry.key }));
+    return { token: capability.token, serviceKey: fixture.entry.key };
   } finally {
+    recordPhase("disconnecting database clients");
     await db?.$disconnect();
     await admin.$disconnect();
   }
 }
 
-void prepare().catch((error: unknown) => {
+void prepare().then(result => {
+  process.stdout.write(JSON.stringify(result), error => process.exit(error ? 1 : 0));
+}, (error: unknown) => {
   process.stderr.write(error instanceof Error ? error.name : "FixtureError");
   process.exitCode = 1;
 });

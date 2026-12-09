@@ -88,6 +88,9 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
           WHEN a.account_type = 'ASSET_LOCATION' AND a.normal_side = 'DEBIT' AND a.code ~ '^BANK($|_)' THEN 'bankBalance'
           WHEN a.account_type = 'ASSET_LOCATION' AND a.normal_side = 'DEBIT' AND a.code ~ '^CASH($|_)'
             AND a.code !~ '^CASH_CUSTODY($|[_:])' THEN 'cashBalance'
+          WHEN a.account_type = 'STAFF_WALLET' AND a.normal_side = 'DEBIT' AND EXISTS (
+            SELECT 1 FROM team_wallet w WHERE w.organization_id = a.organization_id AND w.ledger_account_id = a.id
+          ) THEN 'cashBalance'
         END AS key, property.id AS property_id, p.amount, p.side, t.occurred_at
         FROM posting p
         JOIN financial_transaction t ON t.organization_id = p.organization_id AND t.id = p.transaction_id
@@ -95,7 +98,7 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
         LEFT JOIN property ON property.organization_id = p.organization_id AND property.id::text = p.dimensions->>'property_id'
         WHERE p.organization_id = ${this.organizationId}::uuid AND p.currency = ${input.currency}
           AND t.sealed AND t.occurred_at < ${input.endsAt}
-          AND (a.account_type = 'ASSET_LOCATION' OR t.occurred_at >= ${input.startsAt})
+          AND (a.account_type IN ('ASSET_LOCATION', 'STAFF_WALLET') OR t.occurred_at >= ${input.startsAt})
       )
       SELECT key, CASE WHEN key IN ('cashBalance','bankBalance') THEN NULL ELSE property_id END AS "propertyId",
         sum(CASE WHEN (side = 'DEBIT') = (key IN ('operatingCosts','bankBalance','cashBalance')) THEN amount ELSE -amount END)::text AS amount
