@@ -144,9 +144,9 @@ test("Shareholder approval reconciles original bank evidence and confirms the Pe
       await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
       const scrollWidth = await page.locator("html").evaluate((element: { scrollWidth: number }) => element.scrollWidth);
       expect(scrollWidth).toBeLessThanOrEqual(360);
-      await page.getByLabel(t.bankLine, { exact: true }).selectOption(lineId(key));
-      if (reversal) await page.getByLabel(t.reversal, { exact: true }).selectOption(lineId(reversal));
-      await page.getByLabel(t.reason, { exact: true }).fill(`Review original synthetic ${key} ${marker}`);
+      await page.getByRole("combobox", { name: t.bankLine, exact: true }).selectOption(lineId(key), { timeout: 15_000 });
+      if (reversal) await page.getByRole("combobox", { name: t.reversal, exact: true }).selectOption(lineId(reversal), { timeout: 15_000 });
+      await page.getByRole("textbox", { name: t.reason, exact: true }).fill(`Review original synthetic ${key} ${marker}`);
       await page.getByRole("button", { name: t.review, exact: true }).click();
       return t;
     };
