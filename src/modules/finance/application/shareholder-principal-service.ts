@@ -144,10 +144,11 @@ export async function readShareholderPrincipalWorkspace(ctx: FinanceActorContext
     const bankPolicy = bankStatementPolicySchema.safeParse(bankRule?.value);
     const binding = bankPolicy.success ? bankPolicy.data.accounts.find(row => row.account_code === bank.code && row.currency === selection.principal?.currency) : undefined;
     if (!binding) return { categories, selected: null };
+    const today = calendarDateAt(now, timezone);
     const availableBankLines = repository.bankLines(bank.id, bankStatementBankIdentity(binding), ctx.actorId,
-      calendarDateAt(rule.effectiveFrom, timezone), calendarDateAt(now, timezone));
+      calendarDateAt(rule.effectiveFrom, timezone), today);
     const [bankLines, originals, principal] = await Promise.all([availableBankLines, repository.originalJournals(liability.id),
-      repository.availablePrincipal(liability.id, selection.principal.shareholder_person_id, now)]);
+      repository.availablePrincipal(liability.id, selection.principal.shareholder_person_id, new Date(`${today}T12:00:00Z`))]);
     return { categories, selected: { category: selection.category, balance: principal.toJSON(),
       bankLines: bankLines.map(line => ({ id: line.id, reference: line.externalId,
         amount: line.amount.toFixed(2), postedOn: line.postedOn.toISOString().slice(0, 10) })),
