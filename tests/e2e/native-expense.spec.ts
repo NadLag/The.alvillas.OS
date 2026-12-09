@@ -12,7 +12,7 @@ import { formatCurrencyAmount } from "@/i18n/format";
 import { ownerLedgerPath } from "@/modules/finance/domain/owner-ledger";
 import { openFieldFixture } from "./support/field-fixture";
 import { ensureE2EAdmin, e2eEmail, completeE2EAdminMfa, selectInvitationJob, waitForE2EAdminLoginWindow } from "./support/auth";
-import { postBrowserActionOnce } from "./support/forward-browser-post";
+import { forwardBrowserGetOnce, postBrowserActionOnce } from "./support/forward-browser-post";
 
 test.use({ timezoneId: "America/Denver", serviceWorkers: "allow", actionTimeout: 30000, navigationTimeout: 60000 });
 for (const locale of ["en", "fr", "ar"] as const) test(`Native expense approval, posting, reversal and transaction groups in ${locale}`, async ({ page: admin, browser }, info) => {
@@ -316,7 +316,15 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native expense approval,
     await admin.getByTestId("expense-post").click();const correctionRequest=await correctionCapture;await expect(admin.getByTestId("expense-post-form")).toHaveCount(0);
     for(const response of await Promise.all(Array.from({length:4},()=>replayAction(admin,correctionRequest))))expect(await response.text()).toContain('"idempotent":true');
     for(const restricted of[fieldPage,ownerPage])expect(await(await replayAction(restricted,correctionRequest)).text()).toContain('"code":"forbidden"');
-    expect((await fieldPage.request.get(`/${locale}/app/expenses/${correctedId}`)).status()).toBe(404);
+    const correctedExpenseUrl = new URL(`/${locale}/app/expenses/${correctedId}`, origin);
+    const correctedExpenseCookies = await fieldContext.cookies(correctedExpenseUrl.href);
+    const correctedExpenseDenial = await forwardBrowserGetOnce({
+      url: () => correctedExpenseUrl.href,
+      method: () => "GET",
+      allHeaders: async () => ({ accept: "*/*", "user-agent": await fieldPage.evaluate(() => navigator.userAgent),
+        cookie: correctedExpenseCookies.map(({ name, value }) => `${name}=${value}`).join("; ") })
+    });
+    expect(correctedExpenseDenial.status).toBe(404);
     await withTenant(f.db,f.organizationId,async tx=>{
       const original=await tx.expense.findUniqueOrThrow({where:{id:customId}}),corrected=await tx.expense.findUniqueOrThrow({where:{id:correctedId}});
       expect(original).toMatchObject({state:"VOIDED",amount:correctionSource.expense.amount,transactionId:correctionSource.journal.id});
