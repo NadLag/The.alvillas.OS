@@ -28,11 +28,11 @@ async function source(tx:TenantTransaction,input:Reference){
  return{run,event,notBefore};
 }
 async function schedule(tx:TenantTransaction,input:Reference,deps:Dependencies,nextAttemptAt?:string|null){
- const loaded=await source(tx,input),repository=new OnboardingActivationRepository(tx,input.organizationId),native=new OnboardingRepository(tx,input.organizationId),outbox=new OutboxRepository(tx,input.organizationId);
+ const loaded=await source(tx,input),repository=new OnboardingActivationRepository(tx,input.organizationId),outbox=new OutboxRepository(tx,input.organizationId);
  if(onboardingActivationJobTerminalHeads.has(loaded.run.head.type))return{activationId:loaded.run.row.id,state:loaded.run.head.type,nextAttemptAt:null};
  if((await repository.currentForSession(loaded.run.row.sessionId))?.id!==loaded.run.row.id)return{activationId:loaded.run.row.id,state:"SUPERSEDED",nextAttemptAt:null};
  const existing=await outbox.byIdempotencyKey(onboardingActivationContinuationKey(input.outboxEventId));if(existing)return{activationId:loaded.run.row.id,state:"SCHEDULED",created:false,outboxEventId:existing.id,nextAttemptAt:existing.nextAttemptAt?.toISOString()??null};
- const now=await native.clock();if(loaded.notBefore&&loaded.notBefore>now)return{activationId:loaded.run.row.id,state:"WAITING",nextAttemptAt:loaded.notBefore.toISOString()};
+ const now=await repository.continuationClock();if(loaded.notBefore&&loaded.notBefore>now)return{activationId:loaded.run.row.id,state:"WAITING",nextAttemptAt:loaded.notBefore.toISOString()};
  const policy=(loaded.run.row.policySnapshot as {value:{activation:unknown}}).value.activation,due=onboardingActivationContinuationDue(policy,loaded.run.head,now,nextAttemptAt),payload={activationId:loaded.run.row.id,sourceOutboxEventId:input.outboxEventId,activationHeadId:loaded.run.head.id,notBefore:due?.toISOString()??null},event=await outbox.append(onboardingActivationContinuationRequested,payload,onboardingActivationContinuationKey(input.outboxEventId),now,{nextAttemptAt:due}),requestId=deps.requestId??randomUUID();
  await writeAuditEvent(tx,{organizationId:input.organizationId,actorId:loaded.run.row.createdBy,action:"onboarding.activation_continuation_requested",resourceType:"onboarding",resourceId:loaded.run.row.sessionId,propertyScopeId:loaded.run.row.propertyId,after:{...payload,outboxEventId:event.id},requestId,occurredAt:now});
  await tx.$executeRaw`SET CONSTRAINTS onboarding_activation_job_birth_guard IMMEDIATE`;
