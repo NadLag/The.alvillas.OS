@@ -1321,7 +1321,7 @@ export function PropertyHouseRulesForm({ locale, propertyId, houseRules, labels 
   const message = state.status === "success" ? labels.saved : state.sourceChanged ? labels.sourceChanged : messageForState(state, labels);
 
   return (
-    <form action={formAction} className="resource-form" data-testid="property-house-rules-form">
+    <form action={formAction} className="resource-form property-house-rules-form" data-testid="property-house-rules-form">
       <label className="field">
         <span>{labels.rules}</span>
         <textarea name="rules" dir="auto" rows={5} value={rules} onChange={event => setRules(event.target.value)}
