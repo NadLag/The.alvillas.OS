@@ -1,5 +1,7 @@
 # Deploy and Promotion Runbook
 
+Use [Incident response](incident-response.md) when a deployment, dependency or protected business operation fails.
+
 ## Scope
 
 ALVILLAS OS uses its own Vercel project and database. Never deploy this repository to the legacy `alvillas.com` project.
