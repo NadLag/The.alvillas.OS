@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { decryptBytes, encryptBytes } from "@/platform/auth/secret-encryption";
+import { decryptBytes, decryptSecret, encryptBytes, encryptSecret } from "@/platform/auth/secret-encryption";
 
 const oldKey = "old:isolated-binary-old-key";
 const newKey = "new:isolated-binary-new-key";
@@ -33,6 +34,32 @@ describe("versioned binary encryption", () => {
     expect(decryptBytes(encrypted, context, rotated)).toEqual(bytes);
     expect(encryptBytes(bytes, context, rotated).subarray(0, 64).toString()).toContain(":new:");
     expect(() => decryptBytes(encrypted, context, testEnv(newKey))).toThrow();
+  });
+
+  it.each([
+    { encoding: "passphrase", originalSecret: "isolated-session-fixture", originalKey: createHash("sha256").update("isolated-session-fixture").digest() },
+    { encoding: "Base64", originalSecret: Buffer.alloc(32, 36).toString("base64"), originalKey: Buffer.alloc(32, 36) }
+  ])("retains legacy identity and archive records across session rotation and rollback with $encoding", ({ originalSecret, originalKey }) => {
+    const fixture = { NODE_ENV: "test", AUTH_SECRET: originalSecret } as const;
+    const retained = `v1:${originalKey.toString("base64")}`;
+    const replacement = `v2:${Buffer.alloc(32, 45).toString("base64")}`;
+    const rotated = { ...testEnv(`${replacement},${retained}`), AUTH_SECRET: "isolated-replacement-session-fixture" };
+    const rollback = { ...rotated, ENCRYPTION_KEYS: `${retained},${replacement}` };
+    const note = "fictional identity fixture";
+    const bytes = Buffer.from("fictional archive fixture");
+    const oldIdentity = encryptSecret(note, fixture);
+    const oldArchive = encryptBytes(bytes, context, fixture);
+    const newArchive = encryptBytes(bytes, context, rotated);
+
+    expect(oldIdentity.startsWith("v1:")).toBe(true);
+    expect(newArchive.subarray(0, 64).toString()).toContain(":v2:");
+    for (const env of [rotated, rollback]) {
+      expect(decryptSecret(oldIdentity, env)).toBe(note);
+      expect(decryptBytes(oldArchive, context, env)).toEqual(bytes);
+      expect(decryptBytes(newArchive, context, env)).toEqual(bytes);
+    }
+    expect(() => decryptSecret(oldIdentity, testEnv(replacement))).toThrow();
+    expect(encryptBytes(bytes, context, rollback).subarray(0, 64).toString()).toContain(":v1:");
   });
 
   it.each([
