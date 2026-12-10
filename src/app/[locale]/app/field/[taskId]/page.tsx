@@ -81,7 +81,7 @@ export default async function FieldTaskPage({
         titleTestId="field-task-title"
       />
 
-      <p data-testid="field-task-address">{task.propertyAddress}</p>
+      <p className="field-task-address" data-testid="field-task-address" dir="auto">{task.propertyAddress}</p>
       <p data-testid="field-task-due">{cache("dueDate", { date: formatDate(appLocale, task.dueDate, { timeZone: "UTC" }), timezone: task.propertyTimezone })}</p>
       <FieldLanguage locale={appLocale} path={`/app/field/${task.id}`} />
       <TransferTask locale={appLocale} taskId={task.id} scope={`${ctx.organizationId}.${ctx.actorId}`}/><GroceryTask locale={appLocale} taskId={task.id} scope={`${ctx.organizationId}.${ctx.actorId}`}/><FieldPwa organizationId={ctx.organizationId} userId={ctx.actorId} />
