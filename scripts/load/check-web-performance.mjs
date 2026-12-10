@@ -1,4 +1,7 @@
+import console from "node:console";
 import { readFileSync } from "node:fs";
+import process from "node:process";
+import { URL } from "node:url";
 import { parseArgs } from "node:util";
 
 const limits = { LCP: 2500, INP: 200, CLS: 0.1 };

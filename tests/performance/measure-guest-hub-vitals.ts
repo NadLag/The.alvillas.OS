@@ -13,6 +13,10 @@ import { provisionIntegrationRole } from "../integration/support/database-role";
 const require = createRequire(import.meta.url);
 const vitalVersion = "5.1.0";
 const vitalBundleSha256 = "8890ec954757ea8e4801f49958afb76e2b8837c47fec5b16598fc20cbd49c220";
+const versionSchema = z.object({ version: z.string() });
+const vitalSchema = z.enum(["LCP", "INP", "CLS"]);
+const metricSampleSchema = z.object({ name: vitalSchema, value: z.number().finite() });
+const vitalReadbackSchema = z.partialRecord(vitalSchema, z.number().finite());
 const input = z.object({
   origin: z.url(), database: z.url(), locale: z.enum(["en", "fr", "ar"]),
   revision: z.string().regex(/^[a-f0-9]{40}$/u), bundlePath: z.string().min(1), output: z.string().min(1)
@@ -29,7 +33,7 @@ if (!loopback(origin) || !["http:", "https:"].includes(origin.protocol) || origi
   throw Error("Owned local Guest Hub performance fixture required");
 }
 const versionResponse = await fetch(new URL("/api/version", origin), { redirect: "error", signal: AbortSignal.timeout(10_000) });
-if (!versionResponse.ok || (await versionResponse.json()).version !== input.revision) {
+if (!versionResponse.ok || versionSchema.parse(await versionResponse.json()).version !== input.revision) {
   throw Error("The loopback application must serve the requested performance revision");
 }
 const admin = new PrismaClient({ datasourceUrl: database.toString() });
@@ -38,7 +42,7 @@ const restricted = new URL(database);
 restricted.username = restricted.password = "alvillas_ops_tests";
 const db = new PrismaClient({ datasourceUrl: restricted.toString() });
 
-type Vital = "LCP" | "INP" | "CLS";
+type Vital = z.infer<typeof vitalSchema>;
 const thresholds = { LCP: 2500, INP: 200, CLS: 0.1 };
 const profile = { width: 412, height: 823, deviceScaleFactor: 1.75, latencyMs: 150, downKbps: 1600, upKbps: 750, cpuSlowdown: 4 };
 let token = "";
@@ -79,8 +83,9 @@ try {
         isMobile: true, hasTouch: true, locale: input.locale, userAgent: "Mozilla/5.0 (Linux; Android 11; moto g power (2022)) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36" });
       try {
         const observed: Partial<Record<Vital, number>> = {};
-        await context.exposeBinding("__prfLabMetric", (_source, { name, value }) => {
-          if ((name === "LCP" || name === "INP" || name === "CLS") && typeof value === "number" && Number.isFinite(value)) observed[name as Vital] = value;
+        await context.exposeBinding("__prfLabMetric", (_source, sample: unknown) => {
+          const parsed = metricSampleSchema.safeParse(sample);
+          if (parsed.success) observed[parsed.data.name] = parsed.data.value;
         });
         await context.addInitScript({ content: observer });
         const page = await context.newPage();
@@ -108,7 +113,8 @@ try {
         if (refreshStatus !== 200) throw Error("Native Guest Hub Refresh visit returned " + refreshStatus);
         await home.waitFor({ state: "visible" });
         await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-        Object.assign(observed, await page.evaluate(() => Reflect.get(window, "__prfLabObserved")));
+        const readback = await page.evaluate((): unknown => Reflect.get(window, "__prfLabObserved"));
+        Object.assign(observed, vitalReadbackSchema.parse(readback));
         await page.goto("about:blank");
         const metrics = { LCP: observed.LCP ?? null, INP: observed.INP ?? null, CLS: observed.CLS ?? null };
         samples.push({ run, initialStatus, refreshStatus, stayHomeVisibleMs, initialNextJavaScript, metrics,
@@ -118,7 +124,7 @@ try {
       }
     }
     const report = { evidenceType: "synthetic-local-chromium", productionFieldPercentile: null, applicationRevision: input.revision,
-      buildId: process.env.PRF_BUILD_ID, browserVersion: browser.version(), nextVersion: require("next/package.json").version, postgresFixture: pathname,
+      buildId: process.env.PRF_BUILD_ID, browserVersion: browser.version(), nextVersion: versionSchema.parse(require("next/package.json")).version, postgresFixture: pathname,
       route: `/${input.locale}/guest`, scenario: "Fresh browser context, native link and first guest home, then one guest Refresh interaction", fixtureMedia: "Guest Hub photo placeholder",
       profile, thresholds, webVitalsLibrary: { version: vitalVersion, bundleSha256: vitalBundleSha256 }, samples };
     await writeFile(input.output, JSON.stringify(report, null, 2) + "\n", { flag: "wx" });

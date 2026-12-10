@@ -1,3 +1,4 @@
+/* global __ENV, open */
 import http from "k6/http";
 import { check, fail } from "k6";
 import { Trend } from "k6/metrics";
