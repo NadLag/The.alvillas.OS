@@ -349,14 +349,14 @@ F-PRF-02 | TODO |
 F-PRF-03 | TODO |
 F-PRF-04 | TODO |
 F-OPR-01 | TODO |
-F-OPR-02 | TODO |
-F-OPR-03 | TODO |
+F-OPR-02 | IN-PROGRESS | The operator runbooks cover deploy, rollback, restore, provider outage, stuck payout, ledger integrity failure, field sync storms and administrator recovery. The key-rotation release and protected operator rehearsal remain required.
+F-OPR-03 | IN-PROGRESS | Incident response defines evidence custody, scoped containment, provider and financial reconciliation, owner escalation and verification before reopening work. Protected operator rehearsal remains required.
 F-OPR-04 | TODO |
-F-OPR-05 | TODO |
+F-OPR-05 | IN-PROGRESS | Qualified production promotion requires the protected workflow and explicit owner authorization. The rollback procedure checks schema compatibility and the recovered release. Protected rollback rehearsal and authorized production qualification remain required.
 F-DRC-01 | TODO |
-F-DRC-02 | TODO |
-F-DRC-03 | TODO |
-F-DRC-04 | TODO |
+F-DRC-02 | IN-PROGRESS | The isolated quarterly rehearsal restored the original synthetic history and verified matching columns and immutable records. A paired provider database and private object restore in the authorized environment remains required.
+F-DRC-03 | IN-PROGRESS | The merged private-object recovery command verifies captured and restored bytes, counts and isolated destination scope. Approved private backup bindings and a protected provider drill remain required.
+F-DRC-04 | IN-PROGRESS | The restore runbook records the handbook’s proposed 15-minute recovery point and four-hour recovery time and specifies how to measure a paired database and object recovery. Owner acceptance and protected measurement remain required.
 F-QA-01 | TODO |
 F-QA-02 | TODO |
 F-QA-03 | TODO |

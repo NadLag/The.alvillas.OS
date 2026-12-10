@@ -6,8 +6,8 @@ Purpose: roll back an application release while preserving database history and 
 
 1. Identify the last known-good deployment and commit SHA.
 2. Confirm whether the bad release included database migrations.
-3. If no production migration was applied, promote the last known-good deployment.
-4. Verify `/api/health`, login availability, and the current phase smoke tests.
+3. Confirm that the last known-good application can use the current database schema. Prepare a rollback commit that restores the known-good behavior while preserving the forward-only schema history. Qualify that exact commit and rehearse it in staging.
+4. Obtain owner authorization before changing the production alias. Promote the qualified rollback commit through the protected main workflow. Verify `/api/version`, `/api/health`, `/api/readiness`, sign-in and the affected workflow.
 
 ## Migration Rollback Policy
 

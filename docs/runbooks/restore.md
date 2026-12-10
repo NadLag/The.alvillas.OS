@@ -2,6 +2,14 @@
 
 Purpose: restore ALVILLAS OS from a PostgreSQL backup without rewriting financial history silently.
 
+## Recovery objectives
+
+The build handbook proposes a recovery point objective of at most 15 minutes and a recovery time objective of at most four hours. Record the owner’s accepted objectives and the approved production backup and private object bindings before launch.
+
+Measure the recovery point from the last consistent PostgreSQL and private-object capture. Use the earlier recoverable timestamp of the paired sources when comparing against the incident cutoff. Measure recovery time from the start of service interruption to verified authenticated service. Include provider restore, object recovery, schema checks, ledgers, required dependencies and verification of the affected business workflows.
+
+For each quarterly drill, retain the two capture timestamps, the start and acceptance timestamps, the exact application version and the result of the integrity and authorization checks in the private operations record. Compare both measured intervals with the approved objectives. Escalate a missed objective before accepting the drill or using the recovered deployment for production traffic.
+
 ## Preconditions
 
 - Owner approval is required before any production restore.
