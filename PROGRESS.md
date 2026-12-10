@@ -350,7 +350,7 @@ F-PRF-03 | TODO |
 F-PRF-04 | TODO |
 F-OPR-01 | TODO |
 F-OPR-02 | IN-PROGRESS | The operator runbooks cover deploy, rollback, restore, provider outage, stuck payout, ledger integrity failure, field sync storms and administrator recovery. The key-rotation release and protected operator rehearsal remain required.
-F-OPR-03 | IN-PROGRESS | Incident response defines evidence custody, scoped containment, provider and financial reconciliation, owner escalation and verification before reopening work. Protected operator rehearsal remains required.
+F-OPR-03 | DONE | The incident-response procedure merged in PR #395. Exact protected staging 9e63abc8c59141de3f319b28cc3245b02e482650 qualified under run 48583186393. In the scoped synthetic inventory incident, the operator reconciled the original provider acknowledgement with the absence of execution, preserved the original outbox source and existing journals, and recovered one native recommendation from that exact source while automatic dispatch remained held. Protected EN/FR/AR read-back and signed-out denial passed. Private incident rehearsal receipt SHA-256 a20c1e9b97dba7bf8be8f9dfd03fb52b93720a1499e86e4289c220fe411c04ab.
 F-OPR-04 | TODO |
 F-OPR-05 | IN-PROGRESS | Qualified production promotion requires the protected workflow and explicit owner authorization. The rollback procedure checks schema compatibility and the recovered release. Protected rollback rehearsal and authorized production qualification remain required.
 F-DRC-01 | TODO |
