@@ -101,10 +101,24 @@ try {
         if (!await page.evaluate(() => Reflect.has(window, "__prfLabObserved"))) throw Error("The pinned browser metric observer did not initialize");
         const home = page.getByTestId("guest-stay-home");
         await home.waitFor({ state: "visible" });
-        const { stayHomeVisibleMs, initialNextJavaScript } = await page.evaluate(() => {
-          const scripts = performance.getEntriesByType("resource").filter((entry): entry is PerformanceResourceTiming => entry instanceof PerformanceResourceTiming &&
-            new URL(entry.name).origin === location.origin && new URL(entry.name).pathname.startsWith("/_next/static/") && new URL(entry.name).pathname.endsWith(".js"));
-          return { stayHomeVisibleMs: performance.now(), initialNextJavaScript: { requests: scripts.length,
+        const { stayHomeVisibleMs, initialNextJavaScript, initialVisitTiming } = await page.evaluate(() => {
+          const stayHomeVisibleMs = performance.now();
+          const navigation = performance.getEntriesByType("navigation").find(entry => entry instanceof PerformanceNavigationTiming);
+          const resources = performance.getEntriesByType("resource").filter((entry): entry is PerformanceResourceTiming =>
+            entry instanceof PerformanceResourceTiming && new URL(entry.name).origin === location.origin);
+          const visit = resources.find(entry => new URL(entry.name).pathname === "/api/guest-hub/visit");
+          if (!navigation || !visit) throw Error("Native Guest Hub startup timing is unavailable");
+          const scripts = resources.filter(entry => {
+            const path = new URL(entry.name).pathname;
+            return path.startsWith("/_next/static/") && path.endsWith(".js");
+          });
+          return { stayHomeVisibleMs, initialVisitTiming: {
+            htmlFirstByteMs: navigation.responseStart,
+            beforeVisitRequestMs: visit.requestStart - navigation.responseEnd,
+            visitFirstByteMs: visit.responseStart - visit.requestStart,
+            visitDownloadMs: visit.responseEnd - visit.responseStart,
+            afterVisitResponseMs: stayHomeVisibleMs - visit.responseEnd
+          }, initialNextJavaScript: { requests: scripts.length,
             transferBytes: scripts.reduce((sum, entry) => sum + entry.transferSize, 0), encodedBodyBytes: scripts.reduce((sum, entry) => sum + entry.encodedBodySize, 0) } };
         });
         const refresh = page.waitForResponse(response => new URL(response.url()).pathname === "/api/guest-hub/links/" + link.id + "/visit" && response.request().method() === "POST");
@@ -117,7 +131,7 @@ try {
         Object.assign(observed, vitalReadbackSchema.parse(readback));
         await page.goto("about:blank");
         const metrics = { LCP: observed.LCP ?? null, INP: observed.INP ?? null, CLS: observed.CLS ?? null };
-        samples.push({ run, initialStatus, refreshStatus, stayHomeVisibleMs, initialNextJavaScript, metrics,
+        samples.push({ run, initialStatus, refreshStatus, stayHomeVisibleMs, initialNextJavaScript, initialVisitTiming, metrics,
           thresholdChecks: Object.fromEntries(Object.entries(metrics).map(([name, value]) => [name, value === null ? null : value < thresholds[name as Vital]])) });
       } finally {
         await context.close();
