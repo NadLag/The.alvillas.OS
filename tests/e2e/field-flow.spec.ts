@@ -18,7 +18,11 @@ test("Field checklist progress and language preserve unsaved and queued work", a
   const finish = page.getByTestId("field-task-complete"), save = form.locator('button[data-progress="true"]');
   const note = form.locator('textarea[name="note"]'), language = page.getByTestId("field-language");
   const label = (locale: "en" | "fr" | "ar", done: number) => ({ en, fr, ar }[locale].Operations.manage.progress.replace("{done}", String(done)).replace("{total}", "3"));
+  const due = (locale: "en" | "fr" | "ar") => ({ en, fr, ar }[locale].FieldCache.dueDate
+    .replace("{date}", "2027-04-10").replace("{timezone}", "Africa/Casablanca"));
   try {
+    await expect(page.getByTestId("field-task-address")).toHaveText("Test, Marrakech");
+    await expect(page.getByTestId("field-task-due")).toHaveText(due("en"));
     await expect(counter).toHaveText(label("en", 0)); await expect(finish).toBeDisabled();
     await expect(form.getByRole("progressbar")).toHaveAttribute("value", "0");
     await checks.nth(0).focus(); await page.keyboard.press("Space");
@@ -40,6 +44,7 @@ test("Field checklist progress and language preserve unsaved and queued work", a
     await expect(form).not.toHaveAttribute("data-field-dirty", "true");
     await language.getByTestId("locale-switch-fr").focus(); await page.keyboard.press("Enter");
     await expect(page).toHaveURL(new RegExp(`/fr/app/field/${fixture.taskId}$`, "u"));
+    await expect(page.getByTestId("field-task-due")).toHaveText(due("fr"));
     await expect(counter).toHaveText(label("fr", 1)); await expect(checks.nth(0)).toBeChecked();
     await expect(page.locator("html")).toHaveAttribute("dir", "ltr");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
@@ -52,6 +57,7 @@ test("Field checklist progress and language preserve unsaved and queued work", a
     await page.screenshot({ path: info.outputPath("field-progress-fr.png"), fullPage: true });
     await language.getByTestId("locale-switch-ar").click();
     await expect(page).toHaveURL(new RegExp(`/ar/app/field/${fixture.taskId}$`, "u"));
+    await expect(page.getByTestId("field-task-due")).toHaveText(due("ar"));
     await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
     await expect(counter).toHaveText(label("ar", 2));
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);

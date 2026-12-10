@@ -136,7 +136,8 @@ function CachedChecklist({ task, scope, locale }: { task: FieldWorkSnapshot; sco
   useEffect(() => { queueMicrotask(() => { key.current ??= crypto.randomUUID(); setIdempotencyKey(key.current); }); }, []);
   if (!idempotencyKey) return <p role="status">{cache("preparing")}</p>;
   return <>
-    <p>{task.propertyAddress}</p><p>{cache("dueDate", { date: task.dueDate, timezone: task.propertyTimezone })}</p>
+    <p data-testid="field-task-address">{task.propertyAddress}</p>
+    <p data-testid="field-task-due">{cache("dueDate", { date: task.dueDate, timezone: task.propertyTimezone })}</p>
     {!task.canEdit ? <p role="status">{cache("readOnly")}</p> : null}
     <CachedChefRecipe task={task} locale={locale} />{task.transferRequest?<TransferDetails locale={locale} transfer={task.transferRequest.transfer} date={task.transferRequest.date} timezone={task.transferRequest.timezone} guests={task.transferRequest.guests}/>:null}{task.groceryRequest?<GroceryItems locale={locale} items={task.groceryRequest.items}/>:null}
     <FieldTaskCompletionForm locale={locale} taskId={task.id} idempotencyKey={idempotencyKey} userId={scope.userId} organizationId={scope.organizationId}

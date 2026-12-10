@@ -121,6 +121,17 @@ export type FieldTaskSummary = OperationTaskSummary & {
   checklistItems: OperationTaskChecklistItemSummary[];
 };
 
+type FieldTaskProperty = { addressLine1: string; addressLine2: string | null; city: string; timezone: string };
+
+export function fieldTaskPropertyDetails(property: FieldTaskProperty) {
+  return {
+    propertyAddress: [property.addressLine1, property.addressLine2, property.city].filter(Boolean).join(", "),
+    propertyTimezone: property.timezone
+  };
+}
+
+export type FieldTaskDetail = FieldTaskSummary & ReturnType<typeof fieldTaskPropertyDetails>;
+
 export type ManualReservationResult = {
   reservation: ReservationSummary;
   tasks: OperationTaskSummary[];

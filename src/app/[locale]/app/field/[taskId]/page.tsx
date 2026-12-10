@@ -48,6 +48,7 @@ export default async function FieldTaskPage({
   }
 
   const t = await getTranslations({locale,namespace:"Field"});
+  const cache = await getTranslations({ locale, namespace: "FieldCache" });
   const whatsapp = await getTranslations({locale,namespace:"Whatsapp"});
   const photo = await getTranslations({locale,namespace:"FieldPhoto"});
   let task;
@@ -79,6 +80,8 @@ export default async function FieldTaskPage({
         titleTestId="field-task-title"
       />
 
+      <p data-testid="field-task-address">{task.propertyAddress}</p>
+      <p data-testid="field-task-due">{cache("dueDate", { date: task.dueDate.toISOString().slice(0, 10), timezone: task.propertyTimezone })}</p>
       <FieldLanguage locale={appLocale} path={`/app/field/${task.id}`} />
       <TransferTask locale={appLocale} taskId={task.id} scope={`${ctx.organizationId}.${ctx.actorId}`}/><GroceryTask locale={appLocale} taskId={task.id} scope={`${ctx.organizationId}.${ctx.actorId}`}/><FieldPwa organizationId={ctx.organizationId} userId={ctx.actorId} />
       <FieldTaskCompletionForm

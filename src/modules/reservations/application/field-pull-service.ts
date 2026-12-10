@@ -9,6 +9,7 @@ import { ConfigRuleRepository, type ResolvedConfigRule } from "@/platform/config
 import { ReservationConfigScopeRepository } from "@/platform/config/reservation-scope-repository";
 import { fieldDevicePolicyKey, fieldDevicePolicySnapshot } from "@/platform/config/field-device-policy";
 import { fieldPullInputSchema, fieldPullPageSize, fieldWorkSnapshotSchema, type FieldPullInput, type FieldPullResult, type FieldWorkSnapshot } from "../domain/field-pull";
+import { fieldTaskPropertyDetails } from "../domain/reservation-task";
 import { FieldPullRepository, type FieldPullMetadata, type FieldPullSnapshotRecord } from "../infrastructure/field-pull-repository";
 import { fieldTaskReadWhere } from "../infrastructure/field-task-scope";
 import { toStringRecord } from "../infrastructure/reservation-repository";
@@ -114,8 +115,7 @@ export async function pullFieldWork(ctx: ReservationActorContext, raw: FieldPull
     function snapshot(row: FieldPullSnapshotRecord): FieldWorkSnapshot {
       const view = visibility(row);
       const data = { id: row.id, propertyId: row.propertyId, propertyName: row.property.name,
-        propertyAddress: [row.property.addressLine1, row.property.addressLine2, row.property.city].filter(Boolean).join(", "),
-        propertyTimezone: row.property.timezone, reservationReference: row.reservation?.reference ?? null,
+        ...fieldTaskPropertyDetails(row.property), reservationReference: row.reservation?.reference ?? null,
         guestName: row.reservation?.guestName ?? null, title: toStringRecord(row.titleTranslations), type: row.type, state: row.state,
         priority: row.priority, dueDate: row.dueDate.toISOString().slice(0, 10), businessDate: view.date,
         serverVersion: row.updatedAt.toISOString(), revision: view.revision, canEdit: view.canEdit,

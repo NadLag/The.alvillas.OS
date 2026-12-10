@@ -9,6 +9,7 @@ import {
   manualReservationInputSchema,
   completeTaskInputSchema,
   type CompleteTaskInput,
+  type FieldTaskDetail,
   type FieldTaskSummary,
   type ManualReservationInput,
   type ManualReservationResult,
@@ -382,22 +383,35 @@ export async function getAssignedFieldTask(
   ctx: ReservationActorContext,
   taskId: string,
   deps: ReservationServiceDeps = {}
-): Promise<FieldTaskSummary> {
+): Promise<FieldTaskDetail> {
   assertAllowed(ctx, "view", "task");
+  if (ctx.authContext.userAccountId !== ctx.actorId) throw new ReservationAuthorizationError();
 
   return withTenant(db(deps), ctx.organizationId, async (tx) => {
-    const task = await new ReservationRepository(tx, ctx.organizationId).findAssignedFieldTask(
+    const detail = await new ReservationRepository(tx, ctx.organizationId).findAssignedFieldTaskDetail(
       taskId,
       ctx.actorId
     );
 
-    if (!task) {
+    if (!detail) {
       throw new ReservationNotFoundError("Task is not assigned to this worker");
     }
 
-    if (!authorize(ctx.authContext, "view", { type: "task", organizationId: ctx.organizationId, id: task.id, taskId: task.id, jobId: task.id, propertyId: task.propertyId, city: task.city, region: task.region, status: task.state, assignedUserAccountId: task.assignedToUserAccountId, assignedPersonId: task.assignedToPersonId })) throw new ReservationNotFoundError();
+    const { reservationId, guestId, ...task } = detail;
+    const at = new Date();
+    const resource = { type: "task" as const, organizationId: ctx.organizationId, id: task.id, taskId: task.id,
+      jobId: task.id, propertyId: task.propertyId, reservationId, city: task.city, region: task.region,
+      status: task.state, assignedUserAccountId: task.assignedToUserAccountId,
+      assignedPersonId: task.assignedToPersonId, occurredAt: at };
+    if (!authorize(ctx.authContext, "view", resource, at)) throw new ReservationNotFoundError();
 
-    return task;
+    const canViewGuest = authorize(ctx.authContext, "view", {
+      ...resource, type: "guest", status: undefined, id: guestId ?? undefined
+    }, at);
+    const { guestName } = present({ ...ctx.authContext, visibleDataClasses: new Set() }, "view",
+      { ...resource, data: { guestName: task.guestName } },
+      { guestName: { dataClass: "guest", mask: "omit", requiredPermission: canViewGuest ? "guest:view" : undefined } }, at);
+    return { ...task, guestName: guestName ?? null };
   });
 }
 
