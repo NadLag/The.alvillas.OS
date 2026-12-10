@@ -9,6 +9,7 @@ import {
   CoreAuthorizationError,
   CoreNotFoundError,
   CoreValidationError,
+  PropertyHouseRulesConflictError,
   createManagementAgreement,
   createOwner,
   createProperty,
@@ -22,6 +23,7 @@ import {
   parsePropertyOwnershipInput,
   revokeOwnerRepresentative,
   transitionPropertyLifecycle,
+  updatePropertyHouseRules,
   updatePropertyOnboardingHeadline,
   updatePropertyOperatingProfile,
   updatePropertyOwnership,
@@ -33,6 +35,7 @@ import {
   normalizeHouseRules,
   normalizeOtherServices,
   normalizePhotoUrls,
+  propertyHouseRulesUpdateSchema,
   propertyOnboardingHeadlineUpdateSchema
 } from "@/modules/core/domain/owner-property";
 import { auth } from "@/platform/auth/session";
@@ -43,6 +46,8 @@ export type CoreFormState = {
   messageKey?: "validation" | "unauthorized" | "forbidden" | "notFound" | "generic";
   fieldErrors?: Record<string, string[]>;
 };
+
+export type PropertyHouseRulesFormState = CoreFormState & { sourceChanged?: true };
 
 function safeLocale(locale: string): AppLocale {
   return routing.locales.includes(locale as AppLocale) ? (locale as AppLocale) : routing.defaultLocale;
@@ -371,6 +376,30 @@ export async function updatePropertyOnboardingHeadlineAction(
     return actionErrorState(error);
   }
 
+  revalidatePath(`/${safeLocale(locale)}/app/properties/${propertyId}`);
+  return { status: "success" };
+}
+
+export async function updatePropertyHouseRulesAction(
+  locale: string,
+  propertyId: string,
+  expectedRules: string[],
+  _state: PropertyHouseRulesFormState,
+  formData: FormData
+): Promise<PropertyHouseRulesFormState> {
+  const ctx = await coreActorContextFromSession(await auth());
+  if (!ctx) return { status: "error", messageKey: "unauthorized" };
+  const reply = formValue(formData, "rules");
+  const parsed = propertyHouseRulesUpdateSchema.safeParse({ propertyId, expectedRules,
+    rules: typeof reply === "string" ? reply.split(/\r?\n/u).map(rule => rule.trim()).filter(Boolean) : undefined,
+    reason: formValue(formData, "reason") });
+  if (!parsed.success) return flattenZodError(parsed.error);
+  try {
+    await updatePropertyHouseRules(ctx, parsed.data);
+  } catch (error) {
+    if (error instanceof PropertyHouseRulesConflictError) return { status: "error", sourceChanged: true };
+    return actionErrorState(error);
+  }
   revalidatePath(`/${safeLocale(locale)}/app/properties/${propertyId}`);
   return { status: "success" };
 }

@@ -945,6 +945,10 @@
       "noOnboardingProfile": "No onboarding profile recorded.",
       "headlineSave": "حفظ الوصف الموجز",
       "headlineSaved": "تم حفظ الوصف الموجز للعقار.",
+      "houseRulesInstructions": "أدخل قاعدة واحدة في كل سطر. يتطلب أي تغيير اعتماد نسخة جديدة في بوابة الضيف.",
+      "houseRulesSave": "حفظ قواعد الإقامة",
+      "houseRulesSaved": "تم حفظ قواعد الإقامة الخاصة بالعقار.",
+      "houseRulesChanged": "عُدّلت القواعد في جلسة أخرى. انسخ مسودتك وأعد تحميل صفحة العقار وراجع القواعد الحالية قبل الحفظ.",
       "photoCount": "Photos",
       "lifecycle": {
         "title": "دورة حياة العقار",
