@@ -3,6 +3,7 @@ import type { Prisma } from "@prisma/client";
 import type { TenantTransaction } from "@/platform/db/tenant";
 import { authorize, type AuthContext, type Resource } from "@/platform/authz/authorize";
 import { referencedConfigs } from "@/platform/automation/rule";
+import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { approvalThresholdsConfigSchema, type ApprovalThresholdsConfig } from "@/platform/config/rule-registry";
 import { NotificationRepository } from "@/platform/notifications/notification-repository";
 import { notificationRoutingSchema } from "@/platform/notifications/notification-routing";
@@ -24,7 +25,7 @@ const decisionEvidenceSchema = z.object({ configRuleId: z.uuid(), key: z.string(
   scopeType: z.string(), scopeId: z.string().nullable(), snapshotValue: z.record(z.string(), z.unknown()) });
 const correctionPolicySchema = z.object({ timezone: z.string().min(1), ownershipSnapshotId: z.uuid().nullable(),
   policies: z.array(ownersSchema.element.extend({ allocationRule: decisionEvidenceSchema, approvalRule: decisionEvidenceSchema,
-    configReferences: z.array(decisionEvidenceSchema) })).min(1) });
+    configReferences: z.array(decisionEvidenceSchema), approvalRoutingRule: decisionEvidenceSchema.optional() })).min(1) });
 function frozenEvidence(rule: z.infer<typeof storedRuleSchema>): ConfigDecisionEvidence {
   return { configRuleId: rule.config_rule_id, key: rule.key, version: rule.config_rule_version, scopeType: rule.config_rule_scope_type,
     scopeId: rule.config_rule_scope_id, snapshotValue: rule };
@@ -64,6 +65,9 @@ export async function preparePropertyCostSubmissionPolicy(ctx: FinanceActorConte
   const correction = row.correctsExpenseId ? correctionPolicySchema.safeParse(row.correctsExpense?.submission?.snapshot) : null;
   if (correction && !correction.success) throw new ExpensePolicyUnavailableError("Original expense agreement policy is unavailable");
   const prior = correction?.success ? correction.data : null, timezone = prior?.timezone ?? row.property.timezone;
+  const effectiveAt = calendarDateStart(row.occurredOn.toISOString().slice(0, 10), timezone);
+  const config = new ConfigRuleRepository(tx, ctx.organizationId);
+  let currentRoutingRule: ReturnType<typeof config.resolve> | undefined;
   const frame = z.object({ rules: z.array(z.object({ id: z.uuid(), key: z.string(), version: z.number().int().positive(), scopeType: z.string(), scopeId: z.string().nullable(), value: z.unknown() })) }).safeParse(source.snapshot?.rules);
   const frameRules = frame.success ? frame.data.rules.map(rule => frozenEvidence({ config_rule_id: rule.id, key: rule.key, config_rule_version: rule.version,
     config_rule_scope_type: rule.scopeType, config_rule_scope_id: rule.scopeId, value: rule.value })) : [];
@@ -133,7 +137,7 @@ export async function preparePropertyCostSubmissionPolicy(ctx: FinanceActorConte
       policy = await fromEvidence(allocationRule, approvalRule, references);
     } else {
       policy = await evaluateExpensePolicyInTransaction(ctx, { propertyId: row.propertyId, ownerId: slice.ownerId, amount: slice.grossAmount.amount.toString(), currency: row.currency,
-        category: row.category, emergency: row.emergency, asOf: calendarDateStart(row.occurredOn.toISOString().slice(0,10), timezone) }, tx,
+        category: row.category, emergency: row.emergency, asOf: effectiveAt }, tx,
         { resource: target, approvalAmount, resolvePeriodRevenue: periodRevenue, now, authorities: options.authorities });
       if (!policy.approvalRule) throw new ExpensePolicyUnavailableError("Explicit approval policy is required");
     }
@@ -142,10 +146,24 @@ export async function preparePropertyCostSubmissionPolicy(ctx: FinanceActorConte
     const matched = configured.thresholds.find(threshold => threshold.key === policy.approval.matchedThresholdKey);
     overThreshold ||= Boolean(matched && (matched.amount !== undefined || matched.percentage_of_revenue_bps !== undefined));
     const requiredSteps = policy.approval.requiredSteps.flatMap(step => step === "manager_owner" ? ["manager", "owner"] : [step]);
+    const routingKinds = new Set(requiredSteps);
+    if (policy.approval.postHocOwnerNotificationRequired) routingKinds.add("owner");
+    const needsRouting = [...routingKinds].some(kind => !configured.routing?.[kind as "manager" | "owner" | "finance"]);
+    const usesAgreementTerms = ["agreement", "reservation_snapshot"].includes(policy.approvalRule!.scopeType);
+    let approvalRoutingRule = prior?.policies.find(original => original.ownerId === slice.ownerId)?.approvalRoutingRule;
+    if (needsRouting && usesAgreementTerms && !approvalRoutingRule) {
+      currentRoutingRule ??= config.resolve({ key: "finance.approval_thresholds", asOf: effectiveAt,
+        scopes: [{ scopeType: "organization", scopeId: null }, { scopeType: "property", scopeId: row.propertyId }] });
+      const rule = await currentRoutingRule;
+      if (rule) approvalRoutingRule = { configRuleId: rule.id, key: rule.key, version: rule.version, scopeType: rule.scopeType,
+        scopeId: rule.scopeId, snapshotValue: { routing: approvalThresholdsConfigSchema.parse(rule.value).routing } };
+    }
+    const inheritedRouting = approvalRoutingRule && approvalThresholdsConfigSchema.shape.routing.parse(approvalRoutingRule.snapshotValue.routing);
+    const routeFor = (kind: "manager" | "owner" | "finance") => notificationRoutingSchema.parse(configured.routing?.[kind] ?? inheritedRouting?.[kind]);
     const stageAmount = options.discloseOwnerSlice ? slice.grossAmount : amount;
     const stageTarget = { ...target, ownerId: slice.ownerId, amount: stageAmount.amount.toString(), status: "PENDING_APPROVAL" };
     for (const kind of requiredSteps) {
-      const routing = notificationRoutingSchema.parse(configured.routing?.[kind as "manager" | "owner" | "finance"]);
+      const routing = routeFor(kind as "manager" | "owner" | "finance");
       await notifications.validateRoutingReferences(routing, row.propertyId);
       const recipients = await notifications.approvers(routing, stageTarget);
       if (!recipients.length) throw new ExpensePolicyUnavailableError("Configured financial approval has no authorized recipient");
@@ -153,7 +171,7 @@ export async function preparePropertyCostSubmissionPolicy(ctx: FinanceActorConte
     }
     postHocOwnerNotificationRequired ||= policy.approval.postHocOwnerNotificationRequired;
     if (policy.approval.postHocOwnerNotificationRequired) {
-      const routing=notificationRoutingSchema.parse(configured.routing?.owner);
+      const routing=routeFor("owner");
       await notifications.validateRoutingReferences(routing,row.propertyId);
       if (!routing.channels.includes("in_app")) throw new ExpensePolicyUnavailableError("Emergency approval requires a durable owner inbox notice");
       const recipients=options.postHocAudience?[]:await notifications.viewers(routing,stageTarget);
@@ -162,7 +180,8 @@ export async function preparePropertyCostSubmissionPolicy(ctx: FinanceActorConte
     }
     policies.push({ ownerId: slice.ownerId, ownerName: slice.ownerName, shareBps: slice.shareBps, sourceAmount: slice.grossAmount.toJSON(),
       allocation: { treatment: policy.allocation.treatment, owner: policy.allocation.ownerAmount.toJSON(), alvillas: policy.allocation.alvillasAmount.toJSON(), guest: policy.allocation.guestAmount.toJSON() },
-      approval: policy.approval, allocationRule: policy.allocationRule, approvalRule: policy.approvalRule, configReferences: policy.configReferences, revenueEvidence });
+      approval: policy.approval, allocationRule: policy.allocationRule, approvalRule: policy.approvalRule, configReferences: policy.configReferences, revenueEvidence,
+      ...(approvalRoutingRule ? { approvalRoutingRule } : {}) });
   }
   if (!ownerTotal.add(companyTotal).add(guestTotal).amount.eq(amount.amount)) throw new ExpensePolicyUnavailableError("Owner expense policies do not conserve the invoice total");
   return { stages, overThreshold,postHocNotices, snapshot: json({ schemaVersion: 1, ...sourceEvidence, propertyId: row.propertyId, reservationId: row.reservationId,

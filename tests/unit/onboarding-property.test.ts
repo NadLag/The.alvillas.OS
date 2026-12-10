@@ -1,7 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {describe,expect,it} from "vitest";
 import {propertyInputSchema} from "@/modules/core/domain/owner-property";
-import {parseConfiguredOnboardingPropertyProfile} from "@/platform/onboarding/contracts";
+import {onboardingPropertyInputSchema,parseConfiguredOnboardingPropertyProfile} from "@/platform/onboarding/contracts";
 import {onboardingPolicySchema} from "@/modules/onboarding/domain/onboarding-policy";
 import {canonicalOnboardingPropertyDraft,canonicalOnboardingPropertyCommand,onboardingPropertyDraftSchema,onboardingPropertyCommandSchema,onboardingPropertySnapshotSchema,onboardingPropertyChoicesInputSchema,onboardingPropertyChoicesSchema} from "@/modules/onboarding/domain/onboarding-property";
 const property=()=>({ownerId:randomUUID(),name:"Actual canonical property",addressLine1:"Actual recorded address",city:"Marrakech",propertyType:"VILLA",bedrooms:3,bathrooms:2,maxGuests:6,status:"DRAFT"as const}),draft=()=>({sessionId:randomUUID(),previousRevisionId:randomUUID(),step:"PROPERTY"as const,target:{mode:"CREATE"as const,input:property()}});
@@ -15,6 +15,14 @@ describe("canonical property step contracts",()=>{
  it("requires complete bounded physical choice pages before any caller can select one",()=>{const choice={id:randomUUID(),name:"Original Property",addressLine1:"Original address",city:"Marrakech",status:"DRAFT"};for(const input of[{properties:[{...choice,id:"invalid"}],next:null},{properties:[{id:choice.id,name:choice.name}],next:null},{properties:Array.from({length:21},()=>choice),next:null}])expect(onboardingPropertyChoicesSchema.safeParse(input).success).toBe(false);});
  it("retains the existing Core property contract, physical values and cross-field validation",()=>{const input=draft(),value=canonicalOnboardingPropertyDraft(input);expect(value.target.mode).toBe("CREATE");if(value.target.mode!=="CREATE")throw Error("Canonical native create target required");const parsed=propertyInputSchema.parse(input.target.input),{operatingProfile,onboardingProfile,...physical}=parsed;void operatingProfile;void onboardingProfile;expect(value.target.input).toEqual(physical);expect(value.target.input).not.toHaveProperty("operatingProfile");expect(value.target.input).not.toHaveProperty("onboardingProfile");expect(value.target.input).toMatchObject({ownerId:input.target.input.ownerId,name:input.target.input.name,addressLine1:input.target.input.addressLine1,bedrooms:3,bathrooms:2,maxGuests:6,status:"DRAFT"});});
  it("uses an existing canonical property identifier without requiring Owner or agreement re-entry",()=>{const propertyId=randomUUID(),input={...draft(),target:{mode:"LINK",propertyId:propertyId.toUpperCase()}};expect(canonicalOnboardingPropertyDraft(input)).toEqual({...input,target:{mode:"LINK",propertyId}});});
+ it("preserves reviewed headlines and the payload shape of older Property drafts",()=>{
+  const input=property();
+  const legacy=onboardingPropertyInputSchema.parse(input);
+  expect(legacy).not.toHaveProperty("headline");
+  expect(onboardingPropertyInputSchema.parse({...input,headline:"  "})).toEqual(legacy);
+  expect(onboardingPropertyInputSchema.parse({...input,headline:"  Villa with a garden  "})).toEqual({...legacy,headline:"Villa with a garden"});
+  for(const headline of [54,"x".repeat(181)])expect(onboardingPropertyInputSchema.safeParse({...input,headline}).success).toBe(false);
+ });
  it.each(["ACTIVE","ONBOARDING","PAUSED","OFFBOARDED"])("does not admit caller-selected lifecycle %s before native activation",status=>{const input=draft();expect(onboardingPropertyDraftSchema.safeParse({...input,target:{mode:"CREATE",input:{...input.target.input,status}}}).success).toBe(false);});
  it.each([null,undefined,"",randomUUID().slice(0,12)])("requires an actual saved native session and predecessor: %s",value=>{const input=draft();expect(onboardingPropertyDraftSchema.safeParse({...input,sessionId:value}).success).toBe(false);expect(onboardingPropertyDraftSchema.safeParse({...input,previousRevisionId:value}).success).toBe(false);});
  it.each(["organizationId","actorId","completed","ready","activated","owner","agreement"])("rejects invented context or completion data: %s",field=>{expect(onboardingPropertyDraftSchema.safeParse({...draft(),[field]:true}).success).toBe(false);});

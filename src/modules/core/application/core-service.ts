@@ -15,7 +15,9 @@ import {
   managementAgreementConfigValues,
   managementAgreementAmendmentInputSchema,
   ownerInputSchema,
+  propertyHouseRulesUpdateSchema,
   propertyLifecycleTransitionInputSchema,
+  propertyOnboardingHeadlineUpdateSchema,
   propertyOperatingProfileInputSchema,
   propertyInputSchema,
   propertyOwnershipInputSchema,
@@ -41,7 +43,7 @@ import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
 import {CoreAuthorizationError,CoreNotFoundError,CoreValidationError,type CoreActorContext} from "@/modules/core/application/core-access";
 export {CoreAuthorizationError,CoreNotFoundError,CoreValidationError} from "@/modules/core/application/core-access";
 import {financialRuleAccess,financialRuleSourceChecks,protectedFinancialRuleKey,recheckFinancialRuleAccess} from "@/platform/config/financial-rule-authority";
-import {assertAccountAuthorization,type CurrentAuthorityCheck} from "@/platform/authz/current-authority";
+import {assertAccountAuthorization,recheckAccountAuthorization,type CurrentAuthorityCheck} from "@/platform/authz/current-authority";
 import {authContextForAccountInTransaction} from "@/platform/authz/account-context";
 
 type CoreServiceDeps = {
@@ -375,6 +377,23 @@ export async function getOwner(
   return owner;
 }
 
+export async function revokeOwnerRepresentative(ctx: CoreActorContext, ownerId: string, representativeId: string,
+  deps: CoreServiceDeps = {}) {
+  assertAllowed(ctx, "edit", "owner", ownerId);
+  const meta = await auditMeta(deps);
+  return withTenant(db(deps), ctx.organizationId, async tx => {
+    const before = await new CoreRepository(tx, ctx.organizationId).revokeOwnerRepresentative(ownerId, representativeId);
+    if (!before) throw new CoreNotFoundError();
+    if (!before.changed) return;
+    await writeAuditEvent(tx, {
+      organizationId: ctx.organizationId, actorId: ctx.actorId, action: "owner.representative.revoke",
+      resourceType: "owner", resourceId: ownerId, ipAddress: meta.ipAddress,
+      before: { representativeId, status: before.status }, after: { representativeId, status: "REVOKED" },
+      reason: "Owner representative delegation revoked", requestId: meta.requestId, occurredAt: new Date()
+    });
+  });
+}
+
 export async function createProperty(
   ctx: CoreActorContext,
   input: PropertyInput,
@@ -500,6 +519,88 @@ export async function transitionPropertyLifecycle(
       ...property,
       lifecycleEvents: await repository.listPropertyLifecycleEvents(property.id)
     };
+  });
+}
+
+export async function updatePropertyOnboardingHeadline(ctx: CoreActorContext, raw: unknown, deps: CoreServiceDeps = {}) {
+  if (!ctx.authContext.permissions.has("property:edit")) throw new CoreAuthorizationError();
+  const input = propertyOnboardingHeadlineUpdateSchema.parse(raw);
+  const meta = await auditMeta(deps);
+
+  await withTenant(db(deps), ctx.organizationId, async (tx) => {
+    const repository = new CoreRepository(tx, ctx.organizationId);
+    await repository.lockOnboardingProperty(input.propertyId);
+    const property = await repository.findProperty(input.propertyId);
+    if (!property) throw new CoreNotFoundError();
+
+    const checks: CurrentAuthorityCheck[] = [{
+      action: "edit",
+      resource: {
+        type: "property",
+        organizationId: ctx.organizationId,
+        id: property.id,
+        propertyId: property.id,
+        city: property.cityId ?? undefined,
+        region: property.regionId ?? undefined,
+        status: property.status,
+        occurredAt: property.createdAt
+      }
+    }];
+    const checkAccess = async () => recheckAccountAuthorization(ctx, tx, await repository.clock(), checks, new CoreAuthorizationError());
+    await checkAccess();
+    const before = property.onboardingProfile?.headline ?? null;
+    if (before === input.headline) return;
+
+    await repository.updatePropertyOnboardingHeadline(property.id, input.headline, ctx.actorId);
+    await writeAuditEvent(tx, {
+      organizationId: ctx.organizationId,
+      actorId: ctx.actorId,
+      action: "property.onboarding_headline.update",
+      resourceType: "property",
+      resourceId: property.id,
+      ipAddress: meta.ipAddress,
+      propertyScopeId: property.id,
+      before: { headline: before },
+      after: { headline: input.headline },
+      reason: input.reason,
+      requestId: meta.requestId,
+      occurredAt: await repository.clock()
+    });
+    await checkAccess();
+  });
+}
+
+export class PropertyHouseRulesConflictError extends Error {
+  constructor() { super("property_house_rules_changed"); }
+}
+
+export async function updatePropertyHouseRules(ctx: CoreActorContext, raw: unknown, deps: CoreServiceDeps = {}) {
+  if (ctx.organizationId !== ctx.authContext.organizationId || ctx.actorId !== ctx.authContext.userAccountId ||
+      !ctx.authContext.permissions.has("property:edit")) throw new CoreAuthorizationError();
+  const input = propertyHouseRulesUpdateSchema.parse(raw);
+  const meta = await auditMeta(deps);
+
+  return withTenant(db(deps), ctx.organizationId, async tx => {
+    const repository = new CoreRepository(tx, ctx.organizationId);
+    await repository.lockOnboardingProperty(input.propertyId);
+    const property = await repository.findProperty(input.propertyId);
+    if (!property) throw new CoreNotFoundError();
+    const checks: CurrentAuthorityCheck[] = [{ action: "edit", resource: {
+      type: "property", organizationId: ctx.organizationId, id: property.id, propertyId: property.id,
+      city: property.cityId ?? undefined, region: property.regionId ?? undefined, status: property.status, occurredAt: property.createdAt
+    } }];
+    const checkAccess = async () => recheckAccountAuthorization(ctx, tx, await repository.clock(), checks, new CoreAuthorizationError());
+    await checkAccess();
+    const original = property.onboardingProfile?.houseRules ?? [];
+    if (JSON.stringify(original) !== JSON.stringify(input.expectedRules)) throw new PropertyHouseRulesConflictError();
+    if (JSON.stringify(original) === JSON.stringify(input.rules)) return;
+    await repository.updatePropertyHouseRules(property.id, input.rules, ctx.actorId);
+    await writeAuditEvent(tx, {
+      organizationId: ctx.organizationId, actorId: ctx.actorId, action: "property.house_rules.update", resourceType: "property",
+      resourceId: property.id, propertyScopeId: property.id, before: { houseRules: original }, after: { houseRules: input.rules },
+      reason: input.reason, requestId: meta.requestId, ipAddress: meta.ipAddress, occurredAt: await repository.clock()
+    });
+    await checkAccess();
   });
 }
 

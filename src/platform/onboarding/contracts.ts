@@ -15,12 +15,12 @@ const inventoryProjectionEntry=z.object({item:inventoryEntry.shape.item,quantity
 export const onboardingInventorySettingsProjectionSchema=z.object({linen_sets:inventoryMinimumsSchema.shape.linen_sets,minimums:z.array(inventoryProjectionEntry).max(inventoryMaximumItems).refine(rows=>new Set(rows.map(row=>row.item)).size===rows.length)}).strict();
 /** Original public history exposes only registered operational fields, while its envelope retains the complete rule. */
 export function projectOnboardingInventorySettings(raw:unknown){const value=inventoryMinimumsSchema.parse(raw);return onboardingInventorySettingsProjectionSchema.parse({...value.linen_sets?{linen_sets:value.linen_sets}:{},minimums:value.minimums.map(row=>({item:row.item,quantity:row.quantity,name:row.name??null,unit:row.unit??null,category:row.category??null,expected_per_stay:row.expected_per_stay??null}))});}
-import {ownerInputSchema,propertyInputSchema,propertyOperatingProfileInputSchema,operatingCadenceSchema,managementAgreementDraftTermsSchema,managementAgreementInputSchema,bookingChannelInputSchema,bookingChannelSyncModeSchema,bookingChannelStatusSchema} from "@/modules/core/domain/owner-property";
+import {ownerInputSchema,propertyInputSchema,propertyOnboardingProfileInputSchema,propertyOperatingProfileInputSchema,operatingCadenceSchema,managementAgreementDraftTermsSchema,managementAgreementInputSchema,bookingChannelInputSchema,bookingChannelSyncModeSchema,bookingChannelStatusSchema} from "@/modules/core/domain/owner-property";
 import {payoutScheduleConfigSchema,approvalThresholdsConfigSchema,commissionBasisSchema,commissionAccrualEventSchema,expenseTreatmentSchema,payoutCadenceSchema,approvalStepSchema,servicePricingSchema} from "@/platform/config/rule-registry";
 import {Money} from "@/platform/money/money";
 import {serviceCatalogMaximumItems,serviceCatalogRuleKey} from "@/platform/config/service-catalog-policy";
 import {teamAssignmentDraftSchema,teamAssignmentSchema} from "@/modules/identity/domain/team";
-export {propertyStatusSchema as onboardingPropertyStatusSchema} from "@/modules/core/domain/owner-property";
+export {propertyStatusSchema as onboardingPropertyStatusSchema,propertyOnboardingHeadlineMaxLength} from "@/modules/core/domain/owner-property";
 export {serviceCatalogMaximumItems as onboardingServicesMaximumItems,serviceCatalogRuleKey as onboardingServicesRuleKey} from "@/platform/config/service-catalog-policy";
 export const onboardingServicesCanonicalValueSchema=servicePricingSchema;
 const serviceEntry=servicePricingSchema.shape.services.element;
@@ -55,12 +55,14 @@ export const onboardingBookingChannelSafeInputSchema=z.record(z.string(),z.unkno
 export const onboardingOwnerInputSchema=ownerInputSchema.omit({representatives:true,payoutMethods:true}).strict();
 
 /** Keep Core validation and its cross-field checks; operational activation has a later native producer. */
-const nativePhysicalPropertySchema=propertyInputSchema.safeExtend({ownerId:z.uuid().transform(value=>value.toLowerCase()),status:z.literal("DRAFT")}).strict();
+const nativePhysicalPropertySchema=propertyInputSchema.safeExtend({ownerId:z.uuid().transform(value=>value.toLowerCase()),status:z.literal("DRAFT"),headline:propertyOnboardingProfileInputSchema.shape.headline}).strict();
 export const onboardingPhysicalPropertyDefaults=Object.freeze({countryCode:propertyInputSchema.shape.countryCode.parse(undefined),timezone:propertyInputSchema.shape.timezone.parse(undefined),livingSpaces:propertyInputSchema.shape.livingSpaces.parse(undefined),parkingSpaces:propertyInputSchema.shape.parkingSpaces.parse(undefined),hasPool:propertyInputSchema.shape.hasPool.parse(undefined),hasGarden:propertyInputSchema.shape.hasGarden.parse(undefined)});
 export const onboardingPropertyInputSchema=z.record(z.string(),z.unknown()).superRefine((value,context)=>{
  for(const key of["operatingProfile","onboardingProfile"])if(Object.hasOwn(value,key))context.addIssue({code:"custom",path:[key],message:"native_onboarding_physical_input_required"});
 }).pipe(nativePhysicalPropertySchema).transform(value=>{
- const{operatingProfile,onboardingProfile,...physical}=value;void operatingProfile;void onboardingProfile;return physical;
+ const{operatingProfile,onboardingProfile,headline,...physical}=value;
+ void operatingProfile;void onboardingProfile;
+ return {...physical,...headline?{headline}:{}};
 });
 
 /** A configured initial profile supplies its own business choices; Core defaults cannot choose them. */

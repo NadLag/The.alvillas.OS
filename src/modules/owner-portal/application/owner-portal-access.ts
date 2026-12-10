@@ -29,7 +29,7 @@ export async function ownerPortalActorContextFromSession(
 ): Promise<OwnerPortalActorContext | null> {
   const user = session?.user;
 
-  if (!user?.id || !user.personId || !user.organizationId) {
+  if (!user?.id || !user.personId || !user.organizationId || user.securitySetupRequired || user.sessionRevoked) {
     return null;
   }
 
@@ -54,18 +54,16 @@ export async function ownerPortalActorContextFromSession(
         permissions: ownerPortalPermissions,
         scopes: [
           { organizationId: user.organizationId, resourceType: "owner_portal" },
-          ...access.propertyIds.flatMap((propertyId) => [
-            {
-              organizationId: user.organizationId,
-              resourceType: "owner_portal_property",
-              resourceId: propertyId
-            },
-            {
-              organizationId: user.organizationId,
-              resourceType: "owner_statement",
-              resourceId: propertyId
-            }
-          ])
+          ...access.propertyIds.map((propertyId) => ({
+            organizationId: user.organizationId,
+            resourceType: "owner_portal_property",
+            resourceId: propertyId
+          })),
+          ...access.financialPropertyIds.map((propertyId) => ({
+            organizationId: user.organizationId,
+            resourceType: "owner_statement",
+            resourceId: propertyId
+          }))
         ]
       }
     };

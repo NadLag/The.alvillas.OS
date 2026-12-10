@@ -256,6 +256,7 @@ function duplicateContacts(people: PersonProfileSummary[]): DuplicateContactSumm
 }
 
 export class IdentityRepository {
+  maintenancePerson(id:string){return this.tx.person.findFirst({where:{organizationId:this.organizationId,id},select:{id:true,displayName:true,archivedAt:true,updatedAt:true}});}
   constructor(
     private readonly tx: TenantTransaction,
     private readonly organizationId: string
@@ -265,6 +266,46 @@ export class IdentityRepository {
     return this.tx.userAccount.findUnique({
       where: { organizationId_email: { organizationId: this.organizationId, email } }, select: { id: true }
     });
+  }
+
+  async hasOrganizationAdminGrantHistory(): Promise<boolean> {
+    const grant = await this.tx.roleAssignment.findFirst({
+      where: {
+        organizationId: this.organizationId,
+        scopeType: "organization",
+        userAccountId: { not: null },
+        role: { organizationId: this.organizationId, key: "admin" }
+      },
+      select: { id: true }
+    });
+    return grant !== null;
+  }
+
+  ensureBootstrapOrganization(name: string, baseCurrency: string) {
+    return this.tx.organization.upsert({
+      where: { id: this.organizationId },
+      update: {},
+      create: { id: this.organizationId, name, baseCurrency },
+      select: { id: true }
+    });
+  }
+
+  async createBootstrapAccount(email: string, passwordHash: string) {
+    const organizationId = this.organizationId;
+    const person = await this.tx.person.upsert({
+      where: { organizationId_email: { organizationId, email } },
+      update: {},
+      create: { organizationId, displayName: "ALVILLAS Admin", email, preferredLocale: "en" },
+      select: { id: true }
+    });
+    const account = await this.tx.userAccount.create({
+      data: { organizationId, personId: person.id, email, passwordHash, status: "ACTIVE" },
+      select: { id: true, personId: true }
+    });
+    await this.tx.authCredential.create({
+      data: { organizationId, userAccountId: account.id, type: "PASSWORD", label: "Password", secretHash: passwordHash }
+    });
+    return account;
   }
 
   async lockIdentityOperation(key: string): Promise<void> {
@@ -692,13 +733,21 @@ export class IdentityRepository {
 
   findRoleByKey(key: string): Promise<{ id: string; key: string } | null> {
     return this.tx.role.findFirst({
+      where: { organizationId: this.organizationId, key, archivedAt: null },
+      select: { id: true, key: true }
+    });
+  }
+
+  async findRolePermissionsByKey(key: string) {
+    const role = await this.tx.role.findFirst({
       where: {
         organizationId: this.organizationId,
         key,
         archivedAt: null
       },
-      select: { id: true, key: true }
+      select: { id: true, key: true, rolePermissions: { select: { permission: { select: { key: true } } } } }
     });
+    return role ? { id: role.id, key: role.key, permissionKeys: role.rolePermissions.map(({ permission }) => permission.key).sort() } : null;
   }
 
   async assignRole(input: {

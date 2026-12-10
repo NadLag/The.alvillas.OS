@@ -2,7 +2,8 @@ import { provisionIntegrationRole } from "./support/database-role";
 import {financialRuleSourceChecks} from "@/platform/config/financial-rule-authority";
 import { connectReservationFeed, syncReservationFeed, importReservationCsv, changeReservation, getReservationDetail, getReservationWorkspace, reviewMissingFeedEntry, createCalendarBlock, releaseCalendarBlock, mergeReservationGuests, scheduleReservationSyncs } from "@/modules/reservations/application/reservation-management-service";
 import type { FeedTransport } from "@/modules/reservations/infrastructure/ical-transport";
-import { listAuditHistory, exportAuditHistoryCsv } from "@/modules/audit/application/audit-service";
+import { AuditAuthorizationError, AuditExportRateLimitError, listAuditHistory, exportAuditHistoryCsv } from "@/modules/audit/application/audit-service";
+import { auditExportRateLimitKey } from "@/platform/rate-limit/export-policy";
 import { offboardTeamMember } from "@/modules/identity/application/team-service";
 import type { EmailProvider } from "@/platform/providers";
 import { EmailRequestError } from "@/platform/providers/real";
@@ -140,7 +141,7 @@ import { pushSyncOps } from "@/modules/reservations/application/sync-service";
 import { requiredAuditEventCoverage } from "@/platform/audit/audit-event-catalog";
 import { REDACTED_AUDIT_VALUE, writeAuditEvent } from "@/platform/audit/audit-writer";
 import { authorize, permissionKey, type AuthContext, type DataClass } from "@/platform/authz/authorize";
-import { hashCredentialSecret, verifyPassword } from "@/platform/auth/password";
+import { hashCredentialSecret, hashPassword, verifyPassword } from "@/platform/auth/password";
 import { present, maskedValue, type FieldPolicy, type PresentationContext } from "@/platform/authz/present";
 import { coHostSpecScenarios, simulateAccess } from "@/platform/authz/simulator";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
@@ -1730,11 +1731,31 @@ describe("PostgreSQL baseline", () => {
   });
 
   it("dispatches localized invitation emails and persists redacted provider retries in PostgreSQL", async () => {
-    if (!adminPrisma) throw new Error("Expected local administrator connection");
     const email = `delivery-admin-${randomUUID()}@example.test`;
     const password = "local delivery integration password";
     const runner = prisma as unknown as TenantTransactionRunner;
-    await bootstrapFirstAdmin(adminPrisma, { ADMIN_EMAIL: email, ADMIN_PASSWORD: password });
+    const deliveryTenant = await prisma.organization.upsert({
+      where: { id: bootstrapOrganizationId },
+      update: {},
+      create: { id: bootstrapOrganizationId, name: "ALVILLAS SARL" }
+    });
+    await ensureStandardIdentitySetup(deliveryTenant.id, { db: runner });
+    const passwordHash = await hashPassword(password);
+    await withTenant(runner, deliveryTenant.id, async (tx) => {
+      const person = await tx.person.create({ data: { organizationId: deliveryTenant.id, email, displayName: "Delivery administrator" } });
+      const account = await tx.userAccount.create({ data: { organizationId: deliveryTenant.id, personId: person.id, email, passwordHash } });
+      await tx.authCredential.create({ data: { organizationId: deliveryTenant.id, userAccountId: account.id, type: "PASSWORD", secretHash: passwordHash } });
+      const adminRole = await tx.role.findUniqueOrThrow({
+        where: { organizationId_key: { organizationId: deliveryTenant.id, key: "admin" } },
+        include: { rolePermissions: { select: { permissionId: true } } }
+      });
+      const role = await tx.role.create({ data: { organizationId: deliveryTenant.id, key: `delivery-operator-${randomUUID()}`,
+        name: "Invitation delivery operator" } });
+      await tx.rolePermission.createMany({ data: adminRole.rolePermissions.map(({ permissionId }) =>
+        ({ organizationId: deliveryTenant.id, roleId: role.id, permissionId })) });
+      await tx.roleAssignment.create({ data: { organizationId: deliveryTenant.id, personId: person.id, userAccountId: account.id,
+        roleId: role.id, scopeType: "organization", validFrom: new Date(0) } });
+    });
     const first = await authenticatePassword({ email, password, deviceId: "delivery-integration-device", headers: new Headers() });
     if (!first) throw new Error("Expected verified first-factor setup");
     const setup = await identityActorContextFromSession({ user: { ...first, sessionRevoked: false }, expires: new Date(Date.now() + 3600000).toISOString() }, { db: runner });
@@ -1820,10 +1841,26 @@ describe("PostgreSQL baseline", () => {
 
   it("consumes invitation and recovery codes once under concurrency and prevents offboard recovery", async () => {
     if (!adminPrisma) throw new Error("Expected local administrator connection");
-    const email = `idn-bootstrap-${randomUUID()}@example.test`;
-    await bootstrapFirstAdmin(adminPrisma, { ADMIN_EMAIL: email, ADMIN_PASSWORD: "local integration bootstrap password" });
+    const firstAdminClient = adminPrisma;
+    const bootstrapAddresses = [`idn-bootstrap-${randomUUID()}@example.test`, `idn-bootstrap-${randomUUID()}@example.test`];
+    await Promise.all(bootstrapAddresses.map((address) =>
+      bootstrapFirstAdmin(firstAdminClient, { ADMIN_EMAIL: address, ADMIN_PASSWORD: "local integration bootstrap password" })));
     const runner = prisma as unknown as TenantTransactionRunner;
-    const admin = await withTenant(runner, bootstrapOrganizationId, (tx) => tx.userAccount.findFirstOrThrow({ where: { email } }));
+    const accounts = await withTenant(runner, bootstrapOrganizationId, (tx) =>
+      tx.userAccount.findMany({ where: { organizationId: bootstrapOrganizationId, email: { in: bootstrapAddresses } } }));
+    expect(accounts).toHaveLength(1);
+    const admin = accounts[0];
+    const email = admin.email;
+    if (!email) throw new Error("Expected a bootstrapped administrator email");
+    await withTenant(runner, bootstrapOrganizationId, async (tx) => {
+      const assignments = await tx.roleAssignment.findMany({ where: { organizationId: bootstrapOrganizationId, role: { key: "admin" } } });
+      expect(assignments).toHaveLength(1);
+      expect(assignments[0].userAccountId).toBe(admin.id);
+      const auditRows = await tx.auditLog.findMany({ where: { organizationId: bootstrapOrganizationId,
+        action: "authorization.role_assignment.create", resourceId: assignments[0].id } });
+      expect(auditRows).toHaveLength(1);
+      expect(auditRows[0].reason).toBe("First administrator bootstrap");
+    });
     const credentialBefore = await withTenant(runner, bootstrapOrganizationId, async (tx) => {
       await tx.person.update({ where: { id: admin.personId }, data: { displayName: "Owner-managed profile" } });
       // This case exercises MFA, not grant activation at the DB/app clock boundary.
@@ -1844,8 +1881,14 @@ describe("PostgreSQL baseline", () => {
     const totp = await startTotpEnrollment(setup, { db: runner });
     await confirmTotpEnrollment(setup, totp.credentialId, totpCode(totp.secret), { db: runner });
     const enrolled = await withTenant(runner, bootstrapOrganizationId, (tx) => tx.authCredential.findFirstOrThrow({ where: { id: totp.credentialId } }));
+    const settings = await firstAdminClient.organization.update({ where: { id: bootstrapOrganizationId },
+      data: { name: "Owner-managed organization settings" } });
     await bootstrapFirstAdmin(adminPrisma, { ADMIN_EMAIL: email, ADMIN_PASSWORD: "must not replace enrolled credentials" });
+    const replacementAddress = `replacement-bootstrap-${randomUUID()}@example.test`;
+    await bootstrapFirstAdmin(adminPrisma, { ADMIN_EMAIL: replacementAddress, ADMIN_PASSWORD: "must not create another administrator" });
+    expect(await firstAdminClient.organization.findUniqueOrThrow({ where: { id: bootstrapOrganizationId } })).toEqual(settings);
     await withTenant(runner, bootstrapOrganizationId, async (tx) => {
+      expect(await tx.userAccount.count({ where: { organizationId: bootstrapOrganizationId, email: replacementAddress } })).toBe(0);
       const preserved = await tx.userAccount.findFirstOrThrow({ where: { id: admin.id }, include: { person: true } });
       expect(preserved.passwordHash).toBe(admin.passwordHash);
       expect(preserved.mfaRequired).toBe(true);
@@ -1903,6 +1946,9 @@ describe("PostgreSQL baseline", () => {
     expect(await withTenant(runner, bootstrapOrganizationId, tx => tx.userAccount.count({ where: { personId: stalePerson.id } }))).toBe(0);
     const invalidInput = { email: invitedEmail, recoveryCode: "invalid-recovery-code", newPassword: "rejected recovery password" };
     await expect(recoverPassword(invalidInput, { db: runner, ipAddress: "ntf01-invalid" })).rejects.toThrow("Recovery code is invalid");
+    const unknownAddress = `unknown-recovery-${randomUUID()}@example.test`;
+    await expect(recoverPassword({ ...invalidInput, email: unknownAddress }, { db: runner, ipAddress: "ntf01-invalid" }))
+      .rejects.toThrow(new IdentityConflictError("Recovery code is invalid"));
     const expired = await issueRecoveryCode(ctx, account.id, { db: runner, requestId: "ntf01-expired" });
     await withTenant(runner, bootstrapOrganizationId, async tx => {
       const audit = await tx.auditLog.findFirstOrThrow({ where: { requestId: "ntf01-expired", action: "identity.recovery_code.issue" } });
@@ -1946,7 +1992,8 @@ describe("PostgreSQL baseline", () => {
       expect((await tx.userAccount.findFirstOrThrow({ where: { id: account.id } })).status).toBe("DEACTIVATED");
     });
     await expect(recoverPassword({ email: invitedEmail, recoveryCode: offboardCode,
-      newPassword: "must not reactivate offboarded account" }, { db: runner })).rejects.toThrow();
+      newPassword: "must not reactivate offboarded account" }, { db: runner }))
+      .rejects.toThrow(new IdentityConflictError("Recovery code is invalid"));
   });
 
   it("supports password MFA challenges with atomic consumption and tenant isolation", async () => {
@@ -3853,6 +3900,59 @@ describe("PostgreSQL baseline", () => {
     ).rejects.toThrow(/archived, not deleted|business rows/u);
   });
 
+  it("limits concurrent audit exports per authorized actor and tenant before generating the CSV", async () => {
+    const organization = await prisma.organization.create({ data: { name: "Audit export rate limit integration" } });
+    const foreignOrganization = await prisma.organization.create({ data: { name: "Other audit export organization" } });
+    async function exporter(organizationId: string) {
+      await ensureStandardIdentitySetup(organizationId, { db: prisma });
+      const identities = await withTenant(prisma, organizationId, async (tx) => {
+        const permission = await tx.permission.findUniqueOrThrow({
+          where: { organizationId_key: { organizationId, key: "audit_log:export" } }
+        });
+        const role = await tx.role.create({
+          data: { organizationId, key: `audit_export_${randomUUID()}`, name: "Authorized audit exporter",
+            rolePermissions: { create: { organizationId, permissionId: permission.id } } }
+        });
+        const person = await tx.person.create({ data: { organizationId, displayName: "Audit exporter" } });
+        const account = await tx.userAccount.create({ data: { organizationId, personId: person.id } });
+        await tx.roleAssignment.create({
+          data: { organizationId, personId: person.id, userAccountId: account.id, roleId: role.id,
+            scopeType: "organization", validFrom: new Date(0) }
+        });
+        return { person, account };
+      });
+      return { organizationId, actorId: identities.account.id, personId: identities.person.id,
+        authContext: await authContextForAccount(organizationId, identities.account.id, { db: prisma }) };
+    }
+    const first = await exporter(organization.id);
+    const colleague = await exporter(organization.id);
+    const foreign = await exporter(foreignOrganization.id);
+    await withTenant(prisma, organization.id, (tx) => new ConfigRuleRepository(tx, organization.id).createVersion({
+      key: auditExportRateLimitKey, scopeType: "organization", value: { requests: 1, window_seconds: 86_400 },
+      reason: "Audit export admission regression", effectiveFrom: new Date(0)
+    }));
+
+    await expect(exportAuditHistoryCsv({ ...first, organizationId: foreign.organizationId }, {}, { db: prisma }))
+      .rejects.toBeInstanceOf(AuditAuthorizationError);
+    const attempts = await Promise.allSettled(Array.from({ length: 3 }, () =>
+      exportAuditHistoryCsv(first, {}, { db: prisma })));
+    const success = attempts.filter((attempt) => attempt.status === "fulfilled");
+    expect(success).toHaveLength(1);
+    expect(success[0].value).toContain("occurred_at,actor_id,action");
+    for (const denied of attempts.filter((attempt) => attempt.status === "rejected")) {
+      expect(denied.reason as unknown).toBeInstanceOf(AuditExportRateLimitError);
+    }
+    expect(await exportAuditHistoryCsv(colleague, {}, { db: prisma })).toContain("occurred_at,actor_id,action");
+    expect(await exportAuditHistoryCsv(foreign, {}, { db: prisma })).toContain("occurred_at,actor_id,action");
+    const exports = await withTenant(prisma, organization.id, (tx) => tx.auditLog.findMany({
+      where: { organizationId: organization.id, action: "audit.export.generated" }, select: { actorId: true }
+    }));
+    expect(exports.map((row) => row.actorId).sort()).toEqual([first.actorId, colleague.actorId].sort());
+    const foreignPolicy = await withTenant(prisma, foreign.organizationId, (tx) =>
+      new ConfigRuleRepository(tx, foreign.organizationId).latestScopeMetadata(auditExportRateLimitKey, "organization", null));
+    expect(foreignPolicy).toMatchObject({ version: 1, lifecycle: "ACTIVE" });
+  });
+
   it("moves properties through lifecycle states with activation prerequisites and audit history", async () => {
     const [orgA, orgB] = await Promise.all([
       prisma.organization.create({
@@ -4270,7 +4370,10 @@ describe("PostgreSQL baseline", () => {
       permissionKey("identity", "override"),
       permissionKey("role", "assign"),
       permissionKey("task", "view"),
-      permissionKey("task", "edit")
+      permissionKey("task", "edit"),
+      permissionKey("asset", "view"),
+      permissionKey("asset", "create"),
+      permissionKey("asset", "edit")
     ]);
     const ctx = {
       organizationId: orgA.id,
@@ -6308,6 +6411,30 @@ describe("PostgreSQL baseline", () => {
     expect(payoutPlan.payout.eligibleOn.toISOString()).toBe("2028-04-17T00:00:00.000Z");
     expect(payoutPlan.payout.holdbackAmount.toJSON().amount).toBe("1100.00");
     expect(payoutPlan.payout.payableAmount.toJSON().amount).toBe("8900.00");
+    const agreementRules = await withTenant(prisma as unknown as TenantTransactionRunner, orgA.id, async tx => {
+      const first = await tx.managementAgreement.create({ data: { organizationId: orgA.id, propertyId: fixture.property.id,
+        reference: `CFG-PAYOUT-A-${randomUUID()}`, status: "ACTIVE", effectiveFrom: new Date("2026-03-01"), effectiveTo: new Date("2026-03-20") } });
+      const next = await tx.managementAgreement.create({ data: { organizationId: orgA.id, propertyId: fixture.property.id,
+        reference: `CFG-PAYOUT-B-${randomUUID()}`, status: "ACTIVE", effectiveFrom: new Date("2026-03-20"), effectiveTo: new Date("2026-04-01") } });
+      const rules = new ConfigRuleRepository(tx, orgA.id);
+      const original = await rules.createVersion({ key: "finance.payout_schedule", scopeType: "agreement", scopeId: first.id,
+        effectiveFrom: new Date("2026-03-01"), reason: "Dedicated payout agreement terms", value: { cadence: "AFTER_CHECKOUT", hold_days: 3, holdback_amount: "250.00", holdback_currency: "MAD", holdback_bps: 2000 } });
+      const revised = await rules.createVersion({ key: "finance.payout_schedule", scopeType: "agreement", scopeId: first.id,
+        effectiveFrom: new Date("2026-03-16"), reason: "Dedicated future payout agreement version", value: { cadence: "AFTER_CHECKOUT", hold_days: 4, holdback_amount: "250.00", holdback_currency: "MAD", holdback_bps: 4000 } });
+      const replacement = await rules.createVersion({ key: "finance.payout_schedule", scopeType: "agreement", scopeId: next.id,
+        effectiveFrom: new Date("2026-03-20"), reason: "Dedicated replacement agreement payout terms", value: { cadence: "AFTER_CHECKOUT", hold_days: 5, holdback_bps: 3000 } });
+      return { original, revised, replacement };
+    });
+    const payoutAt = (at: string) => planOwnerPayout(financeCtx, { propertyId: fixture.property.id, ownerId: fixture.owner.id,
+      availableBalance: "10000.00", currency: "MAD", checkoutDate: new Date("2028-04-14"), triggeredAt: new Date("2028-04-15"), asOf: new Date(at) },
+    { db: prisma as unknown as TenantTransactionRunner });
+    const agreed = await payoutAt("2026-03-15"), revised = await payoutAt("2026-03-16"), replacement = await payoutAt("2026-03-20");
+    expect(agreed.payoutRule.configRuleId).toBe(agreementRules.original.id);
+    expect(agreed.payout.holdbackAmount.toJSON().amount).toBe("2250.00");expect(agreed.payout.payableAmount.toJSON().amount).toBe("7750.00");
+    expect(revised.payoutRule.configRuleId).toBe(agreementRules.revised.id);expect(revised.payout.payableAmount.toJSON().amount).toBe("5750.00");
+    expect(replacement.payoutRule.configRuleId).toBe(agreementRules.replacement.id);expect(replacement.payout.payableAmount.toJSON().amount).toBe("7000.00");
+    expect((await payoutAt("2026-02-28")).payout.payableAmount.toJSON().amount).toBe("8900.00");
+    expect((await payoutAt("2026-04-01")).payout.payableAmount.toJSON().amount).toBe("8900.00");
     expect(disabledFlag.configRuleId).toBe(orgFlag.id);
     expect(disabledFlag.enabled).toBe(false);
     expect(enabledFlag.configRuleId).toBe(propertyFlag.id);
@@ -7881,6 +8008,52 @@ describe("PostgreSQL baseline", () => {
     return { organization, ctx, ...setup, deps, manual, feed, ical, event };
   }
 
+  it("attributes an Airbnb receipt and commission to the original confirmed owner after an agreement change", async () => {
+    const f = await reservationManagementFixture(), organizationId = f.organization.id;
+    const rule = { organizationId, key: "finance.commission", scopeType: "property", scopeId: f.property.id };
+    const original = await withTenant(prisma, organizationId, tx => tx.configRule.create({ data: { ...rule,
+      effectiveFrom: new Date("2020-01-01"), version: 1, reason: "Original net Airbnb commission",
+      value: { rate_bps: 1750, basis: "NET_OF_OTA_FEES", accrual_event: "ON_RECEIPT" }
+    } }));
+    const externalId = `OTA-RECEIPT-${randomUUID()}`;
+    const confirmed = await f.manual({ source: "AIRBNB", externalId });
+    const bank = await withTenant(prisma, organizationId, async tx => {
+      await tx.configRule.create({ data: { ...rule, effectiveFrom: new Date("2020-01-02"), version: 2,
+        value: { rate_bps: 3000, basis: "NET_OF_OTA_FEES", accrual_event: "ON_RECEIPT" }, reason: "New terms apply to later confirmations" } });
+      return tx.ledgerAccount.create({ data: { organizationId, code: "BANK_ORIGINAL_OTA_CLAIM", name: "Private bank for original OTA receipts",
+        accountType: "ASSET_LOCATION", normalSide: "DEBIT" } });
+    });
+    const sourceId = `OTA-TX-${randomUUID()}`;
+    const command = { csv: ["source_reservation_id,source_payout_id,source_transaction_id,currency,gross_amount,platform_fee,expected_payout,actual_receipt,reason,action",
+      `${externalId},PAYOUT-OTA,${sourceId},MAD,5500.00,300.00,5200.00,5150.00,Bank fee,Review payout`].join("\n"), receivedAccountId: bank.id, idempotencyKey: randomUUID() };
+    const received = (await importAirbnbSettlementCsv(f.ctx, command, f.deps)).imported[0];
+    expect((await importAirbnbSettlementCsv(f.ctx, { ...command, idempotencyKey: randomUUID() }, f.deps)).imported[0]).toMatchObject({
+      settlementId: received.settlementId, idempotent: true
+    });
+    const journals = await withTenant(prisma, organizationId, async tx => {
+      const snapshot = await tx.commissionSnapshot.findFirstOrThrow({ where: { reservationId: confirmed.reservation.id, ownerId: f.owner.id } });
+      expect(snapshot.configRuleId).toBe(original.id);
+      const posted = await tx.posting.findMany({ where: { transactionId: { in: [received.expectedTransactionId, received.receiptTransactionId] } }, include: { ledgerAccount: true } });
+      const lines = posted.filter(line => ["OWNER_PAYABLE", "ALVILLAS_COMMISSION_REVENUE"].includes(line.ledgerAccount.code));
+      expect(lines.map(line => [line.bucket, line.side, line.amount.toFixed(2)])).toEqual(expect.arrayContaining([
+        ["OWNER_REVENUE", "CREDIT", "5500.00"], ["OTA_FEE", "DEBIT", "300.00"], ["COMMISSION", "DEBIT", "910.00"], ["COMMISSION", "CREDIT", "910.00"]
+      ]));
+      expect(lines).toHaveLength(4);
+      for (const line of lines) expect(line.dimensions).toMatchObject({ owner_id: f.owner.id, commission_snapshot_id: snapshot.id });
+      expect(received.varianceAmount.toJSON().amount).toBe("50.00");
+      return tx.financialTransaction.findMany({ where: { organizationId }, orderBy: { id: "asc" }, include: { postings: { orderBy: { id: "asc" } } } });
+    });
+    expect(journals).toHaveLength(2);
+    const reversal = await reverseAirbnbSettlement(f.ctx, { settlementId: received.settlementId, idempotencyKey: randomUUID(), reason: "Reverse both exact original settlements" }, f.deps);
+    expect(reversal.reversalTransactionIds).toHaveLength(2);
+    await withTenant(prisma, organizationId, async tx => {
+      expect(await tx.financialTransaction.findMany({ where: { id: { in: journals.map(journal => journal.id) } }, orderBy: { id: "asc" }, include: { postings: { orderBy: { id: "asc" } } } })).toEqual(journals);
+      const reversed = await tx.posting.findMany({ where: { transactionId: { in: reversal.reversalTransactionIds }, bucket: "COMMISSION" } });
+      expect(reversed.map(line => [line.side, line.amount.toFixed(2)])).toEqual(expect.arrayContaining([["DEBIT", "910.00"], ["CREDIT", "910.00"]]));
+      expect(reversed).toHaveLength(2);
+    });
+  });
+
   it("native finance session denies an operational employee before any financial mutation", async () => {
     const f = await reservationManagementFixture(), stay = await f.manual();
     const worker = await withTenant(prisma, f.organization.id, async tx => {
@@ -7987,6 +8160,24 @@ describe("PostgreSQL baseline", () => {
     const after = await withTenant(prisma, f.organization.id, async tx => ({ owners: await tx.owner.count(), properties: await tx.property.count() }));
     expect({ ownerDenied: ownerFailure instanceof CoreAuthorizationError, propertyDenied: propertyFailure instanceof CoreAuthorizationError,
       ownerDelta: after.owners - before.owners, propertyDelta: after.properties - before.properties }).toEqual({ ownerDenied: true, propertyDenied: true, ownerDelta: 0, propertyDelta: 0 });
+  });
+
+  it("F-RES-11 records an imported booking party size without replacing its original financial snapshot", async () => {
+    const f = await reservationManagementFixture(), feed = await f.feed();
+    await syncReservationFeed(f.ctx, feed.id, { ...f.deps, transport: () => Promise.resolve({ status: 200, content: f.ical([f.event]), etag: null, lastModified: null }) });
+    const before = await withTenant(prisma, f.organization.id, tx => tx.reservation.findFirstOrThrow({ where: { externalId: "stable-ota" } }));
+    expect(before).toMatchObject({ adultCount: 0, childCount: 0 });
+    const snapshots = () => withTenant(prisma, f.organization.id, tx => tx.reservationFinancialSnapshot.findMany({ where: { reservationId: before.id }, orderBy: { version: "asc" } }));
+    const retained = await snapshots();
+    expect(retained).toHaveLength(1);
+
+    const command = { reservationId: before.id, expectedVersion: before.version, operation: "MODIFY", adultCount: 2, childCount: 1, idempotencyKey: randomUUID(), reason: "Record the confirmed booking party size" };
+    await expect(changeReservation(f.ctx, { ...command, adultCount: f.property.maxGuests + 1 }, f.deps)).rejects.toThrow("party_exceeds_property_capacity");
+    const after = await changeReservation(f.ctx, command, f.deps);
+    expect(after).toMatchObject({ adultCount: 2, childCount: 1, version: before.version + 1, status: before.status });
+    expect(await changeReservation(f.ctx, command, f.deps)).toMatchObject({ id: after.id, version: after.version });
+    await expect(changeReservation(f.ctx, { ...command, childCount: 0 }, f.deps)).rejects.toBeInstanceOf(ReservationConflictError);
+    expect(await snapshots()).toEqual(retained);
   });
 
   it("F-RES scheduled-feed persistence: idempotent resync, conditional 304, missing UIDs, changed dates and reviewed cancellations", async () => {

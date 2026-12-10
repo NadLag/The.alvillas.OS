@@ -18,7 +18,9 @@ import {
 import {
   ManagementAgreementForm,
   PropertyBookingChannelForm,
+  PropertyHouseRulesForm,
   PropertyLifecycleForm,
+  PropertyOnboardingHeadlineForm,
   PropertyOperatingProfileForm,
   PropertyOwnershipForm
 } from "@/modules/core/ui/core-forms";
@@ -195,7 +197,7 @@ export default async function PropertyDetailPage({
     city: property.cityId,
     region: property.regionId
   };
-  const canEditBookingChannels = authorize(ctx.authContext, "edit", {
+  const canEditProperty = authorize(ctx.authContext, "edit", {
     ...propertyScopedResource,
     type: "property",
     id: property.id,
@@ -983,7 +985,7 @@ export default async function PropertyDetailPage({
         ) : (
           <p className="field-hint">{t("properties.bookingChannels.empty")}</p>
         )}
-        {canEditBookingChannels ? (
+        {canEditProperty ? (
           <PropertyBookingChannelForm labels={bookingChannelLabels} locale={appLocale} propertyId={property.id} />
         ) : null}
       </section>
@@ -1392,6 +1394,46 @@ export default async function PropertyDetailPage({
         ) : (
           <p className="field-hint">{t("properties.noOnboardingProfile")}</p>
         )}
+        {canEditProperty ? (
+          <PropertyOnboardingHeadlineForm
+            headline={property.onboardingProfile?.headline ?? ""}
+            labels={{
+              headline: t("properties.form.headline"),
+              reason: t("properties.lifecycle.reason"),
+              save: t("properties.headlineSave"),
+              saved: t("properties.headlineSaved"),
+              saving: t("common.saving"),
+              validation: t("forms.validation"),
+              unauthorized: t("forms.unauthorized"),
+              forbidden: t("forms.forbidden"),
+              notFound: t("forms.notFound"),
+              generic: t("forms.generic")
+            }}
+            locale={appLocale}
+            propertyId={property.id}
+          />
+        ) : null}
+        {canEditProperty ? (
+          <PropertyHouseRulesForm
+            houseRules={property.onboardingProfile?.houseRules ?? []}
+            labels={{
+              rules: t("properties.form.houseRules"),
+              instructions: t("properties.houseRulesInstructions"),
+              reason: t("properties.lifecycle.reason"),
+              save: t("properties.houseRulesSave"),
+              saved: t("properties.houseRulesSaved"),
+              sourceChanged: t("properties.houseRulesChanged"),
+              saving: t("common.saving"),
+              validation: t("forms.validation"),
+              unauthorized: t("forms.unauthorized"),
+              forbidden: t("forms.forbidden"),
+              notFound: t("forms.notFound"),
+              generic: t("forms.generic")
+            }}
+            locale={appLocale}
+            propertyId={property.id}
+          />
+        ) : null}
       </section>
     </AdminShell>
   );

@@ -11,7 +11,9 @@ import {nativePrivateReplies} from "./support/native-service-replies";
 import {withTenant} from "@/platform/db/tenant";
 import {bootstrapOrganizationId} from "@/platform/identity/bootstrap";
 import {inventoryProcurementListSchema} from "@/modules/inventory/domain/procurement-list";
+import {inventoryProcurementExportRateLimitKey} from "@/platform/rate-limit/export-policy";
 import {e2eEmail,ensureE2EAccount,waitForE2EAdminLoginWindow,completeE2EAdminMfa} from "./support/auth";
+import {exhaustExportAllowance} from "./support/exhaust-export-allowance";
 import en from "../../messages/en.json" with {type:"json"};
 import fr from "../../messages/fr.json" with {type:"json"};
 import ar from "../../messages/ar.json" with {type:"json"};
@@ -26,6 +28,21 @@ for(const locale of["en","fr","ar"]as const)test("Actual procurement shortage an
   async function choose(){await panel.getByRole("button",{name:m.chooseLocation,exact:true}).click();const picker=page.getByTestId("inventory-movement-source-picker");await picker.getByLabel(pickerCopy.search,{exact:true}).fill(f.sourceLabel);await picker.getByRole("button",{name:pickerCopy.searchAction,exact:true}).click();const response=reply("page");await picker.getByRole("button").filter({hasText:f.sourceLabel}).click();const actual=await response;expect(actual.status()).toBe(200);expect(actual.headers()["cache-control"]).toContain("no-store");return inventoryProcurementListSchema.parse(await actual.json());}
   expect((await choose()).items.find(row=>row.key===f.itemKey)).toMatchObject({condition:"READY",requirement:{basis:"AVAILABLE",current:"14",suggestedQuantity:"6"}});await expect(panel.getByTestId("inventory-procurement-row")).toHaveCount(1);expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:info.outputPath("native-procurement-"+locale+".png"),fullPage:true});
   const response=reply("export"),download=page.waitForEvent("download");await panel.getByRole("button",{name:m.download,exact:true}).click();expect((await response).status()).toBe(200);const saved=await download;expect(saved.suggestedFilename()).toBe(m.filename);const path=info.outputPath("native-procurement.csv");await saved.saveAs(path);const csv=await readFile(path,"utf8");expect(csv).toContain(f.itemKey);expect(csv).toContain('"6"');expect(csv).toContain(m.quantity);
+  const allowance = await exhaustExportAllowance({
+   organizationId: bootstrapOrganizationId, ruleKey: inventoryProcurementExportRateLimitKey, actorBucket: `inventory.procurement.export:${account.id}`
+  });
+  const throttled = reply("export");
+  await panel.getByRole("button", { name: m.download, exact: true }).click();
+  const limited = await throttled;
+  expect(limited.status()).toBe(429);
+  expect(await limited.json()).toEqual({ error: "rate_limited" });
+  expect(Number(limited.headers()["retry-after"])).toBeGreaterThan(0);
+  expect(Number(limited.headers()["retry-after"])).toBeLessThanOrEqual(allowance);
+  await expect(panel.getByTestId("inventory-procurement-export-feedback")).toHaveText(m.exportRateLimited);
+  await expect(panel.getByTestId("inventory-procurement-row")).toHaveCount(1);
+  expect(await withTenant(db, bootstrapOrganizationId, tx => tx.auditLog.count({ where: {
+   actorId: account.id, action: "inventory.procurement.exported", resourceId: f.sourceId
+  } }))).toBe(1);
   expect(await withTenant(db,bootstrapOrganizationId,tx=>tx.financialTransaction.count({where:{organizationId:bootstrapOrganizationId}}))).toBe(f.financialCount);await page.context().setOffline(true);await expect(panel).toContainText(m.states.offline);await expect(panel).not.toContainText(f.itemKey);await page.context().setOffline(false);await expect(panel).toContainText(m.chooseHelp);await choose();const scope=bootstrapOrganizationId+"."+account.id;expect((await page.request.post("/api/inventory/procurement/page",{data:{locationId:f.sourceId},headers:{"x-alvillas-inventory-scope":scope,Origin:"https://foreign.invalid"}})).status()).toBe(403);await withTenant(db,bootstrapOrganizationId,tx=>tx.roleAssignment.updateMany({where:{organizationId:bootstrapOrganizationId,userAccountId:account.id},data:{archivedAt:new Date()}}));const denied=reply("page");await panel.getByRole("button",{name:m.refresh,exact:true}).click();expect((await denied).status()).toBe(403);await expect(panel).toContainText(m.states.forbidden);await expect(panel).not.toContainText(f.itemKey);expect(await page.evaluate(()=>JSON.stringify({local:{...localStorage},session:{...sessionStorage}}))).not.toContain(f.itemKey);expect(errors).toEqual([]);
  }finally{await page.context().setOffline(false);await db.$disconnect();}
 });

@@ -31,6 +31,7 @@ describe("demo seed", () => {
       .mockResolvedValueOnce({ id: "018f0a0b-0000-7000-9000-000000000202" });
     const tx = {
       $executeRaw: vi.fn(() => Promise.resolve(1)),
+      organization: { upsert: organizationUpsert },
       owner: {
         upsert: ownerUpsert,
         count: vi.fn(() => Promise.resolve(1))
@@ -69,7 +70,6 @@ describe("demo seed", () => {
     const transaction = <T>(callback: (txInput: typeof tx) => Promise<T>): Promise<T> =>
       callback(tx);
     const client = {
-      organization: { upsert: organizationUpsert },
       $transaction: transaction
     };
 
@@ -85,7 +85,7 @@ describe("demo seed", () => {
 
     expect(organizationUpsert).toHaveBeenCalledWith({
       where: { id: demoOrganizationId },
-      update: { name: "ALVILLAS Demo", baseCurrency: "MAD" },
+      update: {},
       create: { id: demoOrganizationId, name: "ALVILLAS Demo", baseCurrency: "MAD" }
     });
     const ownerCalls = ownerUpsert.mock.calls as unknown as Array<[{ where?: { id?: string } }]>;
@@ -98,6 +98,7 @@ describe("demo seed", () => {
     expect(tx.operationTaskChecklistItem.upsert).toHaveBeenCalledTimes(2);
     const transactionCalls = tx.financialTransaction.upsert.mock.calls as unknown as Array<[
       {
+        update?: Record<string, unknown>;
         where?: {
           organizationId_idempotencyKey?: {
             organizationId?: string;
@@ -106,16 +107,7 @@ describe("demo seed", () => {
         };
       }
     ]>;
-    const transactionArgs = transactionCalls[0]?.[0] as
-      | {
-          where?: {
-            organizationId_idempotencyKey?: {
-              organizationId?: string;
-              idempotencyKey?: string;
-            };
-          };
-        }
-      | undefined;
+    const transactionArgs = transactionCalls[0]?.[0];
     const configRuleCalls = tx.configRule.create.mock.calls as unknown as Array<[
       {
         data?: {
@@ -137,6 +129,7 @@ describe("demo seed", () => {
       organizationId: demoOrganizationId,
       idempotencyKey: "demo-owner-opening-balance"
     });
+    expect(transactionArgs?.update).toEqual({});
     expect(configRuleArgs?.data?.key).toBe("demo.localized_paths");
     expect(configRuleArgs?.data?.value?.paths).toContainEqual({
       key: "owners",

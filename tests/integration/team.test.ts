@@ -7,6 +7,7 @@ import { TeamRepository } from "@/modules/identity/infrastructure/team-repositor
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { permissionCatalog } from "@/platform/authz/catalog";
+import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
 import {
   IdentityAuthorizationError,
   type IdentityActorContext
@@ -15,7 +16,9 @@ import {
   ensureStandardIdentitySetup,
   deactivateAccount,
   getInvitationProfile,
+  listInvitationJobScopeChoices,
   createInvitation,
+  activateInvitation,
   createPersonProfile,
   IdentityConflictError,
   IdentityNotFoundError
@@ -72,9 +75,8 @@ function actor(
     }
   };
 }
-async function fixture() {
-  const org = randomUUID();
-  await admin.organization.create({ data: { id: org, name: "Team integration", baseCurrency: "MAD" } });
+async function fixture(org = randomUUID()) {
+  await admin.organization.upsert({ where: { id: org }, update: {}, create: { id: org, name: "Team integration", baseCurrency: "MAD" } });
   await ensureStandardIdentitySetup(org, { db });
   const rows = await withTenant(db, org, async (tx) => {
     const person = await tx.person.create({
@@ -106,9 +108,17 @@ async function fixture() {
         photoUrls: []
       }
     });
-    const role = await tx.role.findFirstOrThrow({ where: { organizationId: org, key: "field_staff" } });
+    const role = await tx.role.findFirstOrThrow({
+      where: { organizationId: org, key: "field_staff" },
+      include: { rolePermissions: { select: { permissionId: true } } }
+    });
     // Assignment tests use real stored operational delegation. Financial grants remain separate.
-    const delegationPermissions=await tx.permission.findMany({where:{organizationId:org,key:{in:["role:assign","task:view","task:edit"]}}}),delegator=await tx.role.create({data:{organizationId:org,key:"actual_team_assignment_delegator",name:"Actual operational Team delegator",rolePermissions:{create:delegationPermissions.map(permission=>({organizationId:org,permissionId:permission.id}))}}});
+    const assign = await tx.permission.findFirstOrThrow({ where: { organizationId: org, key: "role:assign" } });
+    const delegationPermissions = [assign.id, ...role.rolePermissions.map(permission => permission.permissionId)];
+    const delegator = await tx.role.create({
+      data: { organizationId: org, key: "actual_team_assignment_delegator", name: "Actual operational Team delegator",
+        rolePermissions: { create: delegationPermissions.map(permissionId => ({ organizationId: org, permissionId })) } }
+    });
     await tx.roleAssignment.create({data:{organizationId:org,roleId:delegator.id,personId:person.id,userAccountId:account.id,scopeType:"organization",validFrom:new Date("2020-01-01")}});
     await new ConfigRuleRepository(tx, org).createVersion({
       key: "staff.management_policy",
@@ -221,6 +231,90 @@ describe("team management on real PostgreSQL", () => {
     await withTenant(db, f.org, tx => tx.person.update({ where: { id: person.id }, data: { archivedAt: new Date() } }));
     await expect(createInvitation(f.ctx, input, deps())).rejects.toBeInstanceOf(IdentityNotFoundError);
     expect(await withTenant(db, f.org, tx => tx.invitation.count())).toBe(0);
+  });
+  it("admits a Job invitation through the delegator's Property scope and rejects unavailable targets", async () => {
+    const f = await fixture(), foreign = await fixture();
+    const [localJob, foreignJob, archivedJob] = await Promise.all([task(f), task(foreign), task(f)]);
+    await withTenant(db, f.org, tx => tx.operationTask.update({ where: { id: archivedJob.id }, data: { archivedAt: new Date() } }));
+    const person = await createPersonProfile(f.ctx, { displayName: "Job-scoped recipient", phone: "+212600000005", preferredLocale: "en" }, deps());
+    const grant = new Set(["role:assign", "role:override"]);
+    const limited: IdentityActorContext = {
+      ...f.ctx,
+      authContext: { ...f.ctx.authContext, assignments: [
+        { permissions: new Set(["identity:view", "identity:create", "identity:edit"]), scope: { organizationId: f.org, scopeType: "organization" } },
+        { permissions: grant, scope: { organizationId: f.org, scopeType: "property", scopeId: f.property.id } }
+      ] }
+    };
+    const input = { personId: person.id, displayName: "Job-scoped recipient", roleKey: f.role.key,
+      scopeType: "job" as const, scopeId: localJob.id, expiresInHours: 24 };
+
+    for (const scopeId of [foreignJob.id, archivedJob.id, randomUUID()]) {
+      const denied = await createInvitation(f.ctx, { ...input, scopeId }, deps()).then(() => false, error => error instanceof IdentityNotFoundError);
+      expect(denied).toBe(true);
+    }
+    await expect(createInvitation(limited, { ...input, scopeType: "organization", scopeId: undefined }, deps())).rejects.toBeInstanceOf(IdentityAuthorizationError);
+    const invitation = await createInvitation(limited, input, deps());
+    const saved = await withTenant(db, f.org, async tx => ({
+      invitations: await tx.invitation.findMany({ select: { id: true, personId: true, scopeType: true, scopeId: true } }),
+      delivery: await tx.outboxEvent.count({ where: { type: "identity.invitation.delivery_requested", idempotencyKey: `identity.invitation.delivery:${invitation.invitationId}` } }),
+      audit: await tx.auditLog.count({ where: { action: "identity.invitation.create", actorId: f.account.id } })
+    }));
+    expect(saved.invitations).toMatchObject([{ id: invitation.invitationId, personId: person.id, scopeType: "job", scopeId: localJob.id }]);
+    expect(saved.delivery).toBe(1);
+    expect(saved.audit).toBe(1);
+  });
+  it("activates a Job invitation once and preserves pending history when its scope was archived", async () => {
+    const f = await fixture(bootstrapOrganizationId);
+    const [activeJob, archivedJob] = await Promise.all([task(f), task(f)]);
+    const admitted = await createPersonProfile(f.ctx, { displayName: "Current Job invitee", phone: "+212600000006", preferredLocale: "en" }, deps());
+    const retired = await createPersonProfile(f.ctx, { displayName: "Archived Job invitee", phone: "+212600000007", preferredLocale: "en" }, deps());
+    const create = (personId: string, scopeId: string) => createInvitation(f.ctx, {
+      personId, displayName: "Job invitation recipient", roleKey: f.role.key, scopeType: "job", scopeId, expiresInHours: 24
+    }, deps());
+    const activeInvite = await create(admitted.id, activeJob.id);
+    const retiredInvite = await create(retired.id, archivedJob.id);
+    await withTenant(db, f.org, tx => tx.operationTask.update({ where: { id: archivedJob.id }, data: { archivedAt: new Date() } }));
+
+    const valid = { code: activeInvite.code, phone: "+212600000006", pin: "654321" };
+    const activated = await activateInvitation(valid, deps());
+    await expect(activateInvitation(valid, deps())).rejects.toBeInstanceOf(IdentityConflictError);
+    await expect(activateInvitation({ code: retiredInvite.code, phone: "+212600000007", pin: "654321" }, deps())).rejects.toBeInstanceOf(IdentityConflictError);
+    await withTenant(db, f.org, async tx => {
+      const assignment = await tx.roleAssignment.findMany({ where: { userAccountId: activated.userAccountId }, select: { roleId: true, scopeType: true, scopeId: true } });
+      expect(assignment).toEqual([{ roleId: f.role.id, scopeType: "job", scopeId: activeJob.id }]);
+      expect(await tx.userAccount.count({ where: { personId: retired.id } })).toBe(0);
+      expect(await tx.invitation.findUniqueOrThrow({ where: { id: retiredInvite.invitationId }, select: { acceptedAt: true, scopeId: true } }))
+        .toEqual({ acceptedAt: null, scopeId: archivedJob.id });
+    });
+  });
+  it("returns localized invitation Job choices only within the delegate's held and stored grants", async () => {
+    const f = await fixture(), foreign = await fixture();
+    const state = await withTenant(db, f.org, async tx => {
+      await tx.roleAssignment.updateMany({ where: { userAccountId: f.account.id, scopeType: "organization" }, data: { validTo: new Date() } });
+      const addGrant = async (key: string, permissions: string[], scopeType: string, scopeId?: string) => {
+        const catalog = await tx.permission.findMany({ where: { organizationId: f.org, key: { in: permissions } }, select: { id: true } });
+        const role = await tx.role.create({ data: { organizationId: f.org, key, name: key,
+          rolePermissions: { create: catalog.map(permission => ({ organizationId: f.org, permissionId: permission.id })) } } });
+        return tx.roleAssignment.create({ data: { organizationId: f.org, roleId: role.id, personId: f.person.id, userAccountId: f.account.id,
+          scopeType, scopeId, validFrom: new Date(0) } });
+      };
+      await addGrant("invitation_operational_viewer", ["identity:create", "task:view"], "organization");
+      const scope = await addGrant("invitation_property_delegator", ["role:assign", "role:override"], "property", f.property.id);
+      const property = await tx.property.create({ data: { organizationId: f.org, name: "Outside delegation", addressLine1: "Test", city: "Rabat",
+        propertyType: "VILLA", bedrooms: 1, bathrooms: 1, maxGuests: 2, amenities: [], photoUrls: [] } });
+      return { scope, property };
+    });
+    const [allowed, outside, foreignJob, archived] = await Promise.all([task(f), task({ ...f, property: state.property }), task(foreign), task(f)]);
+    await withTenant(db, f.org, tx => tx.operationTask.update({ where: { id: archived.id }, data: { archivedAt: new Date() } }));
+    const actor = { ...f.ctx, authContext: await authContextForAccount(f.org, f.account.id, { db }) };
+    const request = { locale: "fr", roleKey: f.role.key, query: "piscine" };
+
+    await expect(listInvitationJobScopeChoices(actor, request, deps())).resolves.toEqual({ items: [{ id: allowed.id, name: "Piscine" }], next: null });
+    for (const query of [outside.id, foreignJob.id, archived.id]) {
+      await expect(listInvitationJobScopeChoices(actor, { ...request, query }, deps())).resolves.toEqual({ items: [], next: null });
+    }
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: state.scope.id }, data: { validTo: new Date() } }));
+    await expect(listInvitationJobScopeChoices(actor, request, deps())).rejects.toBeInstanceOf(IdentityAuthorizationError);
   });
   it("isolates directory, documents and foreign-key references across tenants with RLS", async () => {
     const f = await fixture(),

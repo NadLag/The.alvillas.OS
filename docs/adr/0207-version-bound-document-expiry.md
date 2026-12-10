@@ -27,6 +27,9 @@ references. Repeated ticks recover the same receipt. Inbox availability, deliver
 and navigation retain current source and financial access; private document titles,
 storage URLs and bytes do not become notification payloads. Clearing an expiry or
 archiving/replacing its source preserves history while withdrawing eligibility.
+The inbox verifies the original delivered occurrence when a new repetition starts.
+Outbound delivery continues to require the current occurrence. Both paths recheck
+current routing, source and financial access.
 
 The implementation reuses config_rule, authorization, audit, outbox, notifications
 and the signed dispatcher. New business tables force tenant RLS and append-only

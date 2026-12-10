@@ -4,13 +4,15 @@ import { useActionState, useMemo, useState, type FormEvent, type SelectHTMLAttri
 import { z } from "zod";
 import { useServerActionValidation, useZodForm } from "@/design-system/forms";
 import { appLocales, compactLocaleLabels } from "@/i18n/routing";
-import type { CoreFormState } from "@/modules/core/application/core-actions";
+import type { CoreFormState, PropertyHouseRulesFormState } from "@/modules/core/application/core-actions";
 import {
   amendManagementAgreementAction,
   createManagementAgreementAction,
   createOwnerAction,
   createPropertyAction,
   transitionPropertyLifecycleAction,
+  updatePropertyHouseRulesAction,
+  updatePropertyOnboardingHeadlineAction,
   updatePropertyOperatingProfileAction,
   updatePropertyOwnershipAction,
   upsertPropertyBookingChannelAction
@@ -18,11 +20,13 @@ import {
 import {
   bookingChannelStatusSchema,
   bookingChannelSyncModeSchema,
+  propertyOnboardingHeadlineMaxLength,
   propertyLifecycleStatuses,
   type PropertyLifecycleStatus,
   type PropertyOperatingCadence,
   type PropertyOperatingProfileSummary
 } from "@/modules/core/domain/owner-property";
+import { propertyHouseRuleMaximumLength, propertyHouseRulesMaximumCount } from "@/platform/config/property-house-rules";
 
 type FormLabels = {
   saving: string;
@@ -341,12 +345,6 @@ function percentToClientBps(value: string): number {
 
   return Number.parseInt(match.groups.whole, 10) * 100 +
     Number.parseInt((match.groups.fraction ?? "").padEnd(2, "0"), 10);
-}
-
-function localDateTime(date = new Date()): string {
-  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
-
-  return local.toISOString().slice(0, 16);
 }
 
 function optionDefault<T extends string>(allowed: readonly T[], value: string | undefined, fallback: T): T {
@@ -1049,7 +1047,7 @@ export function ManagementAgreementForm({
       commissionAccrualEvent: optionDefault(commissionAccrualOptions, defaults?.commissionAccrualEvent, "ON_CHECKOUT"),
       commissionBasis: optionDefault(commissionBasisOptions, defaults?.commissionBasis, "GROSS_ACCOMMODATION"),
       commissionRateBps: defaults?.commissionRateBps,
-      effectiveFrom: defaults?.effectiveFrom ?? localDateTime(),
+      effectiveFrom: defaults?.effectiveFrom ?? new Date().toISOString().slice(0, 16),
       effectiveTo: defaults?.effectiveTo,
       expenseDefaultTreatment: optionDefault(expenseTreatmentOptions, defaults?.expenseDefaultTreatment, "OWNER_PAID"),
       noticePeriodDays: defaults?.noticePeriodDays ?? 30,
@@ -1270,6 +1268,77 @@ export function ManagementAgreementForm({
       <button className="primary-button" data-testid={`${testIdPrefix}-submit`} disabled={pending} type="submit">
         {pending ? labels.saving : isAmendment ? labels.saveAmendment : labels.save}
       </button>
+    </form>
+  );
+}
+
+export function PropertyOnboardingHeadlineForm({
+  headline,
+  labels,
+  locale,
+  propertyId
+}: LocalizedFormProps<FormLabels & { headline: string; reason: string; save: string; saved: string }> & {
+  headline: string;
+  propertyId: string;
+}) {
+  const [state, formAction, pending] = useActionState(
+    updatePropertyOnboardingHeadlineAction.bind(null, locale, propertyId),
+    initialCoreFormState
+  );
+  const message = state.status === "success" ? labels.saved : messageForState(state, labels);
+
+  return (
+    <form action={formAction} className="resource-form" data-testid="property-headline-form">
+      <div className="form-grid two">
+        <label className="field">
+          <span>{labels.headline}</span>
+          <input name="headline" dir="auto" defaultValue={headline} required maxLength={propertyOnboardingHeadlineMaxLength} />
+        </label>
+        <label className="field">
+          <span>{labels.reason}</span>
+          <input name="reason" dir="auto" required minLength={6} maxLength={500} />
+        </label>
+      </div>
+      {message ? (
+        <p className={state.status === "success" ? "form-success" : "form-error"} role={state.status === "success" ? "status" : "alert"}>
+          {message}
+        </p>
+      ) : null}
+      <button type="submit" className="secondary-button" disabled={pending}>
+        {pending ? labels.saving : labels.save}
+      </button>
+    </form>
+  );
+}
+
+export function PropertyHouseRulesForm({ locale, propertyId, houseRules, labels }: LocalizedFormProps<FormLabels & {
+  rules: string; instructions: string; reason: string; save: string; saved: string; sourceChanged: string;
+}> & { propertyId: string; houseRules: string[] }) {
+  const initial: PropertyHouseRulesFormState = { status: "idle" };
+  const [state, formAction, pending] = useActionState(updatePropertyHouseRulesAction.bind(null, locale, propertyId, houseRules), initial);
+  const [rules, setRules] = useState(houseRules.join("\n"));
+  const [reason, setReason] = useState("");
+  const message = state.status === "success" ? labels.saved : state.sourceChanged ? labels.sourceChanged : messageForState(state, labels);
+
+  return (
+    <form action={formAction} className="resource-form property-house-rules-form" data-testid="property-house-rules-form">
+      <label className="field">
+        <span>{labels.rules}</span>
+        <textarea name="rules" dir="auto" rows={5} value={rules} onChange={event => setRules(event.target.value)}
+          maxLength={propertyHouseRulesMaximumCount * (propertyHouseRuleMaximumLength + 2)}
+          aria-describedby="property-house-rules-instructions" />
+      </label>
+      <p id="property-house-rules-instructions" className="field-hint">{labels.instructions}</p>
+      <label className="field">
+        <span>{labels.reason}</span>
+        <input name="reason" dir="auto" required minLength={6} maxLength={500} value={reason} onChange={event => setReason(event.target.value)} />
+      </label>
+      {message ? (
+        <p className={state.status === "success" ? "form-success" : "form-error"} role={state.status === "success" ? "status" : "alert"}>
+          {message}
+        </p>
+      ) : null}
+      <button type="submit" className="secondary-button" disabled={pending}>{pending ? labels.saving : labels.save}</button>
     </form>
   );
 }

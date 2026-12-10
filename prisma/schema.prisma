@@ -1,5 +1,6 @@
 generator client {
-  provider = "prisma-client-js"
+  provider      = "prisma-client-js"
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
 }
 
 datasource db {
@@ -402,6 +403,21 @@ model ReceivableCollectionReversal {
 }
 
 model Organization {
+  personalHouseholds PersonalHousehold[]
+  publicWebsiteDailyMetrics PublicWebsiteDailyMetric[]
+  reportRuns ReportRun[]
+  reportCalendarSourceRevision ReportCalendarSourceRevision?
+  reportCalendarMaterializations ReportCalendarMaterialization[]
+  assetLifecycleEvents AssetLifecycleEvent[]
+  workOrderAssetRevisions MaintenanceWorkOrderAsset[]
+  assets Asset[]
+  assetRevisions AssetRevision[]
+  maintenanceContractorAssignments MaintenanceContractorAssignment[]
+  maintenanceFinanceHistory MaintenanceWorkOrderFinance[]
+  maintenanceWorkOrders MaintenanceWorkOrder[] @relation("MaintenanceWorkOrderOrganization")
+  maintenanceIssueContexts MaintenanceIssueContext[] @relation("MaintenanceIssueContextOrganization")
+  actualLaundryInvoices LaundryActualInvoice[] @relation("ActualLaundryOrganization")
+  actualLaundryInvoiceLines LaundryActualInvoiceLine[] @relation("ActualLaundryLineOrganization")
   laundryExpectedInvoices LaundryExpectedInvoice[] @relation("ExpectedLaundryOrganization")
   supplierPriceListVersions SupplierPriceListVersion[] @relation("SupplierPriceOrganization")
   laundryBatches LaundryBatch[] @relation("LaundryBatchOrganization")
@@ -503,6 +519,8 @@ model Organization {
   employeeCompensationRuns EmployeeCompensationRun[]
   employeeCompensationRunLines EmployeeCompensationRunLine[]
   employeeCompensationRunCancellations EmployeeCompensationRunCancellation[]
+  recurringPayoutDraftOccurrences RecurringPayoutDraftOccurrence[]
+  ownerPayouts                                   OwnerPayout[]
   supplierInvoiceRecognitionRequests SupplierInvoiceRecognitionRequest[]
   supplierInvoiceRecognitionOutcomes SupplierInvoiceRecognitionOutcome[]
   supplierInvoiceRecognitions                    SupplierInvoiceRecognition[]
@@ -630,6 +648,8 @@ model Organization {
 
   guestHubIdentityDocumentCaptures GuestHubIdentityDocumentCapture[] @relation("GuestIdentityCaptureOrganization")
   guestHubIdentityDocumentDelegations GuestHubIdentityDocumentDelegation[] @relation("GuestIdentityDelegationOrganization")
+  guestHubServiceOrderDelegations GuestHubServiceOrderDelegation[] @relation("GuestServiceDelegationOrganization")
+  guestHubServiceOrderRequests GuestHubServiceOrderRequest[] @relation("GuestServiceRequestOrganization")
   guestHubIdentityDocumentFiles GuestHubIdentityDocumentFile[]
  guestIdentityDocumentAdmissions GuestHubIdentityDocumentAdmission[] @relation("GuestIdentityAdmissionOrganization")
  guestIdentityDocumentPublications GuestHubIdentityDocumentPublication[] @relation("GuestIdentityPublicationOrganization")
@@ -853,6 +873,16 @@ model Person {
 }
 
 model UserAccount {
+  personalMemberships PersonalMember[]
+  reportRuns ReportRun[]
+  assetLifecycleEvents AssetLifecycleEvent[]
+  workOrderAssetRevisions MaintenanceWorkOrderAsset[]
+  assetRevisions AssetRevision[]
+  maintenanceContractorAssignments MaintenanceContractorAssignment[]
+  maintenanceFinanceHistory MaintenanceWorkOrderFinance[]
+  maintenanceWorkOrders MaintenanceWorkOrder[] @relation("MaintenanceWorkOrderActor")
+  maintenanceIssueContexts MaintenanceIssueContext[] @relation("MaintenanceIssueContextActor")
+  createdActualLaundryInvoices LaundryActualInvoice[] @relation("ActualLaundryCreator")
   createdLaundryExpectedInvoices LaundryExpectedInvoice[] @relation("ExpectedLaundryCreator")
   createdSupplierPriceListVersions SupplierPriceListVersion[] @relation("SupplierPriceCreator")
   createdLaundryBatches LaundryBatch[] @relation("LaundryBatchCreator")
@@ -922,6 +952,9 @@ model UserAccount {
   employeeCompensationWithdrawals    EmployeeCompensationWithdrawal[]      @relation("EmployeeSubmissionWithdrawer")
   createdCompensationRuns EmployeeCompensationRun[] @relation("EmployeeRunCreator")
   cancelledCompensationRuns EmployeeCompensationRunCancellation[] @relation("EmployeeRunCanceller")
+  recurringPayoutDraftOccurrences RecurringPayoutDraftOccurrence[]
+  createdOwnerPayouts         OwnerPayout[]                @relation("OwnerPayoutCreator")
+  updatedOwnerPayouts         OwnerPayout[]                @relation("OwnerPayoutUpdater")
   supplierInvoiceRecognitionRequests SupplierInvoiceRecognitionRequest[]
   supplierInvoiceRecognitions SupplierInvoiceRecognition[] @relation("SupplierInvoiceRecognitionCreator")
   submittedSupplierInvoices   SupplierInvoiceSubmission[]
@@ -1209,6 +1242,8 @@ model RoleAssignment {
   userAccount       UserAccount?       @relation(fields: [userAccountId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   role              Role               @relation(fields: [roleId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
+  ownerPortalAccesses OwnerPortalAccess[]
+
   @@unique([organizationId, id], map: "role_assignment_org_id_unique")
   @@index([organizationId, personId, archivedAt], map: "role_assignment_org_person_idx")
   @@index([organizationId, userAccountId, archivedAt], map: "role_assignment_org_account_idx")
@@ -1225,6 +1260,7 @@ model Owner {
 
   receivableAssignments ReceivableAssignment[] @relation("ReceivableOwner")
   percentageEarningWitnesses EmployeeCompensationPercentageWitness[]
+  payouts               OwnerPayout[]
   expenseApprovalStages ApprovalStage[]
   id                    String                @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
   organizationId        String                @map("organization_id") @db.Uuid
@@ -1277,6 +1313,9 @@ model OwnerRepresentative {
   organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   owner           Owner        @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
+  portalAccesses  OwnerPortalAccess[]
+
+  @@unique([organizationId, ownerId, id], map: "owner_representative_org_owner_id_unique")
   @@unique([organizationId, ownerId, email], map: "owner_representative_org_owner_email_unique")
   @@index([organizationId, ownerId, archivedAt], map: "owner_representative_org_owner_archived_idx")
   @@index([organizationId, status, validTo], map: "owner_representative_org_status_valid_idx")
@@ -1284,26 +1323,28 @@ model OwnerRepresentative {
 }
 
 model OwnerPayoutMethod {
-  id                String       @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
-  organizationId    String       @map("organization_id") @db.Uuid
-  ownerId           String       @map("owner_id") @db.Uuid
+  payouts           OwnerPayout[]
+  id                String        @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId    String        @map("organization_id") @db.Uuid
+  ownerId           String        @map("owner_id") @db.Uuid
   label             String
-  methodType        String       @map("method_type")
-  accountHolderName String       @map("account_holder_name")
-  currency          String       @db.Char(3)
-  countryCode       String       @map("country_code") @db.Char(2)
-  detailsEncrypted  String       @map("details_encrypted")
-  maskedAccount     String       @map("masked_account")
-  isDefault         Boolean      @default(false) @map("is_default")
-  status            String       @default("ACTIVE")
-  archivedAt        DateTime?    @map("archived_at") @db.Timestamptz(6)
-  createdBy         String?      @map("created_by") @db.Uuid
-  createdAt         DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt         DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
-  organization      Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  owner             Owner        @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  currencyRef       Currency     @relation(fields: [currency], references: [code], onDelete: Restrict, onUpdate: NoAction)
+  methodType        String        @map("method_type")
+  accountHolderName String        @map("account_holder_name")
+  currency          String        @db.Char(3)
+  countryCode       String        @map("country_code") @db.Char(2)
+  detailsEncrypted  String        @map("details_encrypted")
+  maskedAccount     String        @map("masked_account")
+  isDefault         Boolean       @default(false) @map("is_default")
+  status            String        @default("ACTIVE")
+  archivedAt        DateTime?     @map("archived_at") @db.Timestamptz(6)
+  createdBy         String?       @map("created_by") @db.Uuid
+  createdAt         DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  organization      Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  owner             Owner         @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  currencyRef       Currency      @relation(fields: [currency], references: [code], onDelete: Restrict, onUpdate: NoAction)
 
+  @@unique([organizationId, id], map: "owner_payout_method_org_id_unique")
   @@index([organizationId, ownerId, archivedAt], map: "owner_payout_method_org_owner_archived_idx")
   @@index([organizationId, ownerId, isDefault], map: "owner_payout_method_org_owner_default_idx")
   @@map("owner_payout_method")
@@ -1314,6 +1355,8 @@ model OwnerPortalAccess {
   organizationId String       @map("organization_id") @db.Uuid
   ownerId        String       @map("owner_id") @db.Uuid
   userAccountId  String       @map("user_account_id") @db.Uuid
+  representativeId String? @map("representative_id") @db.Uuid
+  roleAssignmentId String? @map("role_assignment_id") @db.Uuid
   archivedAt     DateTime?    @map("archived_at") @db.Timestamptz(6)
   createdBy      String?      @map("created_by") @db.Uuid
   createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
@@ -1322,6 +1365,9 @@ model OwnerPortalAccess {
   owner          Owner        @relation(fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   userAccount    UserAccount  @relation(fields: [userAccountId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
+  representative    OwnerRepresentative? @relation(fields: [organizationId, ownerId, representativeId], references: [organizationId, ownerId, id], onDelete: Restrict, onUpdate: NoAction, map: "owner_portal_access_representative_fk")
+  roleAssignment    RoleAssignment? @relation(fields: [organizationId, roleAssignmentId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "owner_portal_access_role_assignment_fk")
+
   @@unique([organizationId, ownerId, userAccountId], map: "owner_portal_access_org_owner_user_unique")
   @@index([organizationId, userAccountId, archivedAt], map: "owner_portal_access_org_user_idx")
   @@index([organizationId, ownerId, archivedAt], map: "owner_portal_access_org_owner_idx")
@@ -1329,6 +1375,8 @@ model OwnerPortalAccess {
 }
 
 model Property {
+  reportRuns ReportRun[]
+  assets Asset[]
   laundryExpectedInvoices LaundryExpectedInvoice[] @relation("ExpectedLaundryProperty")
   serviceOrders ServiceOrder[]
   guestHubLinks GuestHubLink[] @relation("GuestHubLinkProperty")
@@ -1339,6 +1387,7 @@ model Property {
   workTimeEvidence EmployeeWorkTimeEvidence[]
   employeeCompensationCosts EmployeeCompensationCost[]
   compensationRunLines EmployeeCompensationRunLine[]
+  ownerPayouts          OwnerPayout[]
   invoiceApprovalStages ApprovalStage[]             @relation("InvoiceApprovalProperty")
   supplierInvoiceLines  SupplierInvoiceLine[]
   expenses              Expense[]
@@ -1613,6 +1662,7 @@ model Reservation {
 
   percentageEarningWitnesses EmployeeCompensationPercentageWitness[]
   employeeCompensationCosts                            EmployeeCompensationCost[]
+  ownerPayouts                                         OwnerPayout[]
   invoiceApprovalStages                                ApprovalStage[]                @relation("InvoiceApprovalReservation")
   supplierInvoiceLines                                 SupplierInvoiceLine[]
   expenses                                             Expense[]
@@ -1699,6 +1749,7 @@ model ReservationConflict {
 }
 
 model OperationTask {
+  maintenanceWorkOrder MaintenanceWorkOrder? @relation("MaintenanceWorkOrderTask")
   serviceOrder ServiceOrder?
   percentageEarningWitnesses EmployeeCompensationPercentageWitness[]
   workTimeEvidence EmployeeWorkTimeEvidence[]
@@ -1885,6 +1936,8 @@ model OperationEvidenceUpload {
 }
 
 model OperationIssue {
+  maintenanceWorkOrders MaintenanceWorkOrder[] @relation("MaintenanceWorkOrderIssue")
+  maintenanceContexts MaintenanceIssueContext[] @relation("MaintenanceIssueContextIssue")
   evidenceId     String?                @map("evidence_id") @db.Uuid
   evidence       OperationTaskEvidence? @relation(fields: [organizationId, taskId, evidenceId], references: [organizationId, taskId, id], onDelete: Restrict, onUpdate: NoAction, map: "operation_issue_evidence_fkey")
   id             String                 @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
@@ -1904,6 +1957,7 @@ model OperationIssue {
 
   @@unique([organizationId, idempotencyKey], map: "operation_issue_key_unique")
   @@index([organizationId, propertyId, state], map: "operation_issue_property_state_idx")
+  @@unique([organizationId,id],map:"operation_issue_org_id")
   @@map("operation_issue")
 }
 
@@ -1977,6 +2031,7 @@ model LedgerAccount {
   updatedAt       DateTime         @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
   organization    Organization     @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
   postings        Posting[]
+  fundedOwnerPayouts OwnerPayout[]
 
   @@unique([organizationId, code], map: "ledger_account_org_code_unique")
   @@unique([organizationId, id], map: "ledger_account_org_id_unique")
@@ -1984,6 +2039,7 @@ model LedgerAccount {
 }
 
 model FinancialTransaction {
+  personalTransferResolution PersonalTransferResolution?
   documents Document[] @relation("DocumentTransaction")
   guestPaymentReceipt GuestPaymentReceipt?
 
@@ -1996,6 +2052,8 @@ model FinancialTransaction {
   employeeCorrectionOriginal EmployeeCompensationCorrectionLine? @relation("EmployeeCorrectionOriginal")
   employeeCorrectionOpposite EmployeeCompensationCorrectionLine? @relation("EmployeeCorrectionOpposite")
   employeeRecognitionLine EmployeeCompensationRecognitionLine?
+  ownerPayout            OwnerPayout?                @relation("OwnerPayoutPayment")
+  reversedOwnerPayout    OwnerPayout?                @relation("OwnerPayoutReversal")
   supplierInvoiceRecognitionLine SupplierInvoiceRecognitionLine?
   periodAdjustment               AccountingPeriodAdjustment?
   groupEntries                   TransactionGroupEntry[]
@@ -2377,8 +2435,14 @@ model ReferenceSequence {
 }
 
 model Currency {
+  reportRuns ReportRun[]
+  assetLifecycleEvents AssetLifecycleEvent[]
+  assetRevisions AssetRevision[]
+  maintenanceFinanceHistory MaintenanceWorkOrderFinance[]
+  actualLaundryInvoices LaundryActualInvoice[]
   laundryExpectedInvoices LaundryExpectedInvoice[]
   supplierPriceListVersions SupplierPriceListVersion[]
+  guestHubServiceOrderRequests GuestHubServiceOrderRequest[] @relation("GuestServiceRequestCurrency")
   serviceOrders ServiceOrder[]
   externalPaymentRefundFees ExternalPaymentRefundFee[]
   externalPaymentRefundIntents ExternalPaymentRefundIntent[]
@@ -2395,6 +2459,7 @@ model Currency {
   employeeCompensationCosts    EmployeeCompensationCost[]
   employeeCompensationRuns EmployeeCompensationRun[]
   employeeCompensationRunLines EmployeeCompensationRunLine[]
+  ownerPayouts            OwnerPayout[]
   expenses                Expense[]
   financialApprovalStages ApprovalStage[]
   cashCollections         CashCollection[]
@@ -2431,7 +2496,12 @@ model ExchangeRate {
 }
 
 model ConfigRule {
+  reportRuns ReportRun[]
+  reportCalendarMaterializations ReportCalendarMaterialization[]
+  maintenanceContractorAssignments MaintenanceContractorAssignment[]
   supplierPriceListVersions SupplierPriceListVersion[] @relation("SupplierPriceConfig")
+  guestServiceCatalogDelegations GuestHubServiceOrderDelegation[] @relation("GuestServiceDelegationCatalog")
+  guestServiceOrderingDelegations GuestHubServiceOrderDelegation[] @relation("GuestServiceDelegationOrdering")
   serviceOrders ServiceOrder[] @relation("ServiceOrderCatalog")
   guestHubLinks GuestHubLink[] @relation("GuestHubLinkPolicy")
   leadConversions LeadConversion[] @relation("LeadConversionPolicy")
@@ -2467,6 +2537,7 @@ model ConfigRule {
   monthlyWitnesses EmployeeCompensationContractWitness[] @relation("EmployeeMonthlyWitnessRule")
   employeeRunPolicies EmployeeCompensationRun[] @relation("EmployeeRunPolicy")
   employeeRunRates EmployeeCompensationRunLine[] @relation("EmployeeRunRate")
+  recurringPayoutDraftOccurrences RecurringPayoutDraftOccurrence[]
   accountingPeriods      AccountingPeriod[]          @relation("AccountingPeriodCalendarPolicy")
   accountingPeriodEvents AccountingPeriodEvent[]     @relation("AccountingPeriodEventPolicy")
   automationRuns         AutomationRun[]
@@ -2675,6 +2746,7 @@ model VarianceWorkflowEvent {
 }
 
 model OutboxEvent {
+  guestHubServiceOrderRequest GuestHubServiceOrderRequest? @relation("GuestServiceRequestOutbox")
   issuedGuestHubLinks GuestHubLink[] @relation("GuestHubLinkOutbox")
   guestHubRevocations GuestHubLinkRevocation[] @relation("GuestHubRevocationOutbox")
   notificationDeliveries NotificationDelivery[]
@@ -2859,8 +2931,12 @@ model AuditLog {
 }
 
 model ApprovalRequest {
+  maintenanceEstimateId String? @map("maintenance_estimate_id") @db.Uuid
+  maintenanceEstimate MaintenanceWorkOrderFinance? @relation(fields: [organizationId, maintenanceEstimateId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "approval_request_maintenance_estimate_fk")
   employeeSubmissionId String?                         @map("employee_submission_id") @db.Uuid
   employeeSubmission   EmployeeCompensationSubmission? @relation(fields: [organizationId, employeeSubmissionId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  payoutId            String?                    @map("payout_id") @db.Uuid
+  payout              OwnerPayout?               @relation(fields: [organizationId, payoutId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
   invoiceSubmissionId String?                    @map("invoice_submission_id") @db.Uuid
   invoiceSubmission   SupplierInvoiceSubmission? @relation(fields: [organizationId, invoiceSubmissionId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
   expenseId           String?                    @map("expense_id") @db.Uuid
@@ -2885,9 +2961,11 @@ model ApprovalRequest {
   decider             UserAccount?               @relation("ApprovalDecider", fields: [organizationId, decidedBy], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "approval_request_decider_tenant_fk")
   recipients          ApprovalRecipient[]
 
+  @@unique([organizationId, maintenanceEstimateId], map: "approval_request_maintenance_estimate_unique")
   @@unique([organizationId, expenseId], map: "approval_request_org_expense_unique")
   @@unique([organizationId, employeeSubmissionId], map: "approval_request_org_employee_submission_unique")
   @@unique([organizationId, invoiceSubmissionId], map: "approval_request_org_invoice_submission_unique")
+  @@unique([organizationId, payoutId], map: "approval_request_org_payout_unique")
   @@unique([organizationId, id])
   @@unique([organizationId, idempotencyKey])
   @@index([organizationId, propertyId, state, createdAt])
@@ -3386,6 +3464,7 @@ model AccountingPeriodAdjustment {
 }
 
 model Expense {
+  maintenanceFinanceHistory MaintenanceWorkOrderFinance[]
   externalPaymentRefundFeeSource ExternalPaymentRefundFee? @relation("RefundFeeOriginalExpense")
   externalPaymentRefundFeeCorrection ExternalPaymentRefundFee? @relation("RefundFeeCorrectionExpense")
   externalPaymentFee ExternalPaymentFee?
@@ -3459,6 +3538,59 @@ model RecurringExpenseOccurrence {
  @@map("recurring_expense_occurrence")
 }
 
+model OwnerPayout {
+  recurringDraftOccurrence RecurringPayoutDraftOccurrence?
+  id                    String                @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId        String                @map("organization_id") @db.Uuid
+  propertyId            String                @map("property_id") @db.Uuid
+  ownerId               String                @map("owner_id") @db.Uuid
+  reservationId         String?               @map("reservation_id") @db.Uuid
+  expectedSettlementAt  DateTime?             @map("expected_settlement_at") @db.Timestamptz(6)
+  payoutMethodId        String                @map("payout_method_id") @db.Uuid
+  fundingAccountId      String                @map("funding_account_id") @db.Uuid
+  amount                Decimal               @db.Decimal(18, 2)
+  currency              String                @db.Char(3)
+  purpose               String                @db.VarChar(500)
+  state                 String                @default("DRAFT") @db.VarChar(40)
+  version               Int                   @default(1)
+  idempotencyKey        String                @map("idempotency_key") @db.Uuid
+  policySnapshot        Json?                 @map("policy_snapshot")
+  methodSnapshotHash    String?               @map("method_snapshot_hash") @db.VarChar(64)
+  eligibleAt            DateTime?             @map("eligible_at") @db.Timestamptz(6)
+  approvedAt            DateTime?             @map("approved_at") @db.Timestamptz(6)
+  scheduledFor          DateTime?             @map("scheduled_for") @db.Timestamptz(6)
+  paidAt                DateTime?             @map("paid_at") @db.Timestamptz(6)
+  paymentReference      String?               @map("payment_reference") @db.VarChar(160)
+  transactionId         String?               @map("transaction_id") @db.Uuid
+  reversalTransactionId String?               @map("reversal_transaction_id") @db.Uuid
+  reconciledAt          DateTime?             @map("reconciled_at") @db.Timestamptz(6)
+  failureReason         String?               @map("failure_reason") @db.VarChar(500)
+  createdBy             String                @map("created_by") @db.Uuid
+  updatedBy             String                @map("updated_by") @db.Uuid
+  createdAt             DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  organization          Organization          @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  property              Property              @relation(fields: [organizationId, propertyId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  owner                 Owner                 @relation(fields: [organizationId, ownerId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  reservation           Reservation?          @relation(fields: [organizationId, reservationId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  payoutMethod          OwnerPayoutMethod     @relation(fields: [organizationId, payoutMethodId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  fundingAccount        LedgerAccount         @relation(fields: [organizationId, fundingAccountId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  currencyRef           Currency              @relation(fields: [currency], references: [code], onDelete: Restrict, onUpdate: NoAction)
+  creator               UserAccount           @relation("OwnerPayoutCreator", fields: [organizationId, createdBy], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  updater               UserAccount           @relation("OwnerPayoutUpdater", fields: [organizationId, updatedBy], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  transaction           FinancialTransaction? @relation("OwnerPayoutPayment", fields: [organizationId, transactionId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  reversalTransaction   FinancialTransaction? @relation("OwnerPayoutReversal", fields: [organizationId, reversalTransactionId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  approvals             ApprovalRequest[]
+
+  @@unique([organizationId, id])
+  @@unique([organizationId, idempotencyKey])
+  @@unique([organizationId, transactionId])
+  @@unique([organizationId, reversalTransactionId])
+  @@index([organizationId, ownerId, propertyId, currency, state, createdAt])
+  @@index([organizationId, state, scheduledFor, id])
+  @@map("owner_payout")
+}
+
 model ExpenseSubmission {
   id             String       @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
   organizationId String       @map("organization_id") @db.Uuid
@@ -3524,6 +3656,7 @@ model ApprovalStageRecipient {
 }
 
 model Supplier {
+  maintenanceContractorAssignments MaintenanceContractorAssignment[]
   priceListVersions SupplierPriceListVersion[] @relation("SupplierPriceSupplier")
   laundryBatches LaundryBatch[] @relation("LaundryBatchSupplier")
   documents Document[] @relation("DocumentSupplier")
@@ -3561,6 +3694,8 @@ model Supplier {
 }
 
 model SupplierInvoice {
+  maintenanceFinanceHistory MaintenanceWorkOrderFinance[]
+  laundryAssociations LaundryActualInvoice[] @relation("ActualLaundryInvoice")
   recognitionRequests SupplierInvoiceRecognitionRequest[]
   recognition         SupplierInvoiceRecognition?
   currentSubmissionId String?                     @map("current_submission_id") @db.Uuid
@@ -3598,6 +3733,7 @@ model SupplierInvoice {
 }
 
 model SupplierInvoiceRevision {
+  laundryAssociations LaundryActualInvoice[] @relation("ActualLaundryRevision")
   submissions    SupplierInvoiceSubmission[]
   id             String                      @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
   organizationId String                      @map("organization_id") @db.Uuid
@@ -3626,6 +3762,7 @@ model SupplierInvoiceRevision {
 }
 
 model SupplierInvoiceLine {
+  laundryAssociations LaundryActualInvoiceLine[] @relation("ActualLaundryOriginalLine")
   serviceAllocationProviderBindings ServiceAllocationProviderBinding[]
   companyExpenseInvoiceLinks CompanyExpenseInvoiceLink[]
   recognition    SupplierInvoiceRecognitionLine?
@@ -5216,6 +5353,7 @@ model DocumentAdmission {
 }
 
 model DocumentVersion {
+  laundryInvoiceAssociations LaundryActualInvoice[] @relation("ActualLaundryReceipt")
   expiryRevisions DocumentExpiryRevision[]
   retentionRevisions DocumentRetentionRevision[]
   id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
@@ -5971,6 +6109,7 @@ model OwnerOnboardingDelivery {
 }
 
 model GuestHubLink {
+  serviceOrderRequests GuestHubServiceOrderRequest[] @relation("GuestServiceRequestLink")
  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
  organizationId String @map("organization_id") @db.Uuid
  reservationId String @map("reservation_id") @db.Uuid
@@ -6046,6 +6185,8 @@ model GuestHubLinkRevocation {
 }
 
 model GuestHubFormGrant {
+ serviceOrderDelegation GuestHubServiceOrderDelegation? @relation("GuestServiceDelegationGrant")
+ serviceOrderRequests GuestHubServiceOrderRequest[] @relation("GuestServiceRequestGrant")
  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
  organizationId String @map("organization_id") @db.Uuid
  linkId String @map("link_id") @db.Uuid
@@ -6501,6 +6642,7 @@ model GuestHubAgreementDocumentOrigin {
 }
 
 model ServiceOrder {
+ guestHubRequest GuestHubServiceOrderRequest? @relation("GuestServiceRequestOrder")
  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
  organizationId String @map("organization_id") @db.Uuid
  propertyId String @map("property_id") @db.Uuid
@@ -6545,6 +6687,7 @@ model ServiceOrder {
 }
 
 model ServiceOrderEvent {
+ guestHubRequest GuestHubServiceOrderRequest? @relation("GuestServiceRequestEvent")
  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
  organizationId String @map("organization_id") @db.Uuid
  orderId String @map("order_id") @db.Uuid
@@ -6624,7 +6767,101 @@ model ExpensePurchase {
  @@index([organizationId,receiptSha256],map:"expense_purchase_receipt_sha_idx")
 }
 
+model RecurringPayoutDraftOccurrence {
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  targetId String @map("target_id") @db.Uuid
+  slot String @db.VarChar(32)
+  configRuleId String @map("config_rule_id") @db.Uuid
+  payoutId String @map("payout_id") @db.Uuid
+  scheduledAt DateTime @map("scheduled_at") @db.Timestamptz(6)
+  timezone String @db.VarChar(100)
+  evidence Json
+  createdBy String @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "recurring_payout_draft_org_fk")
+  configRule ConfigRule @relation(fields: [organizationId, configRuleId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "recurring_payout_draft_rule_fk")
+  payout OwnerPayout @relation(fields: [organizationId, payoutId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "recurring_payout_draft_payout_fk")
+  actor UserAccount @relation(fields: [organizationId, createdBy], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "recurring_payout_draft_actor_fk")
+  @@unique([organizationId, id], map: "recurring_payout_draft_org_id_key")
+  @@unique([organizationId, targetId, slot], map: "recurring_payout_draft_slot_key")
+  @@unique([organizationId, payoutId], map: "recurring_payout_draft_payout_key")
+  @@index([organizationId, createdAt, id], map: "recurring_payout_draft_history_idx")
+  @@map("recurring_payout_draft_occurrence")
+}
+
+model GuestHubServiceOrderDelegation {
+ organizationId String @map("organization_id") @db.Uuid
+ grantId String @map("grant_id") @db.Uuid
+ catalogRuleId String @map("catalog_rule_id") @db.Uuid
+ catalogRuleVersion Int @map("catalog_rule_version")
+ catalogFingerprint String @map("catalog_fingerprint")
+ orderingRuleId String @map("ordering_rule_id") @db.Uuid
+ orderingRuleVersion Int @map("ordering_rule_version")
+ orderingSnapshot Json @map("ordering_snapshot")
+ publicOffers Json @map("public_offers")
+ authorizationCapFingerprint String @map("authorization_cap_fingerprint")
+ sourceFingerprint String @map("source_fingerprint")
+ signatureVersion String @map("signature_version")
+ signature String
+ createdAt DateTime @map("created_at") @db.Timestamptz(6)
+ expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+ organization Organization @relation("GuestServiceDelegationOrganization",fields:[organizationId],references:[id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_delegation_organization_fk")
+ grant GuestHubFormGrant @relation("GuestServiceDelegationGrant",fields:[organizationId,grantId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_delegation_grant_fk")
+ catalogRule ConfigRule @relation("GuestServiceDelegationCatalog",fields:[organizationId,catalogRuleId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_delegation_catalog_fk")
+ orderingRule ConfigRule @relation("GuestServiceDelegationOrdering",fields:[organizationId,orderingRuleId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_delegation_ordering_fk")
+ requests GuestHubServiceOrderRequest[] @relation("GuestServiceRequestDelegation")
+ @@id([organizationId,grantId],map:"guest_service_delegation_pkey")
+ @@index([organizationId,catalogRuleId],map:"guest_service_delegation_catalog_idx")
+ @@index([organizationId,orderingRuleId],map:"guest_service_delegation_ordering_idx")
+ @@map("guest_hub_service_order_delegation")
+}
+
+model GuestHubServiceOrderRequest {
+ id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+ organizationId String @map("organization_id") @db.Uuid
+ linkId String @map("link_id") @db.Uuid
+ grantId String @map("grant_id") @db.Uuid
+ orderId String @map("order_id") @db.Uuid
+ eventId String @map("event_id") @db.Uuid
+ commandKey String @map("command_key") @db.Uuid
+ commandHash String @map("command_hash")
+ commandKeyVersion String @map("command_key_version")
+ reviewFingerprint String @map("review_fingerprint")
+ nativeReviewFingerprint String @map("native_review_fingerprint")
+ sourceFingerprint String @map("source_fingerprint")
+ selectionSnapshot Json @map("selection_snapshot")
+ noticeSnapshot Json @map("notice_snapshot")
+ totalAmount Decimal? @map("total_amount") @db.Decimal(18,2)
+ currency String @db.VarChar(3)
+ requestedLocale String @map("requested_locale")
+ reviewedAt DateTime @map("reviewed_at") @db.Timestamptz(6)
+ reviewExpiresAt DateTime @map("review_expires_at") @db.Timestamptz(6)
+ signatureVersion String @map("signature_version")
+ signature String
+ outboxEventId String @map("outbox_event_id") @db.Uuid
+ createdAt DateTime @map("created_at") @db.Timestamptz(6)
+ requestId String @map("request_id")
+ organization Organization @relation("GuestServiceRequestOrganization",fields:[organizationId],references:[id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_request_organization_fk")
+ link GuestHubLink @relation("GuestServiceRequestLink",fields:[organizationId,linkId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_request_link_fk")
+ grant GuestHubFormGrant @relation("GuestServiceRequestGrant",fields:[organizationId,grantId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_request_grant_fk")
+ delegation GuestHubServiceOrderDelegation @relation("GuestServiceRequestDelegation",fields:[organizationId,grantId],references:[organizationId,grantId],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_request_delegation_fk")
+ order ServiceOrder @relation("GuestServiceRequestOrder",fields:[organizationId,orderId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_request_order_fk")
+ event ServiceOrderEvent @relation("GuestServiceRequestEvent",fields:[organizationId,eventId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_request_event_fk")
+ currencyRef Currency @relation("GuestServiceRequestCurrency",fields:[currency],references:[code],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_request_currency_fk")
+ outbox OutboxEvent @relation("GuestServiceRequestOutbox",fields:[organizationId,outboxEventId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"guest_service_request_outbox_fk")
+ @@unique([organizationId,id],map:"guest_service_request_org_id_key")
+ @@unique([organizationId,linkId,commandKey],map:"guest_service_request_nonce_key")
+ @@unique([organizationId,orderId],map:"guest_service_request_order_key")
+ @@unique([organizationId,eventId],map:"guest_service_request_event_key")
+ @@unique([organizationId,outboxEventId],map:"guest_service_request_outbox_key")
+ @@index([organizationId,linkId,createdAt,id],map:"guest_service_request_link_history_idx")
+ @@index([organizationId,grantId,createdAt,id],map:"guest_service_request_grant_history_idx")
+ @@map("guest_hub_service_order_request")
+}
+
 model LaundryBatch {
+  actualInvoices LaundryActualInvoice[] @relation("ActualLaundryBatch")
   expectedInvoices LaundryExpectedInvoice[] @relation("ExpectedLaundryBatch")
   id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
   organizationId String @map("organization_id") @db.Uuid
@@ -6747,6 +6984,7 @@ model SupplierPriceListVersion {
 }
 
 model LaundryExpectedInvoice {
+  actualInvoices LaundryActualInvoice[] @relation("ActualLaundryExpected")
   id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
   organizationId String @map("organization_id") @db.Uuid
   batchId String @map("batch_id") @db.Uuid
@@ -6775,4 +7013,490 @@ model LaundryExpectedInvoice {
   @@unique([organizationId,idempotencyKey],map:"expected_laundry_nonce")
   @@index([organizationId,batchId,createdAt(sort:Desc),id(sort:Desc)],map:"expected_laundry_batch_idx")
   @@map("laundry_expected_invoice")
+}
+
+model LaundryActualInvoice {
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  batchId String @map("batch_id") @db.Uuid
+  expectedInvoiceId String @map("expected_invoice_id") @db.Uuid
+  invoiceId String @map("invoice_id") @db.Uuid
+  revisionId String @map("revision_id") @db.Uuid
+  receiptVersionId String @map("receipt_version_id") @db.Uuid
+  supersedesId String? @map("supersedes_id") @db.Uuid
+  operation String @db.VarChar(12)
+  currency String @db.Char(3)
+  total Decimal @db.Decimal(65,2)
+  idempotencyKey String @map("idempotency_key") @db.Uuid
+  requestHash String @map("request_hash") @db.Char(64)
+  reviewFingerprint String @map("review_fingerprint") @db.Char(64)
+  sourceFingerprint String @map("source_fingerprint") @db.Char(64)
+  snapshot Json
+  reason String @db.VarChar(500)
+  createdBy String @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation("ActualLaundryOrganization",fields:[organizationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  creator UserAccount @relation("ActualLaundryCreator",fields:[organizationId,createdBy],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction)
+  batch LaundryBatch @relation("ActualLaundryBatch",fields:[organizationId,batchId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction)
+  expected LaundryExpectedInvoice @relation("ActualLaundryExpected",fields:[organizationId,expectedInvoiceId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction)
+  invoice SupplierInvoice @relation("ActualLaundryInvoice",fields:[organizationId,invoiceId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction)
+  revision SupplierInvoiceRevision @relation("ActualLaundryRevision",fields:[organizationId,revisionId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction)
+  receipt DocumentVersion @relation("ActualLaundryReceipt",fields:[organizationId,receiptVersionId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction)
+  prior LaundryActualInvoice? @relation("ActualLaundryHistory",fields:[organizationId,supersedesId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction)
+  next LaundryActualInvoice[] @relation("ActualLaundryHistory")
+  currencyDefinition Currency @relation(fields:[currency],references:[code],onDelete:Restrict,onUpdate:NoAction)
+  lines LaundryActualInvoiceLine[] @relation("ActualLaundryLines")
+  @@unique([organizationId,id],map:"actual_laundry_org_id")
+  @@unique([organizationId,idempotencyKey],map:"actual_laundry_nonce")
+  @@unique([organizationId,supersedesId],map:"actual_laundry_successor")
+  @@index([organizationId,batchId,id(sort:Desc)],map:"actual_laundry_batch_idx")
+  @@index([organizationId,invoiceId],map:"actual_laundry_invoice_idx")
+  @@map("laundry_actual_invoice")
+}
+model LaundryActualInvoiceLine {
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  associationId String @map("association_id") @db.Uuid
+  invoiceLineId String @map("invoice_line_id") @db.Uuid
+  organization Organization @relation("ActualLaundryLineOrganization",fields:[organizationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  association LaundryActualInvoice @relation("ActualLaundryLines",fields:[organizationId,associationId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction)
+  invoiceLine SupplierInvoiceLine @relation("ActualLaundryOriginalLine",fields:[organizationId,invoiceLineId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction)
+  @@unique([organizationId,id],map:"actual_laundry_line_org_id")
+  @@unique([organizationId,associationId,invoiceLineId],map:"actual_laundry_line_once")
+  @@index([organizationId,invoiceLineId],map:"actual_laundry_original_line_idx")
+  @@map("laundry_actual_invoice_line")
+}
+
+model MaintenanceIssueContext {
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  issueId String @map("issue_id") @db.Uuid
+  previousId String? @map("previous_id") @db.Uuid
+  version BigInt
+  operation String @db.VarChar(10)
+  sourceKind String @map("source_kind") @db.VarChar(20)
+  sourceProvider String? @map("source_provider") @db.VarChar(30)
+  sourceId String @map("source_id") @db.Uuid
+  nativeFingerprint String @map("native_fingerprint") @db.Char(64)
+  sourceFingerprint String @map("source_fingerprint") @db.Char(64)
+  reviewFingerprint String @map("review_fingerprint") @db.Char(64)
+  requestHash String @map("request_hash") @db.Char(64)
+  actorId String @map("actor_id") @db.Uuid
+  idempotencyKey String @map("idempotency_key") @db.Uuid
+  snapshot Json
+  reason String @db.VarChar(500)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation("MaintenanceIssueContextOrganization",fields:[organizationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  issue OperationIssue @relation("MaintenanceIssueContextIssue",fields:[organizationId,issueId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"maintenance_issue_context_issue_fk")
+  actor UserAccount @relation("MaintenanceIssueContextActor",fields:[organizationId,actorId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"maintenance_issue_context_actor_fk")
+  previous MaintenanceIssueContext? @relation("MaintenanceIssueContextPrevious",fields:[organizationId,previousId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"maintenance_issue_context_previous_fk")
+  successors MaintenanceIssueContext[] @relation("MaintenanceIssueContextPrevious")
+  @@unique([organizationId,id],map:"maintenance_issue_context_org_id")
+  @@unique([organizationId,issueId,version],map:"maintenance_issue_context_sequence")
+  @@unique([organizationId,actorId,idempotencyKey],map:"maintenance_issue_context_actor_nonce")
+  @@unique([organizationId,previousId],map:"maintenance_issue_context_predecessor")
+  @@index([organizationId,issueId,version(sort:Desc)],map:"maintenance_issue_context_history")
+  @@map("maintenance_issue_context")
+}
+
+model MaintenanceWorkOrder {
+  workOrderAssetRevisions MaintenanceWorkOrderAsset[]
+  maintenanceContractorAssignments MaintenanceContractorAssignment[]
+  maintenanceFinanceHistory MaintenanceWorkOrderFinance[]
+  id String @id @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  issueId String @map("issue_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  idempotencyKey String @map("idempotency_key") @db.Uuid
+  nativeFingerprint String @map("native_fingerprint") @db.Char(64)
+  sourceFingerprint String @map("source_fingerprint") @db.Char(64)
+  reviewFingerprint String @map("review_fingerprint") @db.Char(64)
+  requestHash String @map("request_hash") @db.Char(64)
+  snapshot Json
+  reason String @db.VarChar(1000)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation("MaintenanceWorkOrderOrganization",fields:[organizationId],references:[id],onDelete:Restrict,onUpdate:NoAction)
+  task OperationTask @relation("MaintenanceWorkOrderTask",fields:[organizationId,id],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"maintenance_work_order_task_fk")
+  issue OperationIssue @relation("MaintenanceWorkOrderIssue",fields:[organizationId,issueId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"maintenance_work_order_issue_fk")
+  actor UserAccount @relation("MaintenanceWorkOrderActor",fields:[organizationId,actorId],references:[organizationId,id],onDelete:Restrict,onUpdate:NoAction,map:"maintenance_work_order_actor_fk")
+  @@unique([organizationId,id],map:"maintenance_work_order_org_id")
+  @@unique([organizationId,actorId,idempotencyKey],map:"maintenance_work_order_actor_nonce")
+  @@index([organizationId,issueId,createdAt(sort:Desc)],map:"maintenance_work_order_issue_history")
+  @@map("maintenance_work_order")
+}
+
+model MaintenanceWorkOrderFinance {
+  approval ApprovalRequest?
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  taskId String @map("task_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  idempotencyKey String @map("idempotency_key") @db.Uuid
+  requestHash String @map("request_hash") @db.Char(64)
+  estimateRevision Int? @map("estimate_revision")
+  expenseId String? @map("expense_id") @db.Uuid
+  invoiceId String? @map("invoice_id") @db.Uuid
+  sourceVersion Int? @map("source_version")
+  amount Decimal @db.Decimal(18, 2)
+  currency String @db.Char(3)
+  reason String @db.VarChar(1000)
+  snapshot Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  workOrder MaintenanceWorkOrder @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_finance_task_fk")
+  actor UserAccount @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_finance_actor_fk")
+  expense Expense? @relation(fields: [organizationId, expenseId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_finance_expense_fk")
+  invoice SupplierInvoice? @relation(fields: [organizationId, invoiceId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_finance_invoice_fk")
+  moneyCurrency Currency @relation(fields: [currency], references: [code], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([organizationId, id], map: "maintenance_finance_org_id")
+  @@unique([organizationId, actorId, idempotencyKey], map: "maintenance_finance_actor_nonce")
+  @@unique([organizationId, taskId, estimateRevision], map: "maintenance_finance_estimate_revision")
+  @@unique([organizationId, expenseId, sourceVersion], map: "maintenance_finance_expense_version")
+  @@unique([organizationId, invoiceId, sourceVersion], map: "maintenance_finance_invoice_version")
+  @@index([organizationId, taskId, id(sort: Desc)], map: "maintenance_finance_history")
+  @@map("maintenance_work_order_finance")
+}
+
+model MaintenanceContractorAssignment {
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  taskId String @map("task_id") @db.Uuid
+  contractorId String? @map("contractor_id") @db.Uuid
+  ruleId String? @map("rule_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  revision Int
+  idempotencyKey String @map("idempotency_key") @db.Uuid
+  priority String? @db.VarChar(12)
+  responseDueAt DateTime? @map("response_due_at") @db.Timestamptz(6)
+  completionDueAt DateTime? @map("completion_due_at") @db.Timestamptz(6)
+  reason String @db.VarChar(1000)
+  requestHash String @map("request_hash") @db.Char(64)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  workOrder MaintenanceWorkOrder @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_contractor_task_fk")
+  contractor Supplier? @relation(fields: [organizationId, contractorId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_contractor_supplier_fk")
+  rule ConfigRule? @relation(fields: [organizationId, ruleId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_contractor_policy_fk")
+  actor UserAccount @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "maintenance_contractor_actor_fk")
+
+  @@unique([organizationId, taskId, revision(sort: Desc)], map: "maintenance_contractor_task_revision")
+  @@unique([organizationId, actorId, idempotencyKey], map: "maintenance_contractor_actor_nonce")
+  @@map("maintenance_contractor_assignment")
+}
+
+model Asset {
+  lifecycleEvents AssetLifecycleEvent[] @relation("LifecycleAsset")
+  predecessorEvents AssetLifecycleEvent[] @relation("LifecycleSuccessor")
+  workOrderAssetRevisions MaintenanceWorkOrderAsset[]
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  propertyId String @map("property_id") @db.Uuid
+  tag String @db.VarChar(64)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  property Property @relation(fields: [organizationId, propertyId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "asset_property_tenant_fk")
+  revisions AssetRevision[]
+  @@unique([organizationId, id], map: "asset_org_id")
+  @@unique([organizationId, tag], map: "asset_org_tag")
+  @@index([organizationId, propertyId, id], map: "asset_property_index")
+  @@map("asset")
+}
+model AssetRevision {
+  workOrderAssetRevisions MaintenanceWorkOrderAsset[]
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  assetId String @map("asset_id") @db.Uuid
+  number Int
+  actorId String @map("actor_id") @db.Uuid
+  idempotencyKey String @map("idempotency_key") @db.Uuid
+  requestHash String @map("request_hash") @db.Char(64)
+  name String @db.VarChar(160)
+  category String @db.VarChar(120)
+  description String @db.VarChar(2000)
+  condition String @db.VarChar(16)
+  purchaseOn DateTime? @map("purchase_on") @db.Date
+  purchaseAmount Decimal? @map("purchase_amount") @db.Decimal(18, 2)
+  currency String? @db.Char(3)
+  warrantyProvider String? @map("warranty_provider") @db.VarChar(160)
+  warrantyReference String? @map("warranty_reference") @db.VarChar(120)
+  warrantyStartsOn DateTime? @map("warranty_starts_on") @db.Date
+  warrantyEndsOn DateTime? @map("warranty_ends_on") @db.Date
+  usefulLifeMonths Int? @map("useful_life_months")
+  reason String @db.VarChar(1000)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  asset Asset @relation(fields: [organizationId, assetId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "asset_revision_asset_tenant_fk")
+  actor UserAccount @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "asset_revision_actor_tenant_fk")
+  costCurrency Currency? @relation(fields: [currency], references: [code], onDelete: Restrict, onUpdate: NoAction)
+  @@unique([organizationId, assetId, number(sort: Desc)], map: "asset_revision_number")
+  @@unique([organizationId, actorId, idempotencyKey], map: "asset_revision_nonce")
+  @@map("asset_revision")
+}
+
+model MaintenanceWorkOrderAsset {
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  taskId String @map("task_id") @db.Uuid
+  assetId String? @map("asset_id") @db.Uuid
+  assetRevisionId String? @map("asset_revision_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  number Int
+  idempotencyKey String @map("idempotency_key") @db.Uuid
+  requestHash String @map("request_hash") @db.Char(64)
+  reason String @db.VarChar(1000)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  workOrder MaintenanceWorkOrder @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "work_order_asset_task_fk")
+  asset Asset? @relation(fields: [organizationId, assetId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "work_order_asset_asset_fk")
+  revision AssetRevision? @relation(fields: [assetRevisionId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  actor UserAccount @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "work_order_asset_actor_fk")
+  @@unique([organizationId, taskId, number(sort: Desc)], map: "work_order_asset_number")
+  @@unique([organizationId, actorId, idempotencyKey], map: "work_order_asset_nonce")
+  @@map("maintenance_work_order_asset")
+}
+
+model AssetLifecycleEvent {
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  assetId String @map("asset_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  number Int
+  idempotencyKey String @map("idempotency_key") @db.Uuid
+  requestHash String @map("request_hash") @db.Char(64)
+  kind String @db.VarChar(12)
+  effectiveOn DateTime? @map("effective_on") @db.Date
+  successorId String? @map("successor_id") @db.Uuid
+  method String? @db.VarChar(12)
+  reference String? @db.VarChar(160)
+  plannedAmount Decimal? @map("planned_amount") @db.Decimal(18, 2)
+  currency String? @db.Char(3)
+  reason String @db.VarChar(1000)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  asset Asset @relation("LifecycleAsset", fields: [organizationId, assetId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "asset_lifecycle_asset_tenant_fk")
+  successor Asset? @relation("LifecycleSuccessor", fields: [organizationId, successorId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "asset_lifecycle_successor_tenant_fk")
+  actor UserAccount @relation(fields: [organizationId, actorId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "asset_lifecycle_actor_tenant_fk")
+  budgetCurrency Currency? @relation(fields: [currency], references: [code], onDelete: Restrict, onUpdate: NoAction)
+  @@unique([organizationId, assetId, number(sort: Desc)], map: "asset_lifecycle_number")
+  @@unique([organizationId, actorId, idempotencyKey], map: "asset_lifecycle_nonce")
+  @@unique([organizationId, successorId], map: "asset_lifecycle_successor")
+  @@map("asset_lifecycle_event")
+}
+
+model ReportCalendarSourceRevision {
+  organizationId String @id @map("organization_id") @db.Uuid
+  revision BigInt
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@map("report_calendar_source_revision")
+}
+
+model ReportCalendarMaterialization {
+  organizationId String @map("organization_id") @db.Uuid
+  periodKey String @map("period_key")
+  fromOn DateTime @map("from_on") @db.Date
+  toOn DateTime @map("to_on") @db.Date
+  sourceRevision BigInt @map("source_revision")
+  configRuleId String @map("config_rule_id") @db.Uuid
+  timezone String
+  rows Json
+  computedAt DateTime @map("computed_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  configRule ConfigRule @relation(fields: [organizationId, configRuleId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "report_calendar_materializati_organization_id_config_rule__fkey")
+
+  @@id([organizationId, periodKey])
+  @@index([organizationId, fromOn, toOn], map: "report_calendar_materialization_range_idx")
+  @@map("report_calendar_materialization")
+}
+
+model ReportRun {
+  id String @id @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  organizationId String @map("organization_id") @db.Uuid
+  configRuleId String @map("config_rule_id") @db.Uuid
+  scheduleId String @map("schedule_id") @db.Uuid
+  recipientId String @map("recipient_id") @db.Uuid
+  propertyId String? @map("property_id") @db.Uuid
+  reportKind String @map("report_kind")
+  scheduledOn DateTime @map("scheduled_on") @db.Date
+  fromOn DateTime @map("from_on") @db.Date
+  toOn DateTime @map("to_on") @db.Date
+  currency String @db.Char(3)
+  filters Json
+  channels String[]
+  sourceFingerprint String @map("source_fingerprint") @db.Char(64)
+  generatedAt DateTime @map("generated_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  configRule ConfigRule @relation(fields: [organizationId, configRuleId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  recipient UserAccount @relation(fields: [organizationId, recipientId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  property Property? @relation(fields: [organizationId, propertyId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction)
+  currencyRef Currency @relation(fields: [currency], references: [code], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([organizationId, scheduleId, recipientId, scheduledOn], map: "report_run_schedule_occurrence_key")
+  @@index([organizationId, recipientId, generatedAt(sort: Desc)], map: "report_run_recipient_idx")
+  @@map("report_run")
+}
+
+
+model PublicWebsiteDailyMetric {
+  organizationId String       @map("organization_id") @db.Uuid
+  day            DateTime     @db.Date
+  locale         String       @db.Char(2)
+  pagePath       String       @map("page_path")
+  pageViews      BigInt       @map("page_views")
+  organization   Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@id([organizationId, day, locale, pagePath])
+  @@map("public_website_daily_metric")
+}
+
+model PersonalHousehold {
+  organizationId String @map("organization_id") @db.Uuid
+  id String @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  name String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  members PersonalMember[]
+
+  @@id([organizationId, id])
+  @@map("personal_household")
+}
+
+model PersonalMember {
+  organizationId String @map("organization_id") @db.Uuid
+  householdId String @map("household_id") @db.Uuid
+  accountId String @map("account_id") @db.Uuid
+  displayName String @map("display_name")
+  isChild Boolean @map("is_child")
+  isSteward Boolean @default(false) @map("is_steward")
+  grants String[]
+  revokedAt DateTime? @map("revoked_at") @db.Timestamptz(6)
+  household PersonalHousehold @relation(fields: [organizationId, householdId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "personal_member_household_fk")
+  account UserAccount @relation(fields: [organizationId, accountId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "personal_member_account_fk")
+  auditEvents PersonalAuditEvent[]
+  financialEntries PersonalFinanceEntry[]
+  documents PersonalDocument[]
+  transferRequests BusinessPersonalTransfer[]
+  transferResolutions PersonalTransferResolution[]
+
+  @@id([organizationId, householdId, accountId])
+  @@index([organizationId, accountId, householdId], map: "personal_member_account_idx")
+  @@map("personal_member")
+}
+
+model PersonalAuditEvent {
+  organizationId String @map("organization_id") @db.Uuid
+  householdId String @map("household_id") @db.Uuid
+  id String @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  action String
+  resourceType String @map("resource_type")
+  resourceId String? @map("resource_id") @db.Uuid
+  ipAddress String? @map("ip_address")
+  deviceId String? @map("device_id")
+  before Json?
+  after Json?
+  reason String?
+  requestId String @map("request_id")
+  occurredAt DateTime @map("occurred_at") @db.Timestamptz(6)
+  actor PersonalMember @relation(fields: [organizationId, householdId, actorId], references: [organizationId, householdId, accountId], onDelete: Restrict, onUpdate: NoAction, map: "personal_audit_event_actor_fk")
+
+  @@id([organizationId, householdId, id])
+  @@index([organizationId, householdId, occurredAt, id], map: "personal_audit_event_timeline_idx")
+  @@map("personal_audit_event")
+}
+
+model PersonalFinanceEntry {
+  organizationId String @map("organization_id") @db.Uuid
+  householdId String @map("household_id") @db.Uuid
+  id String @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  commandId String @map("command_id") @db.Uuid
+  kind String
+  seriesId String @map("series_id") @db.Uuid
+  label String
+  category String
+  amount Decimal @db.Decimal(18, 2)
+  currency String @db.Char(3)
+  effectiveOn DateTime @map("effective_on") @db.Date
+  createdBy String @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  reversesId String? @map("reverses_id") @db.Uuid
+  goalId String? @map("goal_id") @db.Uuid
+  withdrawal Boolean @default(false)
+  closed Boolean @default(false)
+  creator PersonalMember @relation(fields: [organizationId, householdId, createdBy], references: [organizationId, householdId, accountId], onDelete: Restrict, onUpdate: NoAction, map: "personal_finance_entry_actor_fk")
+  reverses PersonalFinanceEntry? @relation("PersonalReversal", fields: [organizationId, householdId, reversesId], references: [organizationId, householdId, id], onDelete: Restrict, onUpdate: NoAction, map: "personal_finance_entry_reverses_fk")
+  reversedBy PersonalFinanceEntry? @relation("PersonalReversal")
+  goal PersonalFinanceEntry? @relation("PersonalGoal", fields: [organizationId, householdId, goalId], references: [organizationId, householdId, id], onDelete: Restrict, onUpdate: NoAction, map: "personal_finance_entry_goal_fk")
+  contributions PersonalFinanceEntry[] @relation("PersonalGoal")
+
+  @@id([organizationId, householdId, id])
+  @@unique([organizationId, householdId, commandId], map: "personal_finance_entry_command_unique")
+  @@unique([organizationId, householdId, reversesId], map: "personal_finance_entry_reversal_unique")
+  @@index([organizationId, householdId, kind, effectiveOn(sort: Desc), id(sort: Desc)], map: "personal_finance_entry_kind_date_idx")
+  @@index([organizationId, householdId, kind, seriesId, effectiveOn(sort: Desc), createdAt(sort: Desc), id(sort: Desc)], map: "personal_finance_entry_kind_series_idx")
+  @@index([organizationId, householdId, goalId], map: "personal_finance_entry_goal_idx")
+  @@map("personal_finance_entry")
+}
+
+model PersonalDocument {
+  organizationId String @map("organization_id") @db.Uuid
+  householdId String @map("household_id") @db.Uuid
+  id String @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  commandId String @map("command_id") @db.Uuid
+  displayName String @map("display_name")
+  contentType String @map("content_type")
+  contentHash String @map("content_hash") @db.Char(64)
+  ciphertext Bytes
+  archivedAt DateTime? @map("archived_at") @db.Timestamptz(6)
+  createdBy String @map("created_by") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  creator PersonalMember @relation(fields: [organizationId, householdId, createdBy], references: [organizationId, householdId, accountId], onDelete: Restrict, onUpdate: NoAction, map: "personal_document_creator_fk")
+
+  @@id([organizationId, householdId, id])
+  @@unique([organizationId, householdId, commandId], map: "personal_document_command_unique")
+  @@index([organizationId, householdId, id(sort: Desc)], map: "personal_document_timeline_idx")
+  @@map("personal_document")
+}
+
+model BusinessPersonalTransfer {
+  organizationId String @map("organization_id") @db.Uuid
+  householdId String @map("household_id") @db.Uuid
+  id String @default(dbgenerated("app_uuid_v7()")) @db.Uuid
+  commandId String @map("command_id") @db.Uuid
+  category String
+  direction String
+  amount Decimal @db.Decimal(18, 2)
+  currency String @db.Char(3)
+  effectiveOn DateTime @map("effective_on") @db.Date
+  requestedBy String @map("requested_by") @db.Uuid
+  requestedAt DateTime @default(now()) @map("requested_at") @db.Timestamptz(6)
+  requester PersonalMember @relation(fields: [organizationId, householdId, requestedBy], references: [organizationId, householdId, accountId], onDelete: Restrict, onUpdate: NoAction, map: "business_personal_transfer_requester_fk")
+  resolution PersonalTransferResolution?
+
+  @@id([organizationId, householdId, id])
+  @@unique([organizationId, householdId, commandId], map: "business_personal_transfer_command_unique")
+  @@map("business_personal_transfer")
+}
+
+model PersonalTransferResolution {
+  organizationId String @map("organization_id") @db.Uuid
+  householdId String @map("household_id") @db.Uuid
+  transferId String @map("transfer_id") @db.Uuid
+  kind String
+  businessTransactionId String? @map("business_transaction_id") @db.Uuid
+  policyRuleId String? @map("policy_rule_id") @db.Uuid
+  reversesTransferId String? @map("reverses_transfer_id") @db.Uuid
+  actorId String @map("actor_id") @db.Uuid
+  occurredAt DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  transfer BusinessPersonalTransfer @relation(fields: [organizationId, householdId, transferId], references: [organizationId, householdId, id], onDelete: Restrict, onUpdate: NoAction, map: "personal_transfer_resolution_transfer_fk")
+  actor PersonalMember @relation(fields: [organizationId, householdId, actorId], references: [organizationId, householdId, accountId], onDelete: Restrict, onUpdate: NoAction, map: "personal_transfer_resolution_actor_fk")
+  businessTransaction FinancialTransaction? @relation(fields: [organizationId, businessTransactionId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "personal_transfer_resolution_transaction_fk")
+
+  reversesTransfer PersonalTransferResolution? @relation("PersonalTransferReversal", fields: [organizationId, householdId, reversesTransferId], references: [organizationId, householdId, transferId], onDelete: Restrict, onUpdate: NoAction, map: "personal_transfer_resolution_reversed_fk")
+  reversedByTransfer PersonalTransferResolution? @relation("PersonalTransferReversal")
+
+  @@id([organizationId, householdId, transferId])
+  @@unique([organizationId, businessTransactionId], map: "personal_transfer_resolution_business_unique")
+  @@unique([organizationId, householdId, reversesTransferId], map: "personal_transfer_resolution_reversed_unique")
+  @@map("personal_transfer_resolution")
 }

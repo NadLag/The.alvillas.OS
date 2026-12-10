@@ -1,6 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { e2eEmail, ensureE2EAdmin, completeE2EAdminMfa, waitForE2EAdminLoginWindow } from "./support/auth";
 import { setPropertyCity } from "./support/property-form";
+import en from "../../messages/en.json" with { type: "json" };
+import fr from "../../messages/fr.json" with { type: "json" };
+import ar from "../../messages/ar.json" with { type: "json" };
 
 const adminPassword = process.env.ADMIN_PASSWORD ?? "correct horse battery staple";
 const hasDatabase = Boolean(process.env.DATABASE_URL);
@@ -161,6 +164,22 @@ test.describe("owners and properties journey", () => {
     await expect(page.getByTestId("property-lifecycle-current")).toContainText("Draft");
     await expect(page.getByTestId("property-lifecycle-requirement-ownership")).toContainText("Ready");
     await expect(page.getByTestId("property-lifecycle-requirement-management_agreement")).toContainText("Ready");
+    const headline = page.getByTestId("property-headline-form");
+    await headline.locator('[name="headline"]').fill("Quiet family villa near the Palmeraie");
+    await headline.locator('[name="reason"]').fill("Reviewed owner description before activation");
+    await headline.getByRole("button", { name: "Save headline", exact: true }).click();
+    await expect(headline.getByRole("status")).toHaveText("Property headline saved.");
+    await expect(page.getByTestId("property-onboarding-profile")).toContainText("Quiet family villa near the Palmeraie");
+    const rules = page.getByTestId("property-house-rules-form");
+    const rulesInput = rules.getByRole("textbox", { name: en.Core.properties.form.houseRules, exact: true });
+    const originalRules = "No parties\nQuiet after 22:00";
+    await expect(rulesInput).toHaveValue(originalRules);
+    const revisedRules = `${originalRules}\nPlease close the pool gate, especially at night`;
+    await rulesInput.fill(revisedRules);
+    await rules.locator('[name="reason"]').fill("Record the synthetic villa safety instruction");
+    await rules.getByRole("button", { name: en.Core.properties.houseRulesSave, exact: true }).click();
+    await expect(rules.getByRole("status")).toHaveText(en.Core.properties.houseRulesSaved);
+    await expect(page.getByTestId("property-onboarding-profile")).toContainText("Please close the pool gate, especially at night");
     await page.getByTestId("property-lifecycle-status").selectOption("ONBOARDING");
     await page.getByTestId("property-lifecycle-reason").fill("Owner onboarding checklist started");
     await page.getByTestId("property-lifecycle-submit").click();
@@ -198,8 +217,18 @@ test.describe("owners and properties journey", () => {
     await expect(page.getByTestId("property-lifecycle-history")).toContainText("Paused");
     await expect(page.getByTestId("property-lifecycle-history")).toContainText("Offboarded");
     await expect(page.getByTestId("property-lifecycle-no-transitions")).toBeVisible();
-    await expect(page.getByTestId("property-onboarding-profile")).toContainText("Calm family villa near the Palmeraie");
+    await expect(page.getByTestId("property-onboarding-profile")).toContainText("Quiet family villa near the Palmeraie");
     await expect(page.getByTestId("property-onboarding-profile")).toContainText("No parties");
     await expect(page.getByTestId("property-onboarding-profile")).toContainText("1");
+    const propertyPath = new URL(page.url()).pathname.replace(/^\/en/u, "");
+    await page.setViewportSize({ width: 360, height: 844 });
+    for (const [locale, copy] of Object.entries({ en, fr, ar })) {
+      await page.goto(`/${locale}${propertyPath}`);
+      const form = page.getByTestId("property-house-rules-form");
+      await expect(form.getByRole("textbox", { name: copy.Core.properties.form.houseRules, exact: true })).toHaveValue(revisedRules);
+      await expect(form.getByRole("button", { name: copy.Core.properties.houseRulesSave, exact: true })).toBeVisible();
+      expect(await form.evaluate(element => element.getBoundingClientRect().width)).toBeLessThanOrEqual(360);
+      await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
+    }
   });
 });

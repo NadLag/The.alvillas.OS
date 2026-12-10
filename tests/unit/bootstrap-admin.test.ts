@@ -29,8 +29,8 @@ type AuthCredentialCreateArgs = {
   };
 };
 
-type UserAccountUpsertArgs = {
-  update: {
+type UserAccountCreateArgs = {
+  data: {
     personId: string;
     passwordHash: string;
     status: string;
@@ -109,9 +109,9 @@ describe("first-admin bootstrap", () => {
     };
     const userAccount = {
       findUnique: vi.fn(() => Promise.resolve(null)),
-      upsert: vi.fn((args: UserAccountUpsertArgs) => {
+      create: vi.fn((args: UserAccountCreateArgs) => {
         void args;
-        return Promise.resolve({ id: "018f0a0b-0000-7000-9000-000000000003" });
+        return Promise.resolve({ id: "018f0a0b-0000-7000-9000-000000000003", personId: args.data.personId });
       })
     };
     const authCredential = {
@@ -142,6 +142,8 @@ describe("first-admin bootstrap", () => {
     };
     const tx = {
       $executeRaw: vi.fn(() => Promise.resolve(1)),
+      auditLog: { create: vi.fn(() => Promise.resolve({})) },
+      organization,
       person,
       userAccount,
       authCredential,
@@ -152,8 +154,7 @@ describe("first-admin bootstrap", () => {
       roleAssignment,
       configRule
     };
-    const client: TenantTransactionRunner & { organization: typeof organization } = {
-      organization,
+    const client: TenantTransactionRunner = {
       $transaction: (callback) => callback(tx as unknown as TenantTransaction)
     };
 
@@ -164,8 +165,9 @@ describe("first-admin bootstrap", () => {
 
     expect(organization.upsert).toHaveBeenCalledWith({
       where: { id: bootstrapOrganizationId },
-      update: { name: "ALVILLAS SARL", baseCurrency: "MAD" },
-      create: { id: bootstrapOrganizationId, name: "ALVILLAS SARL", baseCurrency: "MAD" }
+      update: {},
+      create: { id: bootstrapOrganizationId, name: "ALVILLAS SARL", baseCurrency: "MAD" },
+      select: { id: true }
     });
     expect(person.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -177,7 +179,7 @@ describe("first-admin bootstrap", () => {
         }
       })
     );
-    expect(userAccount.upsert).toHaveBeenCalledOnce();
+    expect(userAccount.create).toHaveBeenCalledOnce();
     const authCredentialCreateArgs = authCredential.create.mock.calls[0]?.[0];
     expect(authCredentialCreateArgs?.data).toMatchObject({
       organizationId: bootstrapOrganizationId,
@@ -191,6 +193,13 @@ describe("first-admin bootstrap", () => {
       userAccountId: "018f0a0b-0000-7000-9000-000000000003",
       roleId: "role-admin",
       scopeType: "organization"
+    });
+    expect(tx.auditLog.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        organizationId: bootstrapOrganizationId,
+        action: "authorization.role_assignment.create",
+        resourceId: "018f0a0b-0000-7000-9000-000000000007"
+      }) as unknown
     });
     expect(configRule.findFirst).toHaveBeenCalledWith({
       where: {
@@ -210,7 +219,7 @@ describe("first-admin bootstrap", () => {
     });
   });
 
-  it("preserves an existing administrator's credentials, lifecycle, roles, profile and config", async () => {
+  it.each(["Admin@Example.com", "Replacement@Example.com"])("preserves the initialized organization's administrator and settings with configured address %s", async (email) => {
     const existingPasswordCredentialId = "018f0a0b-0000-7000-9000-000000000006";
     const existingRoleAssignmentId = "018f0a0b-0000-7000-9000-000000000007";
     const existingConfigRuleId = "018f0a0b-0000-7000-9000-000000000004";
@@ -222,7 +231,7 @@ describe("first-admin bootstrap", () => {
     };
     const userAccount = {
       findUnique: vi.fn(() => Promise.resolve({ id: "018f0a0b-0000-7000-9000-000000000003" })),
-      upsert: vi.fn((args: UserAccountUpsertArgs) => {
+      create: vi.fn((args: UserAccountCreateArgs) => {
         void args;
         return Promise.resolve({ id: "018f0a0b-0000-7000-9000-000000000003" });
       })
@@ -255,6 +264,8 @@ describe("first-admin bootstrap", () => {
     };
     const tx = {
       $executeRaw: vi.fn(() => Promise.resolve(1)),
+      auditLog: { create: vi.fn(() => Promise.resolve({})) },
+      organization,
       person,
       userAccount,
       authCredential,
@@ -265,23 +276,32 @@ describe("first-admin bootstrap", () => {
       roleAssignment,
       configRule
     };
-    const client: TenantTransactionRunner & { organization: typeof organization } = {
-      organization,
+    const client: TenantTransactionRunner = {
       $transaction: (callback) => callback(tx as unknown as TenantTransaction)
     };
 
     await bootstrapFirstAdmin(client, {
-      ADMIN_EMAIL: "Admin@Example.com",
+      ADMIN_EMAIL: email,
       ADMIN_PASSWORD: "owner-entered replacement password"
     });
 
     expect(organization.upsert).not.toHaveBeenCalled();
     expect(person.upsert).not.toHaveBeenCalled();
-    expect(userAccount.upsert).not.toHaveBeenCalled();
+    expect(userAccount.findUnique).not.toHaveBeenCalled();
+    expect(userAccount.create).not.toHaveBeenCalled();
     expect(authCredential.update).not.toHaveBeenCalled();
     expect(authCredential.create).not.toHaveBeenCalled();
-    expect(roleAssignment.findFirst).not.toHaveBeenCalled();
+    expect(roleAssignment.findFirst).toHaveBeenCalledWith({
+      where: {
+        organizationId: bootstrapOrganizationId,
+        scopeType: "organization",
+        userAccountId: { not: null },
+        role: { organizationId: bootstrapOrganizationId, key: "admin" }
+      },
+      select: { id: true }
+    });
     expect(roleAssignment.create).not.toHaveBeenCalled();
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
     expect(configRule.create).not.toHaveBeenCalled();
   });
 });

@@ -1,6 +1,7 @@
 .git
 .vercel
 .tmp
+.private
 .next
 node_modules
 test-results
@@ -8,5 +9,6 @@ playwright-report
 coverage
 .env
 .env.*
+!/.env.example
 *.log
 tsconfig.tsbuildinfo

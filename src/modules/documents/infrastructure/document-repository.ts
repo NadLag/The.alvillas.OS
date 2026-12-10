@@ -125,7 +125,7 @@ export class DocumentRepository extends FinancialAttachmentSourceRepository {
   }
   async document(id: string,instanceId?:string) { const row=await this.tx.document.findFirst({ where: { organizationId: this.organizationId, id }, include: instanceId?{...rootInclude,instances:{where:{id:instanceId},take:1}}:rootInclude });return row?rootView(row):null; }
   nativeIdentityAdmissionForDocument(documentId:string){return this.tx.guestHubIdentityDocumentAdmission.findUnique({where:{organizationId_documentId:{organizationId:this.organizationId,documentId}}});}
-  version(id: string) { return this.tx.documentVersion.findFirst({ where: { organizationId: this.organizationId, id }, include: versionInclude }); }
+  async version(id: string) { return this.tx.documentVersion.findFirst({ where: { organizationId: this.organizationId, id }, include: versionInclude }); }
   originalVersionMetadata(id:string){return this.tx.documentVersion.findFirst({where:{organizationId:this.organizationId,id},select:{id:true,documentId:true,admissionId:true,cipherSha256:true,admission:{select:{contentType:true,fileSize:true,sha256:true}}}});}
   latest(documentId: string) { return this.tx.documentVersion.findFirst({ where: { organizationId: this.organizationId, documentId }, orderBy: { number: "desc" }, include: versionInclude }); }
   effectiveVersion(documentId:string,at:Date){return this.tx.documentVersion.findFirst({where:{organizationId:this.organizationId,documentId,createdAt:{lte:at},OR:[{effectiveFrom:null},{effectiveFrom:{lte:at}}]},orderBy:{number:"desc"},select:{id:true,number:true,effectiveFrom:true,createdAt:true}});}
@@ -194,6 +194,61 @@ export class DocumentRepository extends FinancialAttachmentSourceRepository {
   async protect(id: string, revision: bigint, privacy: string[]) { return rootView(await this.tx.document.update({ where: { organizationId_id: { organizationId: this.organizationId, id }, revision }, data: { privacy, revision: { increment: 1 } }, include: rootInclude })); }
   async roots(source: Source, before?: string, typeKey?: string, locale?: string) { return (await this.tx.document.findMany({ where: { organizationId: this.organizationId, sourceKind: source.kind, sourceId: source.id,
     ...(before ? { id: { lt: before } } : {}), ...(typeKey ? { typeKey } : {}), ...(locale ? { locale } : {}) }, include: rootInclude, orderBy: { id: "desc" }, take: 51 })).map(rootView); }
+  ownerPortalFiles(sources: readonly {
+    kind: "PROPERTY" | "OWNER"; id: string; directOwner: boolean; canViewFinances: boolean;
+    types: readonly { key: string; privacy: readonly string[] }[];
+  }[], now: Date, take: number, before?: string) {
+    const permitted = sources.flatMap(source => source.types.map(type => ({
+      kind: source.kind, id: source.id, typeKey: type.key, directOwner: source.directOwner,
+      canViewFinances: source.canViewFinances, privacy: type.privacy,
+    })));
+    return this.tx.$queryRaw<{
+      id: string; sourceKind: string; sourceId: string; kind: string; archivedAt: Date | null; typeKey: string;
+      privacy: string[]; revision: bigint;
+      version: { id: string; title: string; admission: { input: unknown; fileName: string; policySnapshot: unknown } };
+    }[]>`
+      SELECT d.id, d.source_kind AS "sourceKind", d.source_id AS "sourceId", d.kind,
+        d.archived_at AS "archivedAt", d.type_key AS "typeKey", d.privacy, d.revision,
+        jsonb_build_object('id', latest.id, 'title', latest.title, 'admission', jsonb_build_object(
+          'input', a.input, 'fileName', a.file_name, 'policySnapshot', a.policy_snapshot
+        )) AS version
+      FROM jsonb_to_recordset(${JSON.stringify(permitted)}::jsonb)
+        AS permitted(kind text, id uuid, "typeKey" text, "directOwner" boolean, "canViewFinances" boolean, privacy jsonb)
+      JOIN document d ON d.organization_id = ${this.organizationId}::uuid
+        AND d.source_kind = permitted.kind AND d.source_id = permitted.id AND d.type_key = permitted."typeKey"
+      JOIN LATERAL (
+        SELECT v.id, v.title, v.admission_id
+        FROM document_version v
+        WHERE v.organization_id = d.organization_id AND v.document_id = d.id AND v.created_at <= ${now}
+          AND (v.effective_from IS NULL OR v.effective_from <= ${now})
+        ORDER BY v.number DESC LIMIT 1
+      ) latest ON true
+      JOIN document_admission a ON a.organization_id = d.organization_id AND a.id = latest.admission_id
+      WHERE d.kind = 'FILE' AND d.archived_at IS NULL ${before ? Prisma.sql`AND d.id < ${before}::uuid` : Prisma.empty}
+        AND (
+          a.input->>'ownerPortalAudience' = 'OWNER_AND_REPRESENTATIVES'
+          OR (permitted."directOwner" AND a.input->>'ownerPortalAudience' = 'OWNER')
+        )
+        AND EXISTS (
+          SELECT 1
+          FROM jsonb_array_elements(a.policy_snapshot->'value'->'types') AS captured(type)
+          WHERE captured.type->>'key' = d.type_key AND (captured.type->'sources') ? d.source_kind
+            AND (
+              captured.type->>'owner_portal_visibility' = a.input->>'ownerPortalAudience'
+              OR (captured.type->>'owner_portal_visibility' = 'OWNER_AND_REPRESENTATIVES' AND a.input->>'ownerPortalAudience' = 'OWNER')
+            )
+            AND (
+              (d.source_kind = 'OWNER' AND a.input->>'ownerPortalAudience' = 'OWNER')
+              OR (d.privacy <@ ARRAY['operational']::text[] AND captured.type->'privacy' <@ '["operational"]'::jsonb
+                AND permitted.privacy <@ '["operational"]'::jsonb)
+            )
+            AND (permitted."canViewFinances" OR (
+              'financial' <> ALL(d.privacy) AND NOT ((captured.type->'privacy') ? 'financial') AND NOT (permitted.privacy ? 'financial')
+            ))
+        )
+      ORDER BY d.id DESC LIMIT ${take}
+    `;
+  }
   versions(documentId: string, before?: number) { return this.tx.documentVersion.findMany({ where: { organizationId: this.organizationId, documentId, ...(before ? { number: { lt: before } } : {}) }, include: versionInclude, orderBy: { number: "desc" }, take: 51 }); }
   async rootProtections(ids: string[]) { const rows = await this.tx.document.findMany({ where: { organizationId: this.organizationId, id: { in: ids } }, select: { id: true, privacy: true, revision: true } }); return new Map(rows.map(row => [row.id,row])); }
   async sourceCandidates(kind: Source["kind"], query: string, before?: string) {

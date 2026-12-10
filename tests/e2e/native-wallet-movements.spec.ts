@@ -10,6 +10,7 @@ import { fieldWalletSnapshotSchema } from "@/modules/identity/domain/field-walle
 import { Money } from "@/platform/money/money";
 import en from "../../messages/en.json" with {type:"json"};
 import { openFieldFixture } from "./support/field-fixture";
+import { selectInvitationJob } from "./support/auth";
 import { storedFieldData } from "./support/field-storage";
 
 test.use({serviceWorkers:"allow",timezoneId:"America/Denver",actionTimeout:30000,navigationTimeout:60000});
@@ -22,7 +23,7 @@ for(const locale of ["en","fr","ar"] as const)test(`Native advances, approved ex
   try{
     await admin.goto("/en/app/identity");await admin.getByTestId("invite-display-name").fill(`Dedicated native wallet employee ${suffix}`);
     await admin.getByTestId("invite-phone").fill(phone);await admin.getByTestId("invite-role").selectOption("field_staff");
-    await admin.getByTestId("invite-scope-type").selectOption("job");await admin.getByTestId("invite-scope-id").fill(f.taskId);await admin.getByTestId("invite-preferred-locale").selectOption(locale);await admin.getByTestId("invite-submit").click();
+    await selectInvitationJob(admin, f.taskId);await admin.getByTestId("invite-preferred-locale").selectOption(locale);await admin.getByTestId("invite-submit").click();
     const invitation=(await admin.getByTestId("invitation-code").innerText()).split(":").at(-1)?.trim();expect(invitation).toBeTruthy();
     await page.goto(`/${locale}/activate/${invitation}`);await page.getByTestId("activation-phone").fill(phone);await page.getByTestId("activation-pin").fill(pin);await page.getByTestId("activation-submit").click();await expect(page).toHaveURL(new RegExp(`/${locale}/login$`,"u"));
     await page.goto(`/${locale}/login?surface=field`);await page.getByTestId("login-phone").fill(phone);await page.getByTestId("login-pin").fill(pin);await page.getByTestId("login-submit").click();await expect(page).toHaveURL(new RegExp(`/${locale}/app/field$`,"u"));
@@ -60,7 +61,10 @@ for(const locale of ["en","fr","ar"] as const)test(`Native advances, approved ex
     for(const [amount,category] of [["850","groceries"],["200","supplies"]] as const){
       await admin.goto(`/${locale}/app/properties/${propertyId}/expenses/new?fundingAccountId=${link.ledgerAccountId}`);const draft=admin.getByTestId("expense-draft-form");await draft.getByTestId("expense-amount").fill(amount);await draft.getByTestId("expense-category").fill(category);await draft.getByTestId("expense-purpose").fill(`Native wallet ${category} ${suffix}`);await selectPaymentAccount(draft,"expense-funding-account",link.ledgerAccountId);await draft.getByTestId("expense-reason").fill("Dedicated native wallet expense entry");await draft.getByTestId("expense-create").click();
       await expect(admin.getByTestId("expense-detail-page")).toBeVisible();const id=new URL(admin.url()).pathname.split("/").at(-1)!;expenses.push(id);
-      await admin.getByTestId("expense-submit-reason").fill("Dedicated configured wallet approval");await admin.getByTestId("expense-submit").click();await expect(admin.getByTestId("expense-post-form")).toBeVisible();
+      await admin.getByTestId("expense-submit-reason").fill("Dedicated configured wallet approval");
+      const submitted=admin.waitForResponse(response=>response.request().method()==="POST"&&Boolean(response.request().headers()["next-action"])&&
+        new URL(response.url()).pathname.endsWith(`/expenses/${id}`)&&Boolean(response.request().postData()?.includes(id)));
+      await admin.getByTestId("expense-submit").click();expect((await submitted).ok()).toBe(true);await expect(admin.getByTestId("expense-post-form")).toBeVisible();
       await admin.getByTestId("expense-post-reason").fill("Dedicated approved native wallet payment");await admin.getByTestId("expense-post").click();await expect(admin.getByTestId("expense-void-form")).toBeVisible();
     }
     const returnPurpose=`Native remaining advance return ${suffix}`;await admin.goto(`/${locale}/app/finance/transfers?from=${link.ledgerAccountId}&to=${bank.id}`);await expect(admin.getByTestId("transfer-submit")).toBeEnabled();await admin.getByTestId("transfer-kind").selectOption("RETURN");await admin.getByTestId("transfer-amount").fill("450");await admin.getByTestId("transfer-purpose").fill(returnPurpose);await admin.getByTestId("transfer-reason").fill("Dedicated native return of remaining funds");await admin.getByTestId("transfer-submit").click();await expect(admin.getByTestId("transfer-saved")).toBeVisible();

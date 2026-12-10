@@ -7,6 +7,7 @@ import { accountantExportAuthorityChecks } from "@/platform/authz/accountant-exp
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
 import { commandFingerprint } from "@/platform/http/command-fingerprint";
+import { hasArabicPdfRenderer } from "@/platform/exports/pdf-renderer-mode";
 import { consumeRateLimit } from "@/platform/rate-limit/postgres-rate-limiter";
 import { Money } from "@/platform/money/money";
 import { LedgerCalendarConfigurationError } from "@/platform/ledger/ledger-calendar-repository";
@@ -101,7 +102,7 @@ export async function readAccountantExportEditor(contextInput: FinanceActorConte
       : await current.repository.choices(input.choice, input.query, input.after);
     const result = accountantEditorSchema.parse({ reports: current.policy.reports, formats: current.policy.formats, currency, currencies: current.settings.currencies.map(row => row.code),
       timezone: current.settings.timezone, ...await current.repository.defaults(current.now, current.settings.timezone), choices: choices.slice(0, 30), next: choices.length > 30 ? choices[29].id : null,
-      arabicPdfAvailable: Boolean(process.env.PDF_RENDERER_ENDPOINT && process.env.PDF_RENDERER_TOKEN) });
+      arabicPdfAvailable: hasArabicPdfRenderer() });
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.accountant_export.editor_read", resourceType: "accountant_export", resourceId: current.rule.id,
       after: { choice: input.choice ?? null, count: result.choices.length, currency, policyId: current.rule.id }, requestId: deps.requestId ?? randomUUID(), occurredAt: current.now });
     if ((await context(ctx, tx, input.currency ?? "")).identity !== current.identity) throw new AccountantExportChangedError();

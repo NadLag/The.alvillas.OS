@@ -1,3 +1,8 @@
+import { dashboardAccess } from "@/platform/command-center/dashboard";
+import { commandSearchKinds } from "@/platform/command-center/search";
+import { canViewCommandFinance } from "@/modules/finance/application/command-center-finance";
+import { CommandCenterExceptionsLink } from "@/platform/command-center/exceptions-link";
+import { CommandCenterTodaySummary } from "@/modules/reservations/ui/command-center-today";
 import { ReservationCommandExceptions } from "@/modules/reservations/ui/command-exceptions";
 import { reservationActorContextFromSession } from "@/modules/reservations/application/reservation-access";
 import { getTranslations, setRequestLocale } from "next-intl/server";
@@ -16,6 +21,7 @@ import { resolveFeatureFlag } from "@/platform/config/feature-flags";
 import { authorize,authorizeCollection } from "@/platform/authz/authorize";
 import { authorizeOrganizationSource } from "@/platform/authz/organization-authority";
 import {canViewServiceAllocation} from "@/platform/authz/service-allocation-resource";
+import { personalHouseholdIds } from "@/modules/personal/application/personal-session";
 import { canViewAccountantExport } from "@/platform/authz/accountant-export-resource";
 
 export const dynamic = "force-dynamic";
@@ -40,7 +46,7 @@ export default async function AppPage({
   }
   if (session.user.securitySetupRequired) redirect(`/${appLocale}/app/security`);
 
-  const [t, dsnT, ownerPortalFlag, crmT] = await Promise.all([
+  const [t, dsnT, ownerPortalFlag, crmT, personalIds, personalT] = await Promise.all([
     getTranslations("AppShell"),
     getTranslations("DesignSystem"),
     resolveFeatureFlag({
@@ -48,7 +54,9 @@ export default async function AppPage({
       key: "owner_portal",
       defaultEnabled: true
     }),
-    getTranslations("LeadWorkspace")
+    getTranslations("LeadWorkspace"),
+    personalHouseholdIds(session),
+    getTranslations({ locale: appLocale, namespace: "Personal" })
   ]);
 
   const reservationContext = await reservationActorContextFromSession(session);
@@ -57,6 +65,7 @@ export default async function AppPage({
       <ShellHeader
         actions={
           <nav className="app-actions" aria-label={t("actions")}>
+            {personalIds.length ? <Link className="secondary-button" prefetch={false} href={`/${appLocale}/personal`}>{personalT("title")}</Link> : null}
           <Link className="secondary-button" href={`/${appLocale}/app/organization`}>
             {t("organization")}
           </Link>
@@ -69,6 +78,11 @@ export default async function AppPage({
           <Link className="secondary-button" href={`/${appLocale}/app/team`}>
             {t("team")}
           </Link>
+          {reservationContext && authorizeCollection(reservationContext.authContext, "view", "report") ? (
+            <Link className="secondary-button" href={`/${appLocale}/app/reports`}>{t("reports")}</Link>
+          ) : null}
+          {reservationContext?.authContext.permissions.has("asset:view") ?
+            <Link className="secondary-button" prefetch={false} href={`/${appLocale}/app/assets`}>{(await getTranslations("Assets"))("title")}</Link> : null}
           {reservationContext && authorizeOrganizationSource(reservationContext.authContext,"view",{type:"inventory_item",organizationId:session.user.organizationId,dataClass:"operational"},new Date()) ?
             <Link className="secondary-button" data-testid="inventory-items-link" prefetch={false} href={`/${appLocale}/app/inventory/items`}>{(await getTranslations("InventoryItems"))("title")}</Link> : null}
           {reservationContext && authorizeOrganizationSource(reservationContext.authContext,"view",{type:"inventory_location",organizationId:session.user.organizationId,dataClass:"operational"},new Date()) ?
@@ -172,7 +186,19 @@ export default async function AppPage({
           <p className="panel-label">{t("todayLabel")}</p>
           <h2>{t("welcome", { name: session.user?.name ?? session.user?.email ?? t("fallbackName") })}</h2>
           <p>{t("summary")}</p>
-          {reservationContext ? <ReservationCommandExceptions ctx={reservationContext} locale={appLocale} /> : null}
+          {reservationContext ? <>
+            {dashboardAccess(reservationContext.authContext).profiles.length ?
+              <Link className="secondary-button" href={`/${appLocale}/app/command-center/dashboard`}>{(await getTranslations("CommandDashboard"))("title")}</Link> : null}
+            <CommandCenterExceptionsLink context={reservationContext.authContext} locale={appLocale} />
+            <ReservationCommandExceptions ctx={reservationContext} locale={appLocale} />
+            <CommandCenterTodaySummary actor={reservationContext} locale={appLocale} />
+            {commandSearchKinds(reservationContext.authContext).length ?
+              <Link className="secondary-button" href={`/${appLocale}/app/command-center/search`}>{(await getTranslations("CommandSearch"))("title")}</Link> : null}
+            {authorizeCollection(reservationContext.authContext, "view", "task") ?
+              <Link className="secondary-button" href={`/${appLocale}/app/command-center/operations`}>{(await getTranslations("CommandOperations"))("title")}</Link> : null}
+            {canViewCommandFinance(reservationContext.authContext) ?
+              <Link className="secondary-button" href={`/${appLocale}/app/command-center/finance`}>{(await getTranslations("CommandFinance"))("title")}</Link> : null}
+          </> : null}
         </section>
         <aside className="workspace-side" aria-label={t("sessionLabel")}>
           <form

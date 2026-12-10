@@ -149,6 +149,21 @@ async function correctionFixture(){
   return{f,override,original,posted,command:{id:revised.id,expectedVersion:approved.version,currentPeriod:true,reason:"Dedicated atomic invoice correction payment"}};
 }
 
+async function postedExpenseForReversal(){
+  const f=await fixture();
+  await policy(f);
+  await postingGrant(f);
+  const draft=await create(f);
+  const submitted=await submitExpense(await actor(f),{id:draft.id,expectedVersion:1,reason:"Dedicated reversal authority source"},{db});
+  const posted=await postExpense(await actor(f),{id:draft.id,expectedVersion:submitted.version,reason:"Dedicated original reversal authority payment"},{db});
+  const input={id:draft.id,expectedVersion:posted.version,reason:"Dedicated original reversal authority reason"};
+  return {f,posted,input};
+}
+
+const reversalHooks:{
+  [Method in "lifecycleAudit"|"transition"]: (...args:Parameters<ExpenseRepository[Method]>)=>Promise<Awaited<ReturnType<ExpenseRepository[Method]>>>;
+}=ExpenseRepository.prototype;
+
 describe("native expenses on real PostgreSQL", () => {
   it("pages all actual funding accounts beyond the old 100-row cap and searches visible metadata without changing financial history",async()=>{
     const f=await fixture(),ctx=await actor(f);
@@ -790,6 +805,62 @@ describe("native expenses on real PostgreSQL", () => {
     await expect(voidExpense(await actor(f),{id:draft.id,expectedVersion:posted.version,reason:"Payment grants do not authorize reversals"},{db})).rejects.toBeInstanceOf(ExpenseAccessError);
     await expect(withTenant(db,f.org,tx=>new ExpenseRepository(tx,f.org).transition(draft.id,posted.version,"POSTED","VOIDED",f.account.id))).rejects.toThrow("expense void requires");
   });
+  it("requires captured void authority before disclosing a saved reversal receipt",async()=>{
+    const {f,input}=await postedExpenseForReversal();
+    const paymentOnly=await actor(f);
+    await accountingGrant(f,["expense:void","financial_transaction:void"],"property");
+    const authorized=await actor(f);
+    const receipt=await voidExpense(authorized,input,{db});
+    await expect(voidExpense(paymentOnly,input,{db})).rejects.toBeInstanceOf(ExpenseAccessError);
+    expect(await voidExpense(authorized,input,{db})).toEqual({...receipt,idempotent:true});
+  });
+  it("denies authority revoked during the reversal receipt lookup",async()=>{
+    const {f,input}=await postedExpenseForReversal();
+    const grant=await accountingGrant(f,["expense:void","financial_transaction:void"],"property");
+    const ctx=await actor(f);
+    await voidExpense(ctx,input,{db});
+    const readAudit=Object.getOwnPropertyDescriptor(ExpenseRepository.prototype,"lifecycleAudit")!.value as ExpenseRepository["lifecycleAudit"];
+    const lookup=vi.spyOn(reversalHooks,"lifecycleAudit").mockImplementation(async function(this:ExpenseRepository,...args){
+      const saved=await readAudit.apply(this,args);
+      await withTenant(db,f.org,tx=>tx.roleAssignment.update({where:{id:grant.id},data:{archivedAt:new Date()}}));
+      return saved;
+    });
+    try {
+      await expect(voidExpense(ctx,input,{db})).rejects.toBeInstanceOf(ExpenseAccessError);
+      expect(lookup).toHaveBeenCalledWith(input.id,"expense.voided");
+    } finally {
+      lookup.mockRestore();
+    }
+    await withTenant(db,f.org,async tx=>{
+      expect(await tx.financialTransaction.count()).toBe(2);
+      expect(await tx.auditLog.count({where:{action:"expense.voided",resourceId:input.id}})).toBe(1);
+    });
+  });
+  it("rolls back when void authority is revoked during the reversal write",async()=>{
+    const {f,posted,input}=await postedExpenseForReversal();
+    const grant=await accountingGrant(f,["expense:void","financial_transaction:void"],"property");
+    const ctx=await actor(f);
+    const readPostings=()=>withTenant(db,f.org,tx=>tx.posting.findMany({orderBy:{id:"asc"}}));
+    const original=await readPostings();
+    const transition=Object.getOwnPropertyDescriptor(ExpenseRepository.prototype,"transition")!.value as ExpenseRepository["transition"];
+    const write=vi.spyOn(reversalHooks,"transition").mockImplementation(async function(this:ExpenseRepository,...args){
+      const saved=await transition.apply(this,args);
+      await withTenant(db,f.org,tx=>tx.roleAssignment.update({where:{id:grant.id},data:{archivedAt:new Date()}}));
+      return saved;
+    });
+    try {
+      await expect(voidExpense(ctx,input,{db})).rejects.toBeInstanceOf(ExpenseAccessError);
+      expect(write).toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+    expect(await readPostings()).toEqual(original);
+    await withTenant(db,f.org,async tx=>{
+      expect(await tx.financialTransaction.count()).toBe(1);
+      expect(await tx.auditLog.count({where:{action:"expense.voided",resourceId:input.id}})).toBe(0);
+      expect(await tx.expense.findUniqueOrThrow({where:{id:input.id}})).toMatchObject({state:"POSTED",transactionId:posted.transactionId,version:posted.version});
+    });
+  });
   it("rejects an attributed balanced reversal that changes even one original amount",async()=>{
     const f=await fixture();await policy(f);await postingGrant(f,true);const draft=await create(f);
     const submitted=await submitExpense(await actor(f),{id:draft.id,expectedVersion:1,reason:"Dedicated exact reversal source"},{db});
@@ -1092,6 +1163,37 @@ describe("native expenses on real PostgreSQL", () => {
       expect(snapshot.snapshot).toMatchObject({ policies: [{ allocationRule: { configRuleId: original.propertyTreatment.id, version: original.propertyTreatment.version },
         configReferences: [{ configRuleId: original.reference.id, version: 1 }] }], allocation: { alvillas: { amount: "500.25", currency: "MAD" }, owner: { amount: "0.00", currency: "MAD" } } });
       expect((await tx.commissionSnapshot.findUniqueOrThrow({ where: { id: original.before.id } })).snapshotValue).toEqual(original.before.snapshotValue);
+    });
+  });
+  it("combines agreement approval terms with the explicit property route and retains both sources", async () => {
+    const f = await fixture(), configured = await policy(f), owner = await approver(f, "owner", configured.owner.id);
+    const scope = { scopeType: "property", scopeId: f.property.id, effectiveFrom: new Date("2020-02-01") };
+    const terms = await withTenant(db, f.org, async tx => {
+      const agreement = await tx.managementAgreement.create({ data: { organizationId: f.org, propertyId: f.property.id,
+        reference: "Approval terms with independent routing", status: "ACTIVE", effectiveFrom: scope.effectiveFrom } });
+      return new ConfigRuleRepository(tx, f.org).createVersion({ ...scope, scopeType: "agreement", scopeId: agreement.id,
+        key: "finance.approval_thresholds", reason: "Retain the approved agreement threshold", value: { thresholds: [
+          { key: "owner_required", amount: "100.00", currency: "MAD", requires_approval_from: ["owner"] }
+        ] } });
+    });
+    const operator = await actor(f), expense = await create(f);
+    const submission = { id: expense.id, expectedVersion: expense.version, reason: "Request the owner's decision for an expense above the agreement threshold" };
+    await expect(submitExpense(operator, submission, { db })).rejects.toBeInstanceOf(ExpenseConfigurationError);
+    const route = await withTenant(db, f.org, tx => new ConfigRuleRepository(tx, f.org).createVersion({ ...scope,
+      key: "finance.approval_thresholds", reason: "Configure the authorized property owner inbox", value: { thresholds: [],
+        routing: { owner: { people: [owner.person.id], roles: [], assigned: false, channels: ["in_app"] } } } }));
+    const submitted = await submitExpense(operator, submission, { db });
+    expect(submitted.state).toBe("PENDING_APPROVAL");
+    const approval = await getApproval(owner.actor, submitted.approvalId!, { db });
+    await decideApproval(owner.actor, { id: submitted.approvalId!, stageId: approval.stageId, decision: "APPROVED",
+      reason: "The scoped owner confirmed the original expense" }, { db });
+    await withTenant(db, f.org, async tx => {
+      const expense = await tx.expense.findUniqueOrThrow({ where: { id: submitted.id }, include: { submission: true } });
+      expect(expense.state).toBe("APPROVED");
+      expect(expense.transactionId).toBeNull();
+      expect(expense.submission?.snapshot).toMatchObject({ policies: [{ approvalRule: { configRuleId: terms.id },
+        approvalRoutingRule: { configRuleId: route.id }, approval: { matchedThresholdKey: "owner_required" } }] });
+      expect(await tx.expenseSubmission.count({ where: { expenseId: submitted.id } })).toBe(1);
     });
   });
   it("does not bypass an owner approval without configured durable owner notice routing", async () => {

@@ -1,5 +1,7 @@
 # Deploy and Promotion Runbook
 
+Use [Incident response](incident-response.md) when a deployment, dependency or protected business operation fails.
+
 ## Scope
 
 ALVILLAS OS uses its own Vercel project and database. Never deploy this repository to the legacy `alvillas.com` project.
@@ -28,9 +30,11 @@ For Operations acceptance, refresh the owner's real administrator session intera
 
 ### Inngest background execution
 
-Use the existing `ALVILLAS OS` organization and its custom `ALVILLAS OS Staging` environment (`staging`). Store `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` as Vercel **Preview Secrets**, and `INNGEST_ENV=staging` as Preview Config. These credentials must not target Production or Development.
+Use the `ALVILLAS OS Staging` environment in Inngest. Store its `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` in the GitHub `staging` environment, restricted to the `main` branch. The staging job passes the two secrets and `INNGEST_ENV=staging` only to the exact tested deployment. Once that deployment verifies its signed worker, remove the old project-wide Preview variables from Vercel. Keep the QA and Development targets free of hosted keys.
 
-The official SDK serves `/api/inngest`. Sync the permanent staging endpoint after deployment and confirm six functions within app `alvillas-os`: `dispatch-outbox` (runtime slug `alvillas-os-dispatch-outbox`) with its cron and `alvillas/outbox.dispatch.requested` trigger, plus `automation-events-1` through `automation-events-5`. The consumers partition the automation event catalogue into groups of at most ten triggers. A signed GET verifies discovery; unsigned, tampered and expired requests must be rejected. Preview always uses cloud signature verification.
+Run `npm run dev` and `npm run inngest:dev` for a local app and Dev Server. The dispatcher sends only to an HTTP loopback origin outside the approved hosted deployments. Local tests that check signature verification retain their random test signing key. The QA custom environment and PR previews reject hosted execution.
+
+Sync the permanent `/api/inngest` staging endpoint after deployment. Confirm the outbox dispatcher and existing event consumers within `alvillas-os`. Staging uses a 15-minute outbox recovery poll by default. Set `ALVILLAS_INNGEST_SCHEDULES=on` in the GitHub `staging` environment for scheduled acceptance with provider capacity, then deploy and sync. In this mode, outbox and due-feed recovery poll every five minutes, business schedules every 15 minutes, operation property batches every 30 minutes, and temporary photo parts hourly. Existing due times and permissions still govern each action. Verify signed discovery, signed execution, and denial of unsigned or expired requests.
 
 Automation consumers request concurrency five, within the existing staging plan limit verified on 2026-10-20; the dispatcher retains concurrency one. Cloud synchronization rejects the entire application when any function exceeds that limit. Verify the cloud function catalogue after synchronization, since signed SDK discovery alone does not prove cloud registration. Do not raise concurrency without checking the account's current limit.
 
@@ -42,11 +46,13 @@ On 2026-10-15 the owner approved a Deployment Protection Exception confined to `
 
 The dispatcher executes the existing consumers and returns dispatched, failed and skipped counts. Delivery failures remain in the tenant outbox with retry timestamps and safe diagnostics; the cron recovers due rows. Inspect both the Inngest run and the corresponding outbox/device history before reporting success. An API acknowledgement does not prove browser display or record opening. Keep external delivery IDs IN-PROGRESS until their real provider journey passes.
 
+After an execution pause, inventory provider receipts and match them to tenant outbox IDs. Keep pending events in the ordinary dispatcher. For accepted events without a completed run, inspect the original command and domain outcome before recovering the source. Use the original tenant and outbox reference, and verify the original command or provider receipt before any financial retry. External captures and refunds with an unknown outcome require provider readback through their existing reconcile action. Preserve original journals, claims, notification occurrences and approval records. Confirm one durable outcome for a single reviewed source before processing further batches. Never bulk-replay skipped cron ticks.
+
 ### Scheduled email digests
 
 Use a Resend sending-only key restricted to the verified ALVILLAS sending domain. Configure `RESEND_API_KEY`, `EMAIL_FROM` and `RESEND_WEBHOOK_SECRET` privately in this project's Preview environment; create a dedicated staging webhook for `email.delivered`, `email.failed` and `email.bounced` at the permanent `/api/webhooks/resend` endpoint. No production DNS changes are authorized by staging setup. The endpoint verifies Svix signatures and timestamps against the raw body, then matches the tenant, digest and provider references. Provider acceptance and confirmed delivery are separate history states; unsigned requests must fail.
 
-The existing minute dispatcher schedules due digests. User schedules, locale, IANA timezone and quiet hours live in notification preferences; `notification.digest.delivery_policy` controls batch size, defaults and retry limits through the config editor. Account email/channel consent and current record access are rechecked before sending. Empty batches send nothing. A preference or content change cancels an immutable pending request. Terminal failures require investigation; never replay a prepared request outside its configured window or clear its durable notification claims.
+The scheduled business worker finds due digests. User schedules, locale, IANA timezone and quiet hours live in notification preferences. `notification.digest.delivery_policy` controls batch size, defaults and retry limits through the config editor. Account email and channel consent and current record access are rechecked before sending. Empty batches send nothing. A preference or content change cancels an immutable pending request. Terminal failures require investigation. Preserve the original notification claims and retry window.
 
 Use the runtime in `.nvmrc` for local verification and deployment builds. The `timezone_data` readiness check must pass with IANA 2026c or later. Older Node/ICU databases use Morocco's former offset; digest consent, scheduling and sending refuse those databases. Upgrade the runtime instead of changing the user's timezone or substituting a fixed UTC offset.
 
@@ -60,7 +66,7 @@ Open Team with the existing administrator to initialize the canonical permission
 
 Configure `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY` and `R2_BUCKET` in Preview using a dedicated private ALVILLAS OS bucket and bucket-scoped Object Read & Write credentials. Uploads pass through the server, validate file signatures and configured limits, then use the existing `ENCRYPTION_KEYS` ring to encrypt the bytes with AES-256-GCM and tenant-bound authenticated context. Keep older key versions for existing documents. R2 stores ciphertext; downloads authorize the current session and decrypt on the server, returning a non-cacheable attachment without exposing storage URLs. Archiving blocks future downloads immediately and retains encrypted history. Do not remove stored business documents as cleanup. The configurable default limit is three million bytes, with a four-million-byte technical ceiling for the hosting request limit.
 
-`staff.management_policy` controls upload limits, private link duration and expiry thresholds. Configure recipients and channels for `staff_document_expiring` in Notification Settings; recipients require current document access and channel consent. The existing signed Inngest minute dispatcher schedules reminders, with durable per-document/expiry/threshold deduplication. No recipient is inferred from an administrative role.
+`staff.management_policy` controls upload limits, private link duration and expiry thresholds. Configure recipients and channels for `staff_document_expiring` in Notification Settings. Recipients require current document access and channel consent. The signed business worker uses durable per-document, expiry and threshold deduplication for reminders.
 
 Acceptance must exercise an actual private upload and download, unauthorized access, an expiry reminder and duplicate replay. Keep F-TEM-07 IN-PROGRESS while storage credentials or real provider acceptance are missing. For other Team workflows use labeled staging records, append reversals for any acceptance movements, offboard temporary accounts and verify every original financial row is unchanged.
 
@@ -68,7 +74,7 @@ Acceptance must exercise an actual private upload and download, unauthorized acc
 
 Apply the additive Reservations migration to Preview after a verified backup. Grant the runtime role SELECT and INSERT on `guest`, `reservation_feed`, `reservation_feed_entry`, `feed_sync_run`, `reservation_revision`, `reservation_financial_snapshot`, `calendar_block`, `reservation_import_batch` and `reservation_exception`. Grant UPDATE only on guest, feed, feed-entry, block and exception tables. Revoke UPDATE and DELETE on revision, financial-snapshot, sync-run and import-batch history. Verify forced RLS and the runtime role's non-bypass attributes.
 
-Reservation calendar feeds reuse each property's encrypted booking channel. The existing signed minute dispatcher schedules due feeds; no additional provider account is required. `reservation.sync_policy` controls intervals, missing-UID review thresholds and stale-health thresholds at organization or property scope. Review failed syncs and suspected cancellations in the calendar or Command Center. Failed and conditional requests never count as missing entries. Pause the feed when retiring an integration; retain its import and sync history.
+Reservation calendar feeds reuse each property's encrypted booking channel. The signed dispatcher checks for due feeds every five minutes when schedules are enabled. `reservation.sync_policy` controls earliest sync dates, missing-UID review thresholds and stale-health thresholds at organization or property scope. Review failed syncs and suspected cancellations in the calendar or Command Center. Failed and conditional requests never count as missing entries. Pause the feed when retiring an integration and retain its import and sync history.
 
 For acceptance, use labeled properties, import reservation CSV twice, modify dates and confirm preserved revisions, check overlapping dates and same-day turnovers, then cancel with a reason. Verify separate financial and guest permissions. Use an actual HTTPS calendar feed for transport verification and leave amounts and guest identity unknown. Keep any acceptance feed paused afterward. Existing payout imports remain in Reservations and use the finance reconciliation service; financial corrections append reversals.
 
@@ -76,12 +82,23 @@ For acceptance, use labeled properties, import reservation CSV twice, modify dat
 
 Production promotion is manual and requires owner approval.
 
+### PostgreSQL and restore qualification
+
+Obtain provider approval, the recovery window, and the accepted recovery objectives before binding production. The handbook proposes an RPO of at most 15 minutes and an RTO of at most four hours. Keep the approved provider and database identity, the private runner identity, the restore timestamp and the drill result with the production approval.
+
+1. Provision an independent production PostgreSQL database with PITR after owner approval. Use an encrypted connection and compare both production endpoints against the approved provider database identity. Confirm that neither endpoint identifies the staging database.
+2. Bind `DATABASE_URL` privately in the Vercel Production environment to the restricted application login. Store `DIRECT_DATABASE_URL` for the approved direct endpoint and migration login in the protected production migration environment. For the approved migration subprocess, supply that direct binding as Prisma's `DATABASE_URL`. Confirm both logins connect to the same production database through their intended network paths. Verify the runtime role is non-owner, has no `BYPASSRLS`, and cannot mutate retained financial or audit history.
+3. Rehearse provider PITR into a fresh isolated recovery database. Record the selected point, measured data loss and elapsed recovery time. Run the checks in [Restore](restore.md) and verify preserved migration, ledger, audit and inventory history. Pair the approved private object snapshot and verify restricted downloads against the isolated application.
+4. Confirm the owner approved the exact tested revision, the restore result and the migration window. Keep staging, synthetic QA and the real-villa pilot evidence independently identifiable. Keep all credentials and connection URLs out of evidence output.
+
 Before production promotion:
 
 1. Confirm the target is the ALVILLAS OS production project, not `alvillas.com`.
 2. Confirm a fresh database backup or restore point exists.
 3. Apply forward-only migrations with production approval.
 4. Exercise the tested staging build.
-5. Promote only the tested build.
+5. Verify health, readiness and exact version on the candidate before promotion and on the production domain after promotion. Readiness requires HTTP 200 and every required service check to pass.
+
+Run `Promote Production` from the exact approved main commit with the approval reference. The repository owner approves the run in GitHub's protected `Production` environment. Administrator bypass is disabled. The workflow verifies the recorded approval, all required main CI jobs and the permanent staging deployment before it builds. It stages the production artifact without assigning the production domain, then checks the candidate's health, readiness and exact production revision before promotion. If a check fails, investigate the candidate without moving the production alias. The database migration, restore evidence and approval remain part of the release procedure.
 
 Rollback follows [rollback.md](rollback.md).

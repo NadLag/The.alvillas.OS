@@ -2,13 +2,14 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import type { ZodError } from "zod";
+import { z, type ZodError } from "zod";
 import { agreementActorContextFromSession, coreActorContextFromSession } from "@/modules/core/application/core-access";
 import {
   amendManagementAgreement,
   CoreAuthorizationError,
   CoreNotFoundError,
   CoreValidationError,
+  PropertyHouseRulesConflictError,
   createManagementAgreement,
   createOwner,
   createProperty,
@@ -20,7 +21,10 @@ import {
   parsePropertyOperatingProfileInput,
   parsePropertyInput,
   parsePropertyOwnershipInput,
+  revokeOwnerRepresentative,
   transitionPropertyLifecycle,
+  updatePropertyHouseRules,
+  updatePropertyOnboardingHeadline,
   updatePropertyOperatingProfile,
   updatePropertyOwnership,
   upsertPropertyBookingChannel
@@ -30,7 +34,9 @@ import {
   normalizeAgreementTextList,
   normalizeHouseRules,
   normalizeOtherServices,
-  normalizePhotoUrls
+  normalizePhotoUrls,
+  propertyHouseRulesUpdateSchema,
+  propertyOnboardingHeadlineUpdateSchema
 } from "@/modules/core/domain/owner-property";
 import { auth } from "@/platform/auth/session";
 import { routing, type AppLocale } from "@/i18n/routing";
@@ -40,6 +46,8 @@ export type CoreFormState = {
   messageKey?: "validation" | "unauthorized" | "forbidden" | "notFound" | "generic";
   fieldErrors?: Record<string, string[]>;
 };
+
+export type PropertyHouseRulesFormState = CoreFormState & { sourceChanged?: true };
 
 function safeLocale(locale: string): AppLocale {
   return routing.locales.includes(locale as AppLocale) ? (locale as AppLocale) : routing.defaultLocale;
@@ -346,6 +354,56 @@ export async function createPropertyAction(
   redirect(`/${appLocale}/app/properties/${propertyId}`);
 }
 
+export async function updatePropertyOnboardingHeadlineAction(
+  locale: string,
+  propertyId: string,
+  _state: CoreFormState,
+  formData: FormData
+): Promise<CoreFormState> {
+  const ctx = await coreActorContextFromSession(await auth());
+  if (!ctx) return { status: "error", messageKey: "unauthorized" };
+
+  const parsed = propertyOnboardingHeadlineUpdateSchema.safeParse({
+    propertyId,
+    headline: formValue(formData, "headline"),
+    reason: formValue(formData, "reason")
+  });
+  if (!parsed.success) return flattenZodError(parsed.error);
+
+  try {
+    await updatePropertyOnboardingHeadline(ctx, parsed.data);
+  } catch (error) {
+    return actionErrorState(error);
+  }
+
+  revalidatePath(`/${safeLocale(locale)}/app/properties/${propertyId}`);
+  return { status: "success" };
+}
+
+export async function updatePropertyHouseRulesAction(
+  locale: string,
+  propertyId: string,
+  expectedRules: string[],
+  _state: PropertyHouseRulesFormState,
+  formData: FormData
+): Promise<PropertyHouseRulesFormState> {
+  const ctx = await coreActorContextFromSession(await auth());
+  if (!ctx) return { status: "error", messageKey: "unauthorized" };
+  const reply = formValue(formData, "rules");
+  const parsed = propertyHouseRulesUpdateSchema.safeParse({ propertyId, expectedRules,
+    rules: typeof reply === "string" ? reply.split(/\r?\n/u).map(rule => rule.trim()).filter(Boolean) : undefined,
+    reason: formValue(formData, "reason") });
+  if (!parsed.success) return flattenZodError(parsed.error);
+  try {
+    await updatePropertyHouseRules(ctx, parsed.data);
+  } catch (error) {
+    if (error instanceof PropertyHouseRulesConflictError) return { status: "error", sourceChanged: true };
+    return actionErrorState(error);
+  }
+  revalidatePath(`/${safeLocale(locale)}/app/properties/${propertyId}`);
+  return { status: "success" };
+}
+
 export async function updatePropertyOperatingProfileAction(
   locale: string,
   propertyId: string,
@@ -547,4 +605,14 @@ export async function amendManagementAgreementAction(
   revalidatePath(`/${appLocale}/app/properties`);
 
   return { status: "success" };
+}
+
+
+export async function revokeOwnerRepresentativeAction(locale: string, ownerId: string, representativeId: string) {
+  const appLocale = safeLocale(locale);
+  const ctx = await coreActorContextFromSession(await auth());
+  if (!ctx) redirect(`/${appLocale}/login`);
+  const id = z.uuid();
+  await revokeOwnerRepresentative(ctx, id.parse(ownerId), id.parse(representativeId));
+  revalidatePath(`/${appLocale}/app/owners/${ownerId}`);
 }

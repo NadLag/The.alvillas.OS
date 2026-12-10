@@ -1,5 +1,5 @@
 import { selectPaymentAccount } from "./support/payment-account-picker";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { ensureE2EAdmin, e2eEmail, completeE2EAdminMfa, waitForE2EAdminLoginWindow } from "./support/auth";
 import { reservationManagementFixture, reservationAcceptanceRows, reservationPayoutBank, reservationPayoutEvidence } from "./support/reservation-management";
@@ -14,6 +14,12 @@ test.describe("F-RES-01-16 complete reservation management", () => {
     await page.goto("/en/login"); await waitForE2EAdminLoginWindow(page, email);
     await page.getByTestId("login-email").fill(email); await page.getByTestId("login-password").fill(password); await page.getByTestId("login-submit").click(); await completeE2EAdminMfa(page, email);
     await expect(page).toHaveURL(/\/en\/app$/u);
+    const submitImport=async(importer:Locator)=>{
+      const submitted=page.waitForResponse(response=>response.request().method()==="POST"&&Boolean(response.request().headers()["next-action"])&&
+        new URL(response.url()).pathname.endsWith("/app/reservations/calendar")&&Boolean(response.request().postData()?.includes(fixture.propertyId)));
+      await importer.locator("button[type=submit]").click();expect((await submitted).ok()).toBe(true);
+      await expect(importer.getByRole("status")).toBeVisible();
+    };
     let reservationId = "";
     for (const [index, locale] of ["en", "fr", "ar"].entries()) {
       const month = String(index + 4).padStart(2, "0"), checkIn = `2029-${month}-10`, checkOut = `2029-${month}-14`;
@@ -23,18 +29,23 @@ test.describe("F-RES-01-16 complete reservation management", () => {
       const importer = page.getByTestId("import-reservations"); await importer.locator("..").locator("summary").click();
       await importer.locator('select[name="propertyId"]').selectOption(fixture.propertyId);
       await importer.getByTestId("reservation-import-csv").fill(`Confirmation code,Start date,End date,Guest,Guest email,Currency,Gross earnings\nHM-${locale}-${suffix},${checkIn},${checkOut},Guest ${locale},${locale}-${suffix}@example.test,MAD,5000.25`);
-      await importer.locator("button[type=submit]").click();
-      await expect(importer.getByRole("status")).toBeVisible();
+      await submitImport(importer);
       await expect(page.getByTestId("calendar-reservation").filter({ hasText: `Guest ${locale}` })).toHaveCount(1);
 
-      await importer.locator("button[type=submit]").click(); await expect(importer.getByRole("status")).toBeVisible();
+      await submitImport(importer);
       await expect(page.getByTestId("calendar-reservation").filter({ hasText: `Guest ${locale}` })).toHaveCount(1);
       await page.getByTestId("calendar-reservation").filter({ hasText: `Guest ${locale}` }).getByRole("link").click();
       await expect(page.getByTestId("reservation-detail-page")).toBeVisible(); reservationId = page.url().split("/").at(-1)!;
       await expect(page.getByTestId("reservation-financial-snapshot")).toHaveCount(1);
       const modify = page.getByTestId("modify-reservation"); await modify.locator("..").locator("summary").click();
-      await modify.locator('input[name="checkOut"]').fill(`2029-${month}-16`); await modify.locator('textarea[name="reason"]').fill("Guest requested two additional nights");
-      await modify.getByRole("button").click(); await expect(page.getByTestId("reservation-version")).toHaveText("2");
+      await modify.locator('input[name="checkOut"]').fill(`2029-${month}-16`);
+      await modify.locator('input[name="adultCount"]').fill("2");
+      await modify.locator('input[name="childCount"]').fill("1");
+      await modify.locator('textarea[name="reason"]').fill("Guest requested two additional nights");
+      await modify.getByRole("button").click();
+      await expect(page.getByTestId("reservation-version")).toHaveText("2");
+      await expect(modify.locator('input[name="adultCount"]')).toHaveValue("2");
+      await expect(modify.locator('input[name="childCount"]')).toHaveValue("1");
       await expect(page.getByTestId("reservation-history-row")).toHaveCount(2); await expect(page.getByTestId("reservation-financial-snapshot")).toHaveCount(2);
       const transition = page.getByTestId("transition-reservation"); await transition.locator('select[name="status"]').selectOption("CANCELLED"); await transition.locator('textarea[name="reason"]').fill("Guest confirmed cancellation; reconcile separately"); await transition.getByRole("button").click();
       await expect(page.getByTestId("reservation-version")).toHaveText("3"); await expect(page.getByTestId("reservation-financial-snapshot")).toHaveCount(3);
@@ -47,7 +58,7 @@ test.describe("F-RES-01-16 complete reservation management", () => {
     for (const locale of ["en", "fr", "ar"] as const) {
       const sourceId = `PAYOUT-${locale}-${suffix}`, transactionId = `TX-${locale}-${suffix}`;
       await page.goto(`/${locale}/app/reservations/calendar?property=${fixture.propertyId}&start=2029-09-01&end=2029-10-01`);
-      const payoutImport = page.getByTestId("import-reservations"); await payoutImport.locator("..").locator("summary").click(); await payoutImport.getByTestId("reservation-import-csv").fill(`Confirmation code,Start date,End date,Guest,Currency,Gross earnings\n${sourceId},2029-09-10,2029-09-14,${sourceId},MAD,5500.00`); await payoutImport.locator("button[type=submit]").click(); await expect(payoutImport.getByRole("status")).toBeVisible();
+      const payoutImport = page.getByTestId("import-reservations"); await payoutImport.locator("..").locator("summary").click(); await payoutImport.getByTestId("reservation-import-csv").fill(`Confirmation code,Start date,End date,Guest,Currency,Gross earnings\n${sourceId},2029-09-10,2029-09-14,${sourceId},MAD,5500.00`); await submitImport(payoutImport);
       await page.getByTestId("calendar-reservation").filter({ hasText: sourceId }).getByRole("link").click(); await expect(page.getByTestId("reservation-detail-page")).toBeVisible(); const payoutReservationId = page.url().split("/").at(-1)!;
       const payoutReference = await page.getByRole("heading", { level: 1 }).innerText();
       await page.goto(`/${locale}/app/reservations`);

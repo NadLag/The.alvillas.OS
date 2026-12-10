@@ -43,6 +43,7 @@ describe("config rule registry", () => {
       "agreement.notice",
       "agreement.responsibilities",
       "agreement.special_conditions",
+      "audit.export_rate_limit",
       "crm.lead_analytics",
       "crm.lead_capture",
       "crm.lead_conversion",
@@ -60,11 +61,13 @@ describe("config rule registry", () => {
       "finance.accounting_periods",
       "finance.approval_thresholds",
       "finance.bank_statements",
+      "finance.business_personal_transfers",
       "finance.commission",
       "finance.company_expenses",
       "finance.expense_allocation",
       "finance.expense_treatment",
       "finance.guest_deposits",
+      "finance.kpi_refresh",
       "finance.ledger_integrity",
       "finance.onboarding_package_content",
       "finance.ota_fee",
@@ -78,24 +81,33 @@ describe("config rule registry", () => {
       "finance.receivables",
       "finance.recurring_company_expenses",
       "finance.recurring_expenses",
+      "finance.recurring_payout_drafts",
+      "finance.recurring_payouts",
+      "finance.report_schedules",
       "finance.service_allocation",
       "finance.tax",
       "finance.transaction_attachments",
+      "guest_hub.check_in",
       "guest_hub.guest_agreement",
       "guest_hub.house_rules",
       "guest_hub.identity_documents",
+      "guest_hub.link_delivery",
       "guest_hub.links",
       "guest_hub.presentation",
       "guest_hub.profile",
+      "guest_hub.property_information",
+      "guest_hub.service_orders",
       "guest_hub.stay_details",
       "guest_hub.verification",
       "identity.pin_lockout",
       "inventory.minimums",
+      "inventory.procurement_export_rate_limit",
       "notification.digest.delivery_policy",
       "notification.email.delivery_policy",
       "notification.push.delivery_policy",
       "notification.routing.approval_decided",
       "notification.routing.approval_requested",
+      "notification.routing.asset_warranty_expiring",
       "notification.routing.document_expiring",
       "notification.routing.language_updated",
       "notification.routing.lead_reminder",
@@ -104,6 +116,8 @@ describe("config rule registry", () => {
       "notification.routing.reservation_created",
       "notification.routing.security_session_revoked",
       "notification.routing.staff_document_expiring",
+      "notification.routing.supplier_performance_alert",
+      "notification.routing.supplier_prices_changed",
       "notification.routing.task_assigned",
       "notification.routing.task_completed",
       "notification.routing.task_overdue",
@@ -111,7 +125,9 @@ describe("config rule registry", () => {
       "onboarding.owner_package",
       "onboarding.wizard",
       "operations.laundry_pricing",
+      "ops.asset_warranty_alerts",
       "ops.checklists",
+      "ops.maintenance_sla",
       "ops.mid_stay_threshold",
       "ops.operating_rules",
       "ops.recurring_tasks",
@@ -128,13 +144,30 @@ describe("config rule registry", () => {
       "staff.compensation_percentage_earnings",
       "staff.compensation_percentage_runs",
       "staff.compensation_runs",
-      "staff.management_policy"
+      "staff.management_policy",
+      "website.analytics",
+      "website.legal"
     ]);
 
     expect(schemaForConfigKey("feature_flag.owner_portal")).toBeTruthy();
   });
 
   it("parses known config values and rejects unregistered keys", () => {
+    const analytics = {
+      enabled: true, approval_reference: "POLICY-123", window_seconds: 60, maximum_events: 120
+    };
+    expect(parseConfigRuleValue("website.analytics", analytics)).toEqual(analytics);
+    expect(() => parseConfigRuleValue("website.analytics", { ...analytics, approval_reference: " " })).toThrow();
+    expect(() => parseConfigRuleValue("website.analytics", { ...analytics, maximum_events: 0 })).toThrow();
+    expect(() => parseConfigRuleValue("website.analytics", { ...analytics, visitor_tracking: true })).toThrow();
+
+    const legalCopy = { title: "Reviewed policy", sections: [{ paragraphs: ["Approved text."] }] };
+    const privacy = { approval_reference: "LEGAL-123", en: legalCopy, fr: legalCopy, ar: legalCopy };
+    expect(parseConfigRuleValue("website.legal", { pages: { privacy } })).toEqual({ pages: { privacy } });
+    expect(() => parseConfigRuleValue("website.legal", { pages: {} })).toThrow();
+    expect(() => parseConfigRuleValue("website.legal", { pages: { privacy: { ...privacy, ar: undefined } } })).toThrow();
+    expect(() => parseConfigRuleValue("website.legal", { pages: { privacy: { ...privacy, approval_reference: " " } } })).toThrow();
+
     const attachments={source:"ORIGINAL_SEALED_FINANCIAL_TRANSACTION",content_types:["application/pdf"],max_bytes:102400,intent_lifetime_seconds:600,storage_read_ttl_seconds:60,encryption:"APP_MANAGED_AUTHENTICATED_ENCRYPTION",history:"APPEND_ONLY_WITH_RETAINED_SUPERSEDED_FILES",rate_limit:{requests:10,window_seconds:60}};
     expect(parseConfigRuleValue("finance.transaction_attachments",attachments)).toEqual(attachments);
     expect(()=>parseConfigRuleValue("finance.transaction_attachments",{...attachments,encryption:"NONE"})).toThrow();

@@ -1,11 +1,17 @@
+import { supplierPriceListPolicySchema, supplierPriceListSupplierId } from "./supplier-price-list-policy";
+import { assetWarrantyPolicyKey, assetWarrantyPolicySchema } from "@/modules/assets/domain/warranty-alerts";
+import { maintenanceSlaPolicyKey, maintenanceSlaPolicySchema } from "./maintenance-sla-policy";
 import {taskTypeSchema} from "./task-type";
 import {laundryPricingPolicyKey,legacyLaundryPricingSchema,laundrySupplierPricePolicySchema,laundryPricingSupplierId} from "./laundry-pricing-policy";
 export {taskTypeSchema} from "./task-type";
 import { ledgerIntegrityPolicyKey, ledgerIntegrityPolicySchema, ledgerIntegrityRoutingKey, ledgerIntegrityRoutingSchema } from "@/modules/finance/domain/ledger-integrity";
 import { paymentMethodPolicyKey, paymentMethodPolicySchema } from "@/modules/finance/domain/payment-method";
 import { financialAttachmentPolicyKey, financialAttachmentPolicySchema } from "@/modules/finance/domain/financial-attachment-policy";
+import {recurringPayoutDraftPolicyKey,recurringPayoutDraftPolicySchema} from "@/modules/finance/domain/recurring-payout-draft";
 import { emailPolicyKey, emailPolicySchema } from "@/platform/notifications/delivery";
 import { z } from "zod";
+import { businessPersonalTransferPolicyKey, businessPersonalTransferPolicySchema } from "@/platform/ledger/business-personal-transfer-policy";
+import { websiteAnalyticsPolicyKey, websiteAnalyticsPolicySchema, websiteLegalPolicyKey, websiteLegalPolicySchema } from "@/platform/website/website-policy";
 import {commissionConfigKey,agreementNoticeConfigKey,agreementResponsibilitiesConfigKey,agreementSpecialConditionsConfigKey} from "./management-agreement-keys";
 export {commissionConfigKey,agreementNoticeConfigKey,agreementResponsibilitiesConfigKey,agreementSpecialConditionsConfigKey} from "./management-agreement-keys";
 import {leadCapturePolicyKey,leadCapturePolicySchema} from "@/modules/crm/domain/lead-capture";
@@ -16,8 +22,12 @@ import {guestHubStayDetailsPolicyKey,guestHubStayDetailsPolicySchema} from "@/mo
 import {guestHubIdentityDocumentPolicyKey,guestHubIdentityDocumentPolicySchema} from "@/modules/guest-hub/domain/guest-hub-identity-document-policy";
 import {guestHubHouseRulesPolicyKey,guestHubHouseRulesPolicySchema} from "@/modules/guest-hub/domain/guest-hub-house-rules-policy";
 import {guestHubAgreementPolicyKey,guestHubAgreementPolicySchema} from "@/modules/guest-hub/domain/guest-hub-agreement-policy";
+import {guestHubServiceOrderPolicyKey,guestHubServiceOrderPolicySchema} from "@/modules/guest-hub/domain/guest-hub-service-order-policy";
 import {guestHubProfilePolicyKey,guestHubProfilePolicySchema} from "@/modules/guest-hub/domain/guest-hub-profile-policy";
 import {guestHubPresentationPolicyKey,guestHubPresentationPolicySchema} from "@/modules/guest-hub/domain/guest-hub-presentation";
+import { guestHubPropertyInformationKey, guestHubStoredPropertyInformationSchema } from "./guest-hub-property-information";
+import { guestHubCheckInPolicyKey, guestHubCheckInPolicySchema } from "./guest-hub-check-in-policy";
+import { guestHubLinkDeliveryPolicyKey, guestHubLinkDeliveryPolicySchema } from "./guest-hub-link-delivery-policy";
 import {guestHubLinkPolicyKey,guestHubLinkPolicySchema,guestHubVerificationPolicyKey,guestHubVerificationPolicySchema} from "@/modules/guest-hub/domain/guest-hub-policy";
 import {leadPipelinePolicyKey,leadPipelinePolicySchema} from "@/modules/crm/domain/lead-pipeline";
 import {leadProfilePolicyKey,leadProfilePolicySchema} from "@/modules/crm/domain/lead-profile";
@@ -35,10 +45,14 @@ import {guestDepositPolicyKey,guestDepositPolicySchema} from "./guest-deposit-po
 import {bankStatementPolicyKey,bankStatementPolicySchema} from "./bank-statement-policy";
 import {companyExpensePolicyKey,companyExpensePolicySchema,recurringCompanyExpensePolicyKey,recurringCompanyExpensePolicySchema} from "@/modules/finance/domain/company-expense";
 import {recurringExpensePolicyKey,recurringExpensePolicySchema} from "@/modules/finance/domain/recurring-expense";
+import {recurringPayoutPolicyKey,recurringPayoutPolicySchema} from "@/modules/finance/domain/recurring-payout";
 import { automationRuleSchema, ruleConditionSchema } from "@/platform/automation/rule";
+import { reportSchedulesKey, reportSchedulesPolicy } from "@/modules/finance/domain/scheduled-report";
+import { kpiRefreshKey, kpiRefreshPolicy } from "@/modules/finance/domain/kpi-materialization";
 import { operationPolicySchema, recurringTasksSchema } from "./operation-policy";
 import { teamPolicyKey, teamPolicySchema } from "@/modules/identity/domain/team";
 import { pinLockoutConfigKey, pinLockoutPolicySchema } from "@/modules/identity/domain/pin-lockout";
+import { auditExportRateLimitKey, exportRateLimitSchema, inventoryProcurementExportRateLimitKey } from "@/platform/rate-limit/export-policy";
 import { localizedTextSchema } from "@/i18n/content";
 import { notificationRoutingSchema, explicitNotificationRoutingSchema } from "@/platform/notifications/notification-routing";
 import { pushPolicyKey, pushPolicySchema } from "@/platform/notifications/web-push";
@@ -206,27 +220,28 @@ export const approvalThresholdsConfigSchema = z
   })
   .passthrough();
 
-export const payoutCadenceSchema = z.enum([
-  "AFTER_CHECKOUT",
-  "PER_BOOKING",
-  "WEEKLY",
-  "FIFTEEN_DAY",
-  "MONTHLY",
-  "CUSTOM_CRON",
-  "OTA_SPLIT_EXPECTED_SETTLEMENT"
-]);
+import {payoutCadenceSchema,payoutCalendarSchema,payoutCronSchema} from "@/platform/time/payout-calendar-schema";
+export {payoutCadenceSchema,payoutCalendarSchema};
 
-export const payoutScheduleConfigSchema = z
+const payoutScheduleValuesSchema = z
   .object({
     cadence: payoutCadenceSchema,
     hold_days: z.number().int().min(0).max(366).optional(),
     holdback_amount: moneyAmountSchema.optional(),
     holdback_currency: currencySchema.optional(),
     holdback_bps: z.number().int().min(0).max(10000).optional(),
-    cron: z.string().trim().min(5).max(120).optional(),
-    rules: z.array(z.unknown()).optional()
+    cron: payoutCronSchema.optional(),
+    schedule: payoutCalendarSchema.optional()
   })
   .passthrough();
+
+export const payoutScheduleOverrideSchema = z.object({
+  key: configSlugSchema,
+  conditions: ruleConditionSchema,
+  value: payoutScheduleValuesSchema.partial().strict()
+}).strict();
+
+export const payoutScheduleConfigSchema = payoutScheduleValuesSchema.extend({ rules: z.array(z.unknown()).optional() });
 
 const agreementResponsibilityItemSchema = z.string().trim().min(1).max(240);
 
@@ -296,6 +311,9 @@ export const featureFlagConfigSchema = z
   .passthrough();
 
 export const configRuleSchemas = {
+  [websiteAnalyticsPolicyKey]: websiteAnalyticsPolicySchema,
+  [websiteLegalPolicyKey]: websiteLegalPolicySchema,
+  [businessPersonalTransferPolicyKey]: businessPersonalTransferPolicySchema,
   [ledgerIntegrityPolicyKey]: ledgerIntegrityPolicySchema,
   [ledgerIntegrityRoutingKey]: ledgerIntegrityRoutingSchema,
   [fieldUploadLifecycleKey]: fieldUploadLifecycleSchema,
@@ -312,17 +330,24 @@ export const configRuleSchemas = {
   "notification.routing.staff_document_expiring": notificationRoutingSchema,
   "notification.routing.task_assigned": notificationRoutingSchema,
   "notification.routing.task_completed": notificationRoutingSchema,
+  "notification.routing.supplier_performance_alert": explicitNotificationRoutingSchema,
+  "notification.routing.supplier_prices_changed": explicitNotificationRoutingSchema,
+  "notification.routing.asset_warranty_expiring": explicitNotificationRoutingSchema,
   "notification.routing.task_overdue": notificationRoutingSchema,
   "notification.routing.reservation_created": notificationRoutingSchema,
   "notification.routing.security_session_revoked": notificationRoutingSchema,
   [receivableReminderRoutingKey]: notificationRoutingSchema.extend({assigned:z.literal(false)}),
   [pinLockoutConfigKey]: pinLockoutPolicySchema,
+  [auditExportRateLimitKey]: exportRateLimitSchema,
+  [inventoryProcurementExportRateLimitKey]: exportRateLimitSchema,
   [commissionConfigKey]: commissionRuleValueSchema,
   "finance.ota_fee": feeRuleSchema,
   "finance.expense_treatment": expenseTreatmentConfigSchema,
   "finance.expense_allocation": expenseTreatmentConfigSchema,
   "finance.approval_thresholds": approvalThresholdsConfigSchema,
   "finance.payout_schedule": payoutScheduleConfigSchema,
+  [reportSchedulesKey]: reportSchedulesPolicy,
+  [kpiRefreshKey]: kpiRefreshPolicy,
   [recurringExpensePolicyKey]:recurringExpensePolicySchema,
   [companyExpensePolicyKey]:companyExpensePolicySchema,
   [recurringCompanyExpensePolicyKey]:recurringCompanyExpensePolicySchema,
@@ -330,6 +355,8 @@ export const configRuleSchemas = {
   [guestDepositPolicyKey]:guestDepositPolicySchema,
   [paymentMethodPolicyKey]:paymentMethodPolicySchema,
   [bankStatementPolicyKey]:bankStatementPolicySchema,
+  [recurringPayoutPolicyKey]:recurringPayoutPolicySchema,
+  [recurringPayoutDraftPolicyKey]:recurringPayoutDraftPolicySchema,
   [accountingPeriodPolicyKey]: accountingPeriodPolicySchema,
   [agreementResponsibilitiesConfigKey]: agreementResponsibilitiesConfigSchema,
   [agreementNoticeConfigKey]: agreementNoticeConfigSchema,
@@ -353,11 +380,15 @@ export const configRuleSchemas = {
   [onboardingOwnerDeliveryPolicyKey]:onboardingOwnerDeliveryPolicySchema,
   [guestHubLinkPolicyKey]:guestHubLinkPolicySchema,
   [guestHubPresentationPolicyKey]:guestHubPresentationPolicySchema,
+  [guestHubPropertyInformationKey]: guestHubStoredPropertyInformationSchema,
   [guestHubProfilePolicyKey]:guestHubProfilePolicySchema,
   [guestHubStayDetailsPolicyKey]:guestHubStayDetailsPolicySchema,
   [guestHubIdentityDocumentPolicyKey]:guestHubIdentityDocumentPolicySchema,
   [guestHubHouseRulesPolicyKey]:guestHubHouseRulesPolicySchema,
   [guestHubAgreementPolicyKey]:guestHubAgreementPolicySchema,
+  [guestHubServiceOrderPolicyKey]:guestHubServiceOrderPolicySchema,
+  [guestHubCheckInPolicyKey]: guestHubCheckInPolicySchema,
+  [guestHubLinkDeliveryPolicyKey]:guestHubLinkDeliveryPolicySchema,
   [guestHubVerificationPolicyKey]:guestHubVerificationPolicySchema,
   [onboardingOwnerPackageContentKey]:onboardingOwnerPackageContentSchema,
   [leadPipelinePolicyKey]:leadPipelinePolicySchema,
@@ -376,18 +407,20 @@ export const configRuleSchemas = {
   "inventory.minimums": inventoryMinimumsSchema,
   "ops.workflows": workflowCatalogSchema,
   "ops.task_policy": operationPolicySchema,
+  [assetWarrantyPolicyKey]: assetWarrantyPolicySchema,
   "ops.recurring_tasks": recurringTasksSchema,
   "ops.checklists": checklistCatalogSchema,
   "services.pricing": servicePricingSchema,
   [serviceOrderPolicyKey]:serviceOrderPolicySchema,
   "finance.tax": taxRuleSchema,
   "ops.operating_rules": operatingRulesSchema,
+  [maintenanceSlaPolicyKey]: maintenanceSlaPolicySchema,
   "ops.mid_stay_threshold": midStayThresholdSchema,
   [reservationTaskTemplatesConfigKey]: reservationTaskConfigSchema,
   "feature_flag": featureFlagConfigSchema
 } as const satisfies Record<string, z.ZodType>;
 
-export type ConfigRuleKey = keyof typeof configRuleSchemas | `feature_flag.${string}` | `automation.rule.${string}` | `operations.laundry_pricing.supplier.${string}`;
+export type ConfigRuleKey = keyof typeof configRuleSchemas | `feature_flag.${string}` | `automation.rule.${string}` | `operations.laundry_pricing.supplier.${string}` | `finance.supplier_price_list.${string}`;
 export type CommissionRuleValue = z.infer<typeof commissionRuleValueSchema>;
 export type AgreementNoticeConfig = z.infer<typeof agreementNoticeConfigSchema>;
 export type AgreementResponsibilitiesConfig = z.infer<typeof agreementResponsibilitiesConfigSchema>;
@@ -398,6 +431,7 @@ export type FeatureFlagConfig = z.infer<typeof featureFlagConfigSchema>;
 export type PayoutScheduleConfig = z.infer<typeof payoutScheduleConfigSchema>;
 
 export function schemaForConfigKey(key: string): z.ZodType | null {
+  if (supplierPriceListSupplierId(key)) return supplierPriceListPolicySchema;
   if(laundryPricingSupplierId(key))return laundrySupplierPricePolicySchema;
   if (/^automation\.rule\.[a-z][a-z0-9_.-]{0,99}$/u.test(key)) return automationRuleSchema;
   if (key.startsWith("feature_flag.")) {
