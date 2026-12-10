@@ -1946,6 +1946,9 @@ describe("PostgreSQL baseline", () => {
     expect(await withTenant(runner, bootstrapOrganizationId, tx => tx.userAccount.count({ where: { personId: stalePerson.id } }))).toBe(0);
     const invalidInput = { email: invitedEmail, recoveryCode: "invalid-recovery-code", newPassword: "rejected recovery password" };
     await expect(recoverPassword(invalidInput, { db: runner, ipAddress: "ntf01-invalid" })).rejects.toThrow("Recovery code is invalid");
+    const unknownAddress = `unknown-recovery-${randomUUID()}@example.test`;
+    await expect(recoverPassword({ ...invalidInput, email: unknownAddress }, { db: runner, ipAddress: "ntf01-invalid" }))
+      .rejects.toThrow(new IdentityConflictError("Recovery code is invalid"));
     const expired = await issueRecoveryCode(ctx, account.id, { db: runner, requestId: "ntf01-expired" });
     await withTenant(runner, bootstrapOrganizationId, async tx => {
       const audit = await tx.auditLog.findFirstOrThrow({ where: { requestId: "ntf01-expired", action: "identity.recovery_code.issue" } });
@@ -1989,7 +1992,8 @@ describe("PostgreSQL baseline", () => {
       expect((await tx.userAccount.findFirstOrThrow({ where: { id: account.id } })).status).toBe("DEACTIVATED");
     });
     await expect(recoverPassword({ email: invitedEmail, recoveryCode: offboardCode,
-      newPassword: "must not reactivate offboarded account" }, { db: runner })).rejects.toThrow();
+      newPassword: "must not reactivate offboarded account" }, { db: runner }))
+      .rejects.toThrow(new IdentityConflictError("Recovery code is invalid"));
   });
 
   it("supports password MFA challenges with atomic consumption and tenant isolation", async () => {

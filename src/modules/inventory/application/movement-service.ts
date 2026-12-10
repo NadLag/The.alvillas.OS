@@ -91,6 +91,11 @@ export async function inventoryMovementSourceBatchInTransaction(actor:AccountAct
  return Promise.all(ids.map(id=>sources(actor,context,id,locations,reservations,writing,heads)));
 }
 export const verifyInventoryMovementSourcesInTransaction=verifySources;
+/** Compound commands take and compare their own movement snapshots. */
+export async function previewInventoryMovementInTransaction(actor:AccountActorContext,tx:TenantTransaction,raw:unknown){
+ const draft=inventoryMovementRequestSchema.parse(raw);
+ return review(draft,await prepare(actor,tx,draft));
+}
 export async function previewInventoryMovement(actor:AccountActorContext,raw:unknown,deps:Dependencies={}){
  const draft=inventoryMovementRequestSchema.parse(raw);return withTenant(deps.db??prisma,actor.organizationId,async tx=>{const before=await prepare(actor,tx,draft),after=await prepare(actor,tx,draft);if(before.reviewFingerprint!==after.reviewFingerprint)throw new InventoryCatalogConflictError();return review(draft,after);});
 }

@@ -4,13 +4,14 @@ import { useActionState, useMemo, useState, type FormEvent, type SelectHTMLAttri
 import { z } from "zod";
 import { useServerActionValidation, useZodForm } from "@/design-system/forms";
 import { appLocales, compactLocaleLabels } from "@/i18n/routing";
-import type { CoreFormState } from "@/modules/core/application/core-actions";
+import type { CoreFormState, PropertyHouseRulesFormState } from "@/modules/core/application/core-actions";
 import {
   amendManagementAgreementAction,
   createManagementAgreementAction,
   createOwnerAction,
   createPropertyAction,
   transitionPropertyLifecycleAction,
+  updatePropertyHouseRulesAction,
   updatePropertyOnboardingHeadlineAction,
   updatePropertyOperatingProfileAction,
   updatePropertyOwnershipAction,
@@ -25,6 +26,7 @@ import {
   type PropertyOperatingCadence,
   type PropertyOperatingProfileSummary
 } from "@/modules/core/domain/owner-property";
+import { propertyHouseRuleMaximumLength, propertyHouseRulesMaximumCount } from "@/platform/config/property-house-rules";
 
 type FormLabels = {
   saving: string;
@@ -1305,6 +1307,38 @@ export function PropertyOnboardingHeadlineForm({
       <button type="submit" className="secondary-button" disabled={pending}>
         {pending ? labels.saving : labels.save}
       </button>
+    </form>
+  );
+}
+
+export function PropertyHouseRulesForm({ locale, propertyId, houseRules, labels }: LocalizedFormProps<FormLabels & {
+  rules: string; instructions: string; reason: string; save: string; saved: string; sourceChanged: string;
+}> & { propertyId: string; houseRules: string[] }) {
+  const initial: PropertyHouseRulesFormState = { status: "idle" };
+  const [state, formAction, pending] = useActionState(updatePropertyHouseRulesAction.bind(null, locale, propertyId, houseRules), initial);
+  const [rules, setRules] = useState(houseRules.join("\n"));
+  const [reason, setReason] = useState("");
+  const message = state.status === "success" ? labels.saved : state.sourceChanged ? labels.sourceChanged : messageForState(state, labels);
+
+  return (
+    <form action={formAction} className="resource-form property-house-rules-form" data-testid="property-house-rules-form">
+      <label className="field">
+        <span>{labels.rules}</span>
+        <textarea name="rules" dir="auto" rows={5} value={rules} onChange={event => setRules(event.target.value)}
+          maxLength={propertyHouseRulesMaximumCount * (propertyHouseRuleMaximumLength + 2)}
+          aria-describedby="property-house-rules-instructions" />
+      </label>
+      <p id="property-house-rules-instructions" className="field-hint">{labels.instructions}</p>
+      <label className="field">
+        <span>{labels.reason}</span>
+        <input name="reason" dir="auto" required minLength={6} maxLength={500} value={reason} onChange={event => setReason(event.target.value)} />
+      </label>
+      {message ? (
+        <p className={state.status === "success" ? "form-success" : "form-error"} role={state.status === "success" ? "status" : "alert"}>
+          {message}
+        </p>
+      ) : null}
+      <button type="submit" className="secondary-button" disabled={pending}>{pending ? labels.saving : labels.save}</button>
     </form>
   );
 }

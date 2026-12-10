@@ -7,6 +7,17 @@ export class OnboardingActivationRepository{
  async lock(id:string){await this.tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId+":onboarding:activation:"+id},0))`);}
  /** Separate control lock: canonical effect transactions keep their existing independent commit boundaries. */
  async lockExecution(id:string){await this.tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId+":onboarding:activation-execution:"+id},0))`);}
+ /** The continuation guard compares the serialized JavaScript Date with the exact transaction start. */
+ async continuationClock(): Promise<Date> {
+  const [row] = await this.tx.$queryRaw<Array<{ now: Date }>>`
+   WITH boundary AS MATERIALIZED (
+     SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM (
+       date_trunc('milliseconds', transaction_timestamp()) + interval '1 millisecond' - clock_timestamp()
+     ))))
+   )
+   SELECT date_trunc('milliseconds', clock_timestamp()) AS now FROM boundary`;
+  return row.now;
+ }
  eventById(activationId:string,id:string){return this.tx.propertyOnboardingActivationEvent.findFirst({where:{organizationId:this.organizationId,activationId,id}});}
  recoveryPage(afterId?:string){return this.tx.$queryRaw<Array<{activationId:string;outboxEventId:string}>>(Prisma.sql`
   SELECT r.id AS "activationId",source.id AS "outboxEventId" FROM property_onboarding_activation_request r

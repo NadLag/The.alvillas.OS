@@ -20,7 +20,13 @@ async function advance(flow:Flow,toStage:LeadStageDraft["toStage"],releaseBlocke
  const{page,db,f,locale,pipeline,references}=flow,before=await withTenant(db,bootstrapOrganizationId,tx=>tx.leadStageRevision.findFirst({where:{leadId:f.lead.id},orderBy:{number:"desc"}})),edge=pipeline.transitions.find(edge=>edge.from===(before?.toStage??"NEW")&&edge.to===toStage);expect(edge).toBeTruthy();if(!edge)throw Error("Actual approved transition required");
  const editor=page.getByTestId("lead-stage-editor");await editor.locator('select[name="nextStage"]').selectOption(toStage);
  for(const kind of leadPipelineEvidenceKinds.filter(kind=>edge.evidence.includes(kind))){
-  await editor.getByTestId("lead-stage-find-evidence").click();const choices=editor.getByTestId("lead-stage-evidence-choices");await expect(choices).toBeVisible();
+  const [evidence] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === "/api/crm/leads/stages/evidence" &&
+      response.request().method() === "POST", { timeout: 20_000 }),
+    editor.getByTestId("lead-stage-find-evidence").click(),
+  ]);
+  expect(evidence.status()).toBe(200);
+  const choices=editor.getByTestId("lead-stage-evidence-choices");await expect(choices).toBeVisible();
   if(kind==="ONBOARDING_RELEASE"){expect(releaseBlocked).toBe(true);await expect(choices).toContainText(messages[locale].LeadWorkspace.evidence.onboardingRequired);await expect(editor.getByRole("button",{name:messages[locale].LeadWorkspace.advanceStage,exact:true})).toBeDisabled();expect(await withTenant(db,bootstrapOrganizationId,tx=>tx.leadStageRevision.count({where:{leadId:f.lead.id,toStage:"GO_LIVE"}}))).toBe(0);return before!.id;}
   if(kind==="PROPOSAL_VERSION"||kind==="CONTRACT_VERSION"||kind==="SIGNATURE_SENT"){await choices.getByTestId("lead-stage-evidence-choice").first().click();await expect(choices.getByTestId("lead-stage-evidence-choice")).toHaveCount(1);}
   await choices.getByTestId("lead-stage-evidence-choice").first().click();await expect(editor.getByTestId("lead-stage-evidence-choices")).toHaveCount(0);

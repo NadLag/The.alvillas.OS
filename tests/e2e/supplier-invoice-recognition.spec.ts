@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type BrowserContext, type Locator, type Request } from "@playwright/test";
 import { z } from "zod";
 import { withTenant } from "@/platform/db/tenant";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
@@ -12,7 +12,7 @@ import { executeSupplierInvoiceRecognitionReference } from "@/modules/finance/ap
 import { localClockLabel } from "@/platform/time/local-instant";
 import { formatCurrencyAmount } from "@/i18n/format";
 import { openFieldFixture } from "./support/field-fixture";
-import { forwardBrowserPostOnce } from "./support/forward-browser-post";
+import { forwardBrowserPostOnce, postBrowserActionOnce } from "./support/forward-browser-post";
 import en from "../../messages/en.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
 import ar from "../../messages/ar.json" with { type: "json" };
@@ -20,6 +20,14 @@ import ar from "../../messages/ar.json" with { type: "json" };
 async function choose(picker: Locator, label: string) {
   await picker.fill(label); await expect(picker.locator("..").getByRole("option")).toHaveCount(1);
   await picker.press("ArrowDown"); await picker.press("Enter"); await expect(picker).toHaveValue(label);
+}
+
+function replayAction(context: BrowserContext, request: Request) {
+  return postBrowserActionOnce(context, request, {
+    "content-type": request.headers()["content-type"],
+    "next-action": request.headers()["next-action"],
+    origin: new URL(request.url()).origin
+  });
 }
 test.use({ timezoneId: "America/Denver", actionTimeout: 30000, navigationTimeout: 60000 });
 for (const locale of ["en", "fr", "ar"] as const) test(`Native approved invoice recording, payments and claim reversal retain exact history and financial privacy in ${locale}`, async ({ page, browser }, info) => {
@@ -136,7 +144,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native approved invoice 
     await page.screenshot({ path: info.outputPath(`supplier-payment-${locale}.png`), fullPage: true }); await page.evaluate(() => document.documentElement.style.fontSize = "");
     let losePayment = true, markPaymentLost!: () => void; const paymentLost = new Promise<void>(resolve => { markPaymentLost = resolve; });
     await page.route(target, async route => {
-      if (losePayment && route.request().method() === "POST" && route.request().postData()?.includes(paymentReason)) { losePayment = false; await route.fetch(); await route.abort("failed"); markPaymentLost(); }
+      if (losePayment && route.request().method() === "POST" && route.request().postData()?.includes(paymentReason)) { losePayment = false; expect(await forwardBrowserPostOnce(route.request())).toBe(200); await route.abort("failed"); markPaymentLost(); }
       else await route.continue();
     });
     const capturedPayment = page.waitForRequest(candidate => candidate.method() === "POST" && Boolean(candidate.headers()["next-action"]) && Boolean(candidate.postData()?.includes(paymentReason)));
@@ -149,12 +157,11 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native approved invoice 
     const reversalPanel = page.getByTestId("supplier-claim-reversal");
     await expect(reversalPanel.getByTestId("supplier-claim-reversal-form")).toHaveCount(0);
     await expect(reversalPanel).toContainText(messages.reversal.paymentsActive);
-    const paymentHeaders = { "content-type": paymentRequest.headers()["content-type"], "next-action": paymentRequest.headers()["next-action"] };
-    for (const response of await Promise.all(Array.from({ length: 4 }, () => page.request.post(paymentRequest.url(), { headers: paymentHeaders, data: paymentRequest.postDataBuffer()! })))) expect(await response.text()).toContain('"idempotent":true');
-    expect(await (await anonymous.request.post(paymentRequest.url(), { headers: paymentHeaders, data: paymentRequest.postDataBuffer()! })).text()).toContain('"code":"forbidden"');
+    for (const response of await Promise.all(Array.from({ length: 4 }, () => replayAction(page.context(), paymentRequest)))) expect(await response.text()).toContain('"idempotent":true');
+    expect(await (await replayAction(anonymous, paymentRequest)).text()).toContain('"code":"forbidden"');
     const voidReason = "Reverse the actual native supplier payment " + suffix; await payments.getByTestId("supplier-payment-void-reason").fill(voidReason); let loseVoid = true, markVoidLost!: () => void;
     const voidLost = new Promise<void>(resolve => { markVoidLost = resolve; });
-    await page.route(target, async route => { if (loseVoid && route.request().method() === "POST" && route.request().postData()?.includes(voidReason)) { loseVoid = false; await route.fetch(); await route.abort("failed"); markVoidLost(); } else await route.continue(); });
+    await page.route(target, async route => { if (loseVoid && route.request().method() === "POST" && route.request().postData()?.includes(voidReason)) { loseVoid = false; expect(await forwardBrowserPostOnce(route.request())).toBe(200); await route.abort("failed"); markVoidLost(); } else await route.continue(); });
     await payments.getByTestId("supplier-payment-void").click(); await voidLost; await expect(payments.getByTestId("supplier-payment-retry")).toBeVisible(); await payments.getByTestId("supplier-payment-retry").click();
     await expect(payments.getByTestId("supplier-payment-history")).toContainText(messages.payment.reversed); await expect(payments.getByTestId("supplier-payment-void")).toHaveCount(0);
     await expect(payments.getByTestId("supplier-payment-retry")).toHaveCount(0); await expect(payments.getByTestId("supplier-payment-refresh")).toBeEnabled(); await page.unroute(target);
@@ -179,7 +186,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native approved invoice 
     await page.screenshot({ path: info.outputPath(`supplier-claim-reversal-${locale}.png`), fullPage: true }); await page.evaluate(() => document.documentElement.style.fontSize = "");
     let loseClaim = true, markClaimLost!: () => void; const claimLost = new Promise<void>(resolve => { markClaimLost = resolve; });
     await page.route(target, async route => {
-      if (loseClaim && route.request().method() === "POST" && route.request().postData()?.includes(claimReason)) { loseClaim = false; await route.fetch(); await route.abort("failed"); markClaimLost(); }
+      if (loseClaim && route.request().method() === "POST" && route.request().postData()?.includes(claimReason)) { loseClaim = false; expect(await forwardBrowserPostOnce(route.request())).toBe(200); await route.abort("failed"); markClaimLost(); }
       else await route.continue();
     });
     const capturedClaim = page.waitForRequest(candidate => candidate.method() === "POST" && Boolean(candidate.headers()["next-action"]) && Boolean(candidate.postData()?.includes(claimReason)));
@@ -194,9 +201,8 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native approved invoice 
       expect(await tx.financialTransaction.count({ where: { reversesTransactionId: { in: originals.map(original => original.id) } } })).toBe(0);
       return requests[0];
     });
-    const claimHeaders = { "content-type": claimActionRequest.headers()["content-type"], "next-action": claimActionRequest.headers()["next-action"] };
-    for (const response of await Promise.all(Array.from({ length: 4 }, () => page.request.post(claimActionRequest.url(), { headers: claimHeaders, data: claimActionRequest.postDataBuffer()! })))) expect(await response.text()).toContain('"idempotent":true');
-    expect(await (await anonymous.request.post(claimActionRequest.url(), { headers: claimHeaders, data: claimActionRequest.postDataBuffer()! })).text()).toContain('"code":"forbidden"');
+    for (const response of await Promise.all(Array.from({ length: 4 }, () => replayAction(page.context(), claimActionRequest)))) expect(await response.text()).toContain('"idempotent":true');
+    expect(await (await replayAction(anonymous, claimActionRequest)).text()).toContain('"code":"forbidden"');
     const claimEvent = await withTenant(f.db, f.organizationId, tx => tx.outboxEvent.findFirstOrThrow({ where: { type: "SupplierInvoiceReversalRequested", payload: { path: ["requestId"], equals: claimRequest.id } } }));
     const claimReference = { organizationId: f.organizationId, outboxEventId: claimEvent.id };
     expect(await executeSupplierInvoiceRecognitionReference(claimReference, { db: f.db, eventType: claimEvent.type })).toMatchObject({ state: "SUCCEEDED", idempotent: false });
@@ -211,9 +217,8 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native approved invoice 
       expect(await tx.financialTransaction.findMany({ where: { id: { in: originals.map(original => original.id) } }, include: { postings: true } })).toEqual(originals);
       expect(await tx.auditLog.count({ where: { action: "finance.supplier_invoice.reversed", resourceId: id } })).toBe(1);
     });
-    const headers = { "content-type": request.headers()["content-type"], "next-action": request.headers()["next-action"] };
     expect(await (await anonymous.request.get(url)).text()).not.toContain(purpose);
-    expect(await (await anonymous.request.post(request.url(), { headers, data: request.postDataBuffer()! })).text()).toContain('"code":"forbidden"');
+    expect(await (await replayAction(anonymous, request)).text()).toContain('"code":"forbidden"');
     await withTenant(f.db, f.organizationId, async tx => {
       const role = await tx.role.create({ data: { organizationId: f.organizationId, key: "invoice_header_only_" + suffix, name: "Actual independent invoice header viewer" } });
       const permissions = await tx.permission.findMany({ where: { organizationId: f.organizationId, NOT: { key: { startsWith: "financial_transaction:" } } } });
@@ -226,10 +231,10 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native approved invoice 
     await expect(payments.getByTestId("supplier-payment-outstanding")).toHaveCount(0); await expect(payments.getByTestId("supplier-payment-history")).toHaveCount(0);
     await reversalPanel.getByTestId("supplier-claim-reversal-refresh").click(); await expect(reversalPanel.getByTestId("supplier-claim-reversal-error")).toHaveText(messages.forbidden);
     await expect(reversalPanel.getByTestId("supplier-claim-reversal-history")).toHaveCount(0); await expect(reversalPanel.getByTestId("supplier-claim-reversal-state")).toHaveCount(0);
-    expect(await (await page.request.post(claimActionRequest.url(), { headers: claimHeaders, data: claimActionRequest.postDataBuffer()! })).text()).toContain('"code":"forbidden"');
-    expect(await (await page.request.post(paymentRequest.url(), { headers: paymentHeaders, data: paymentRequest.postDataBuffer()! })).text()).toContain('"code":"forbidden"');
+    expect(await (await replayAction(page.context(), claimActionRequest)).text()).toContain('"code":"forbidden"');
+    expect(await (await replayAction(page.context(), paymentRequest)).text()).toContain('"code":"forbidden"');
     await page.reload(); await expect(page.getByTestId("invoice-purpose-detail")).toHaveText(purpose); await expect(page.getByTestId("invoice-recognition")).toHaveCount(0);
-    expect(await (await page.request.post(request.url(), { headers, data: request.postDataBuffer()! })).text()).toContain('"code":"forbidden"');
+    expect(await (await replayAction(page.context(), request)).text()).toContain('"code":"forbidden"');
     await withTenant(f.db, f.organizationId, async tx => {
       const recognition = await tx.supplierInvoiceRecognition.findFirstOrThrow({ where: { invoiceId: id }, include: { lines: { include: { periodAdjustment: true, transaction: { include: { postings: { include: { ledgerAccount: true } } } } } } } });
       expect(recognition.lines).toHaveLength(1); const postings = recognition.lines[0].transaction.postings;

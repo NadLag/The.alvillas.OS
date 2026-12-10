@@ -3,6 +3,8 @@ import {Prisma,PrismaClient} from "@prisma/client";
 import {beforeAll,afterAll,describe,it,expect} from "vitest";
 import {withTenant,type TenantTransaction,type TenantTransactionRunner} from "@/platform/db/tenant";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
+import {authContextForAccount} from "@/platform/authz/account-context";
+import {CoreAuthorizationError,PropertyHouseRulesConflictError,updatePropertyHouseRules} from "@/modules/core/application/core-service";
 import {reviewGuestHubIssue,issueGuestHubLink,reviewGuestHubRevocation,revokeGuestHubLink} from "@/modules/guest-hub/application/guest-hub-service";
 import {visitGuestHubLink} from "@/modules/guest-hub/application/guest-hub-visit";
 import {readGuestHubWorkspace} from "@/modules/guest-hub/application/guest-hub-workspace";
@@ -39,7 +41,42 @@ describe("actual source-bound native house-rules acceptance",()=>{
  it("recovers and replays the original acceptance without accepting an altered locale, review or unchecked statement",async()=>{const c=await fresh(),input=await submission(c),saved=await acceptGuestHubHouseRules(c.capability,input,c.visit);expect(await acceptGuestHubHouseRules(c.capability,input,c.visit)).toMatchObject({id:saved.id,replayed:true});expect(await recoverGuestHubHouseRules(c.capability,{idempotencyKey:input.idempotencyKey},c.visit)).toMatchObject({id:saved.id,recorded:true,currentEdition:true});await expect(acceptGuestHubHouseRules(c.capability,{...input,locale:"en"},c.visit)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);await expect(acceptGuestHubHouseRules(c.capability,{...input,reviewFingerprint:input.reviewFingerprint.slice(0,-2)+"AA"},c.visit)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);expect(()=>acceptGuestHubHouseRules(c.capability,{...input,acknowledged:false},c.visit)).toThrow();expect(await recoverGuestHubHouseRules(c.capability,{idempotencyKey:randomUUID()},c.visit)).toMatchObject({recorded:false});});
  it("requires a complete approved English fallback and records Arabic as the requested language",async()=>{const original=await fresh({},false),content=original.f.houseRulesPolicy.approved_content!;delete content.rules[0].ar;await policy(original,{approved_content:content});await grant(original.f,original.link.id);const input=await submission(original,"ar"),saved=await acceptGuestHubHouseRules(original.capability,input,original.visit);expect(saved).toMatchObject({requestedLocale:"ar",displayedLocale:"en"});const row=await withTenant(db,original.f.organizationId,tx=>tx.guestHubHouseRulesAcceptance.findUniqueOrThrow({where:{id:saved.id}}));expect(decryptGuestHubHouseRules(row.encryptedPayload,guestHubHouseRulesAcceptanceBinding(row),env).content.rules).toEqual(content.rules.map(rule=>rule.en));});
  it("recognizes a recorded edition across original links and prevents duplicate acceptance with a new nonce",async()=>{const c=await fresh(),saved=await acceptGuestHubHouseRules(c.capability,await submission(c),c.visit),other=await issue(c.f);await grant(c.f,other.id);const capability={token:other.token};expect((await viewGuestHubHouseRules(capability,c.visit)).currentAcceptance?.id).toBe(saved.id);await expect(reviewGuestHubHouseRules(capability,{idempotencyKey:randomUUID(),locale:"fr",acknowledged:true},c.visit)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);expect(await recoverGuestHubHouseRules(capability,{idempotencyKey:saved.idempotencyKey},c.visit)).toMatchObject({recorded:false});});
- it("closes changed canonical rules until newly approved wording and a fresh grant, preserving the old receipt as a previous edition",async()=>{const c=await fresh(),input=await submission(c),saved=await acceptGuestHubHouseRules(c.capability,input,c.visit),content=structuredClone(c.f.houseRulesPolicy.approved_content!);content.source_rules.reverse();content.rules.reverse();await withTenant(db,c.f.organizationId,tx=>tx.propertyOnboardingProfile.updateMany({where:{propertyId:c.f.property.id},data:{houseRules:content.source_rules}}));await expect(viewGuestHubHouseRules(c.capability,c.visit)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);await policy(c,{approved_content:content});await expect(viewGuestHubHouseRules(c.capability,c.visit)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);await grant(c.f,c.link.id);expect((await viewGuestHubHouseRules(c.capability,c.visit)).currentAcceptance).toBeNull();expect(await recoverGuestHubHouseRules(c.capability,{idempotencyKey:input.idempotencyKey},c.visit)).toMatchObject({id:saved.id,currentEdition:false});const next=await acceptGuestHubHouseRules(c.capability,await submission(c),c.visit);expect(next.version).toBe(2);expect(next.editionFingerprint).not.toBe(saved.editionFingerprint);const row=await withTenant(db,c.f.organizationId,tx=>tx.guestHubHouseRulesAcceptance.findUniqueOrThrow({where:{id:next.id}}));expect(row.previousId).toBe(saved.id);});
+ it("closes changed canonical rules until newly approved wording and a fresh grant, preserving the old receipt as a previous edition",async()=>{
+  const c=await fresh(),input=await submission(c),saved=await acceptGuestHubHouseRules(c.capability,input,c.visit);
+  const content=structuredClone(c.f.houseRulesPolicy.approved_content!);
+  const expectedRules=content.source_rules.slice();
+  content.source_rules.reverse();
+  content.rules.reverse();
+  const {organizationId,property,account,person}=c.f;
+  const amendment={propertyId:property.id,expectedRules,rules:content.source_rules,reason:"Resequence the original synthetic house rules"};
+  const core={db,requestId:randomUUID(),ipAddress:null};
+  await expect(updatePropertyHouseRules(c.f.ctx,amendment,core)).rejects.toBeInstanceOf(CoreAuthorizationError);
+  await withTenant(db,organizationId,async tx=>{
+   const permission=await tx.permission.findFirstOrThrow({where:{organizationId,key:"property:edit"}});
+   const role=await tx.role.create({data:{organizationId,key:"house_rules_editor_"+randomUUID(),name:"Scoped synthetic property rules editor"}});
+   await tx.rolePermission.create({data:{organizationId,roleId:role.id,permissionId:permission.id}});
+   await tx.roleAssignment.create({data:{organizationId,userAccountId:account.id,personId:person.id,roleId:role.id,
+    scopeType:"property",scopeId:property.id,validFrom:new Date("2020-01-01")}});
+  });
+  const editor={...c.f.ctx,authContext:{...await authContextForAccount(organizationId,account.id,{db}),personId:person.id}};
+  await updatePropertyHouseRules(editor,amendment,core);
+  await expect(updatePropertyHouseRules(editor,amendment,core)).rejects.toBeInstanceOf(PropertyHouseRulesConflictError);
+  const audits=await withTenant(db,organizationId,tx=>tx.auditLog.findMany({where:{organizationId,resourceId:property.id,action:"property.house_rules.update"}}));
+  expect(audits).toHaveLength(1);
+  expect(audits[0]).toMatchObject({actorId:account.id,propertyScopeId:property.id,before:{houseRules:expectedRules},
+   after:{houseRules:content.source_rules},reason:amendment.reason});
+  await expect(viewGuestHubHouseRules(c.capability,c.visit)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);
+  await policy(c,{approved_content:content});
+  await expect(viewGuestHubHouseRules(c.capability,c.visit)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);
+  await grant(c.f,c.link.id);
+  expect((await viewGuestHubHouseRules(c.capability,c.visit)).currentAcceptance).toBeNull();
+  expect(await recoverGuestHubHouseRules(c.capability,{idempotencyKey:input.idempotencyKey},c.visit)).toMatchObject({id:saved.id,currentEdition:false});
+  const next=await acceptGuestHubHouseRules(c.capability,await submission(c),c.visit);
+  expect(next.version).toBe(2);
+  expect(next.editionFingerprint).not.toBe(saved.editionFingerprint);
+  const row=await withTenant(db,organizationId,tx=>tx.guestHubHouseRulesAcceptance.findUniqueOrThrow({where:{id:next.id}}));
+  expect(row.previousId).toBe(saved.id);
+ });
  it("fences a reviewed statement against changed acknowledgement wording",async()=>{const c=await fresh(),input=await submission(c),content=structuredClone(c.f.houseRulesPolicy.approved_content!);content.acceptanceStatement.fr+=" Changed owned statement";await policy(c,{approved_content:content});await expect(acceptGuestHubHouseRules(c.capability,input,c.visit)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);expect((await visitGuestHubLink(c.capability,c.visit)).home.houseRulesAvailable).toBeUndefined();});
  it("intersects captured and current submission budgets without changing the edition",async()=>{const c=await fresh({submissions:{requests:1,window_seconds:3600}}),input=await submission(c),saved=await acceptGuestHubHouseRules(c.capability,input,c.visit);await policy(c,{submissions:{requests:100,window_seconds:3600}});expect((await viewGuestHubHouseRules(c.capability,c.visit)).editionFingerprint).toBe(saved.editionFingerprint);await expect(acceptGuestHubHouseRules(c.capability,input,c.visit)).rejects.toBeInstanceOf(GuestHubRateLimitError);});
  it("requires the original grantor's still-current source and house-rules authority",async()=>{const c=await fresh(),workspace=await readGuestHubWorkspace(c.f.ctx,{reservationId:c.f.reservation.id},deps());expect(workspace.items.find(row=>row.id===c.link.id)?.canManageHouseRules).toBe(true);await withTenant(db,c.f.organizationId,tx=>tx.roleAssignment.update({where:{id:c.f.grants["guest_hub_house_rules:create"]},data:{archivedAt:new Date()}}));await expect(viewGuestHubHouseRules(c.capability,c.visit)).rejects.toBeInstanceOf(GuestHubInvalidLinkError);expect((await visitGuestHubLink(c.capability,c.visit)).home.houseRulesAvailable).toBeUndefined();});
