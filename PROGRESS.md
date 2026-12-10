@@ -362,4 +362,4 @@ F-QA-02 | TODO |
 F-QA-03 | TODO |
 F-QA-04 | TODO |
 F-QA-05 | DONE | PR #386 published role-specific English, French and Arabic training guides. All three protected staging exercises passed on exact main 930ae4c1605b48cc1f5a5308f6b7e32d4d31a8ea in run 48395302567. Field completed one offline operation and retained one attributed server completion before training access was revoked. Office verified original restricted receipt bytes, Today tasks and the recorded owner decision in all three locales. Owner verified the original statement, balance, payout status, CSV exports and denial of an unrelated property in all three locales. Training receipts retained privately.
-F-QA-06 | TODO |
+F-QA-06 | IN-PROGRESS | Public keyboard navigation passed in EN, FR and AR at 360 and 1440 px on the actual local Website with zero axe violations. The isolated assessment component returned focus to missing contact or channel input and moved it to the accepted confirmation in all three languages. Full regression, staged review and manual assistive-technology acceptance remain required.

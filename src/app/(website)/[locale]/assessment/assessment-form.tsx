@@ -46,12 +46,15 @@ export function AssessmentForm({ form, labels }: { form: FormConfig; labels: Rec
       notes: textValue(data, "notes"),
     };
     const sourceKey = form.sources.length === 1 ? form.sources[0].key : textValue(data, "sourceKey");
-    const requiresContact = contactEither && !fields.phone && !fields.email;
-    if (requiresContact || (required("currentOtaKeys") && !currentOtaKeys.length) ||
-      !sourceKey || data.get("acknowledge") !== "on") {
+    const invalidControl = [
+      { invalid: contactEither && !fields.phone && !fields.email, selector: 'input[name="email"]' },
+      { invalid: !sourceKey, selector: 'select[name="sourceKey"]' },
+      { invalid: required("currentOtaKeys") && !currentOtaKeys.length, selector: 'input[name="currentOtaKeys"]' },
+      { invalid: data.get("acknowledge") !== "on", selector: 'input[name="acknowledge"]' },
+    ].find(field => field.invalid);
+    if (invalidControl) {
       setStatus("validation");
-      const email = event.currentTarget.elements.namedItem("email");
-      if (requiresContact && email instanceof HTMLInputElement) email.focus();
+      event.currentTarget.querySelector<HTMLElement>(invalidControl.selector)?.focus();
       return;
     }
     setStatus("sending");
