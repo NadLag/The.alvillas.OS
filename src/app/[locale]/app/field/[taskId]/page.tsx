@@ -21,6 +21,7 @@ import {
 import { localizedTaskTitle } from "@/modules/reservations/domain/reservation-task";
 import { FieldTaskCompletionForm } from "@/modules/reservations/ui/reservation-forms";
 import { auth } from "@/platform/auth/session";
+import { formatDate } from "@/i18n/format";
 import { routing, type AppLocale } from "@/i18n/routing";
 import { whatsappComposerPath } from "@/platform/notifications/whatsapp-path";
 
@@ -81,7 +82,7 @@ export default async function FieldTaskPage({
       />
 
       <p data-testid="field-task-address">{task.propertyAddress}</p>
-      <p data-testid="field-task-due">{cache("dueDate", { date: task.dueDate.toISOString().slice(0, 10), timezone: task.propertyTimezone })}</p>
+      <p data-testid="field-task-due">{cache("dueDate", { date: formatDate(appLocale, task.dueDate, { timeZone: "UTC" }), timezone: task.propertyTimezone })}</p>
       <FieldLanguage locale={appLocale} path={`/app/field/${task.id}`} />
       <TransferTask locale={appLocale} taskId={task.id} scope={`${ctx.organizationId}.${ctx.actorId}`}/><GroceryTask locale={appLocale} taskId={task.id} scope={`${ctx.organizationId}.${ctx.actorId}`}/><FieldPwa organizationId={ctx.organizationId} userId={ctx.actorId} />
       <FieldTaskCompletionForm

@@ -18,8 +18,10 @@ test("Field checklist progress and language preserve unsaved and queued work", a
   const finish = page.getByTestId("field-task-complete"), save = form.locator('button[data-progress="true"]');
   const note = form.locator('textarea[name="note"]'), language = page.getByTestId("field-language");
   const label = (locale: "en" | "fr" | "ar", done: number) => ({ en, fr, ar }[locale].Operations.manage.progress.replace("{done}", String(done)).replace("{total}", "3"));
-  const due = (locale: "en" | "fr" | "ar") => ({ en, fr, ar }[locale].FieldCache.dueDate
-    .replace("{date}", "2027-04-10").replace("{timezone}", "Africa/Casablanca"));
+  const due = (locale: "en" | "fr" | "ar") => {
+    const calendarDate = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeZone: "UTC" }).format(new Date("2027-04-10"));
+    return ({ en, fr, ar }[locale].FieldCache.dueDate.replace("{date}", calendarDate).replace("{timezone}", "Africa/Casablanca"));
+  };
   try {
     await expect(page.getByTestId("field-task-address")).toHaveText("Test, Marrakech");
     await expect(page.getByTestId("field-task-due")).toHaveText(due("en"));

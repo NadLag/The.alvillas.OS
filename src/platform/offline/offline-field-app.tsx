@@ -9,7 +9,7 @@ import en from "../../../messages/en.json";
 import fr from "../../../messages/fr.json";
 import ar from "../../../messages/ar.json";
 import { EmptyState, FieldShell, ShellHeader } from "@/design-system/shells";
-import { formatDateTime } from "@/i18n/format";
+import { formatDate, formatDateTime } from "@/i18n/format";
 import { localeDirection, type AppLocale } from "@/i18n/routing";
 import type { FieldWorkSnapshot } from "@/modules/reservations/domain/field-pull";
 import { localizedTaskTitle } from "@/modules/reservations/domain/reservation-task";
@@ -137,7 +137,7 @@ function CachedChecklist({ task, scope, locale }: { task: FieldWorkSnapshot; sco
   if (!idempotencyKey) return <p role="status">{cache("preparing")}</p>;
   return <>
     <p data-testid="field-task-address">{task.propertyAddress}</p>
-    <p data-testid="field-task-due">{cache("dueDate", { date: task.dueDate, timezone: task.propertyTimezone })}</p>
+    <p data-testid="field-task-due">{cache("dueDate", { date: formatDate(locale, new Date(task.dueDate), { timeZone: "UTC" }), timezone: task.propertyTimezone })}</p>
     {!task.canEdit ? <p role="status">{cache("readOnly")}</p> : null}
     <CachedChefRecipe task={task} locale={locale} />{task.transferRequest?<TransferDetails locale={locale} transfer={task.transferRequest.transfer} date={task.transferRequest.date} timezone={task.transferRequest.timezone} guests={task.transferRequest.guests}/>:null}{task.groceryRequest?<GroceryItems locale={locale} items={task.groceryRequest.items}/>:null}
     <FieldTaskCompletionForm locale={locale} taskId={task.id} idempotencyKey={idempotencyKey} userId={scope.userId} organizationId={scope.organizationId}
