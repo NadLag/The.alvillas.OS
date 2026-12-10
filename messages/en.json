@@ -945,6 +945,10 @@
       "noOnboardingProfile": "No onboarding profile recorded.",
       "headlineSave": "Save headline",
       "headlineSaved": "Property headline saved.",
+      "houseRulesInstructions": "Enter one rule per line. Changes require a new approved Guest Hub edition.",
+      "houseRulesSave": "Save house rules",
+      "houseRulesSaved": "Property house rules saved.",
+      "houseRulesChanged": "Another edit changed these rules. Copy your draft, reload the property and review the current rules before saving.",
       "photoCount": "Photos",
       "lifecycle": {
         "title": "Property lifecycle",

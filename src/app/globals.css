@@ -1311,6 +1311,11 @@
   margin-block-start: var(--space-7);
 }
 
+.property-house-rules-form .secondary-button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .operating-grid {
   display: grid;
   gap: var(--space-4);

@@ -196,6 +196,13 @@ export const propertyOnboardingHeadlineUpdateSchema = z.object({
   reason: z.string().trim().min(6).max(500)
 }).strict();
 
+export const propertyHouseRulesUpdateSchema = z.object({
+  propertyId: z.uuid(),
+  expectedRules: propertyHouseRulesSchema,
+  rules: propertyHouseRulesSchema,
+  reason: z.string().trim().min(6).max(500)
+}).strict();
+
 export const operatingCadenceSchema = z.enum([
   "NONE",
   "ON_DEMAND",
