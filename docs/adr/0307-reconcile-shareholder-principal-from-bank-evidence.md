@@ -1,0 +1,9 @@
+# ADR 0307. Reconcile shareholder principal from original bank evidence
+
+F-PER-11 permits a versioned organization policy to bind one legal shareholder, private agreement and household to an explicitly approved company bank account and a separate MAD principal liability account. The ledger uses `SHAREHOLDER_LIABILITY` for the 4463 subaccount so that the existing `ALVILLAS_OWN` revenue and operating calculations cannot include principal. The company’s bank cash remains an `ASSET_LOCATION` mapped to the approved 5141 subaccount.
+
+Finance reviews the original private bank line and an effective mapping, then a user other than the bank importer approves it with current journal and reconciliation authority. Approval locks the mapping and liability, checks the source and approved agreement again, and derives available principal from sealed postings. A dated repayment must leave enough principal on its effective date and after later movements. The transaction records the two opposite postings, exact bank match and audit evidence atomically. Approval retries for the same command resolve to the original journal.
+
+Corrections retain the original economic posting dimensions and reference the opposite journal and bank line through separate, immutable audit evidence. This preserves the database’s exact-opposite reversal and audit checks. Personal transfers use the existing explicit link only after verifying the household, live mapping and exact current bank match. They do not initiate a company payment or classify principal as income or expense.
+
+Production activation requires confirmation of the company bank subaccount, legal shareholder and household, opening principal, and signed accountant approval. A production opening balance belongs in approved opening ledger history and must never replace a derived balance.

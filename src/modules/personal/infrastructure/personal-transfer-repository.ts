@@ -4,7 +4,8 @@ import { authorizeOrganizationSource } from "@/platform/authz/organization-autho
 import { authContextForAccountInTransaction } from "@/platform/authz/account-context";
 import { advisoryTransactionLock } from "@/platform/db/advisory-lock-repository";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
-import { businessPersonalTransferPolicyKey, businessPersonalTransferPolicySchema } from "@/platform/ledger/business-personal-transfer-policy";
+import { businessPersonalTransferPolicyKey, businessPersonalTransferPolicySchema, shareholderPrincipalAccountType,
+  shareholderPrincipalApprovalSource, shareholderPrincipalBucket, shareholderPrincipalJournalSource } from "@/platform/ledger/business-personal-transfer-policy";
 import { Money } from "@/platform/money/money";
 import { presentPersonal } from "../domain/household-access";
 import { dayValue } from "../domain/personal-finance";
@@ -78,29 +79,59 @@ export class PersonalTransferRepository {
     });
     const policy = businessPersonalTransferPolicySchema.safeParse(rule?.parsedValue);
     const category = policy.success ? policy.data.categories.find((entry) => entry.category === request.category) : undefined;
-    if (!rule?.createdBy || !category) throw new PersonalConflict();
+    if (!rule?.createdBy || !category || category.principal &&
+      (category.principal.household_id !== this.scope.id || category.principal.currency !== request.currency)) throw new PersonalConflict();
 
     const source = await tx.financialTransaction.findUnique({
       where: { organizationId_id: { organizationId, id: businessTransactionId } },
       select: {
-        sealed: true, occurredAt: true, reversesTransactionId: true,
+        sealed: true, occurredAt: true, reversesTransactionId: true, idempotencyKey: true, createdBy: true,
         reversedByTransactions: { where: { organizationId }, take: 1, select: { id: true } },
         postings: { where: { organizationId }, take: 3,
-          select: { amount: true, currency: true, side: true,
-            ledgerAccount: { select: { organizationId: true, accountType: true, code: true } } } }
+          select: { id: true, amount: true, currency: true, side: true, bucket: true, dimensions: true,
+            ledgerAccount: { select: { id: true, organizationId: true, accountType: true, code: true } } } }
       }
     });
     const cashSide = request.direction === "TO_PERSONAL" ? "CREDIT" : "DEBIT";
     const cash = source?.postings.find((line) => line.ledgerAccount.code === category.cash_account_code
       && line.ledgerAccount.accountType === "ASSET_LOCATION" && line.side === cashSide);
     const opposite = source?.postings.find((line) => line.ledgerAccount.code === category.company_account_code
-      && line.ledgerAccount.accountType === "ALVILLAS_OWN" && line.side !== cashSide);
+      && line.ledgerAccount.accountType === (category.principal ? shareholderPrincipalAccountType : "ALVILLAS_OWN") && line.side !== cashSide);
     if (!source?.sealed || source.reversedByTransactions.length
       || source.postings.length !== 2 || !cash || !opposite
       || source.postings.some((line) => line.ledgerAccount.organizationId !== organizationId
         || !line.amount.eq(request.amount) || line.currency !== request.currency)
       || calendarDateAt(source.occurredAt, "Africa/Casablanca") !== request.effectiveOn.toISOString().slice(0, 10)) {
       throw new PersonalConflict();
+    }
+    if (category.principal) {
+      const witness = shareholderPrincipalJournalSource.safeParse(opposite.dimensions);
+      const bankWitness = shareholderPrincipalJournalSource.safeParse(cash.dimensions);
+      const audit = await tx.auditLog.findFirst({ where: { organizationId, resourceType: "financial_transaction", resourceId: businessTransactionId,
+        actorId: source.createdBy, action: "finance.shareholder_principal.approved" }, select: { after: true } });
+      const approved = shareholderPrincipalApprovalSource.safeParse(audit?.after);
+      if (!witness.success || !bankWitness.success || cash.bucket !== shareholderPrincipalBucket || opposite.bucket !== shareholderPrincipalBucket ||
+          witness.data.shareholder_person_id !== category.principal.shareholder_person_id ||
+          bankWitness.data.shareholder_person_id !== witness.data.shareholder_person_id ||
+          witness.data.bank_statement_line_id !== bankWitness.data.bank_statement_line_id ||
+          !approved.success || approved.data.shareholderPersonId !== category.principal.shareholder_person_id ||
+          approved.data.agreementDocumentId !== category.principal.agreement_document_id || approved.data.policyRuleId !== rule.id ||
+          approved.data.reversalOf !== source.reversesTransactionId ||
+          source.idempotencyKey !== `shareholder-principal:${approved.data.bankLineId}`) throw new PersonalConflict();
+      const [original] = await tx.$queryRaw<Array<{ matched: boolean }>>`
+        SELECT EXISTS (
+          SELECT 1 FROM bank_reconciliation_entry entry
+          JOIN bank_reconciliation_allocation original ON (original.organization_id,original.entry_id)=(entry.organization_id,entry.id)
+          JOIN bank_reconciliation_allocation posting ON (posting.organization_id,posting.entry_id)=(entry.organization_id,entry.id)
+          WHERE entry.organization_id=${organizationId}::uuid AND entry.id=${approved.data.bankReconciliationId}::uuid
+            AND entry.ledger_account_id=${cash.ledgerAccount.id}::uuid
+            AND entry.action='MATCH' AND (entry.snapshot->>'variance')::numeric=0
+            AND original.line_id=${approved.data.bankLineId}::uuid AND posting.posting_id=${cash.id}::uuid
+            AND original.amount=${request.amount} AND posting.amount=${request.amount}
+            AND NOT EXISTS (SELECT 1 FROM bank_reconciliation_entry release WHERE release.organization_id=entry.organization_id AND release.previous_entry_id=entry.id)
+            AND app_bank_statement_line_is_current(entry.organization_id,original.line_id)
+        ) AS matched`;
+      if (!original?.matched) throw new PersonalConflict();
     }
     let reversesTransferId: string | undefined;
     if (source.reversesTransactionId) {
