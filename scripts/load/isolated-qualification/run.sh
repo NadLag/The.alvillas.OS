@@ -76,7 +76,21 @@ export DIRECT_DATABASE_URL="$DATABASE_URL" TEST_DATABASE_URL="$DATABASE_URL"
 export AUTH_URL=http://localhost:55515 APP_URL=http://localhost:55515 AUTH_TRUST_HOST=true
 export PLAYWRIGHT_TEST_BASE_URL="$AUTH_URL" VERCEL_GIT_COMMIT_SHA="$ALVILLAS_LOAD_EXPECTED_SHA"
 export RESERVATION_ADAPTER_MODE=none NEXT_TELEMETRY_DISABLED=1
-node node_modules/prisma/build/index.js migrate deploy > "$evidence/migrations.log" 2>&1
+projection_migration="${ALVILLAS_LOAD_PROJECTION_MIGRATION:-}"
+if [[ -n "$projection_migration" ]]; then
+  test "$projection_migration" = "20261211191700_company_posting_daily_projection"
+  test -f "prisma/migrations/$projection_migration/migration.sql"
+  mkdir -p .tmp/held-migration-schema/migrations
+  cp prisma/schema.prisma .tmp/held-migration-schema/schema.prisma
+  for original_migration in prisma/migrations/*; do
+    if [[ "${original_migration##*/}" != "$projection_migration" ]]; then
+      cp -a "$original_migration" .tmp/held-migration-schema/migrations/
+    fi
+  done
+  node node_modules/prisma/build/index.js migrate deploy --schema .tmp/held-migration-schema/schema.prisma > "$evidence/migrations.log" 2>&1
+else
+  node node_modules/prisma/build/index.js migrate deploy > "$evidence/migrations.log" 2>&1
+fi
 mkdir -p .tmp
 node --input-type=module <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -141,6 +155,16 @@ for first in $(seq 0 5 55); do
   bytes=$(psql -XqwAt -c 'SELECT pg_database_size(current_database())')
   printf 'Loaded %s of 60 months, %s logical PostgreSQL bytes\n' "$((last + 1))" "$bytes" | tee -a "$evidence/history-progress.txt"
 done
+if [[ -n "$projection_migration" ]]; then
+  phase=populated-projection-migration
+  snapshot_sql="SELECT relname, pg_relation_filenode(oid) FROM pg_class WHERE oid IN ('posting'::regclass, 'financial_transaction'::regclass, 'audit_log'::regclass) ORDER BY relname"
+  psql -XqAtw -c "$snapshot_sql" > "$evidence/original-relations-before.txt"
+  node node_modules/prisma/build/index.js migrate deploy > "$evidence/projection-migration.log" 2>&1
+  psql -XqAtw -c "$snapshot_sql" > "$evidence/original-relations-after.txt"
+  cmp "$evidence/original-relations-before.txt" "$evidence/original-relations-after.txt"
+  psql -XqAtw -c "SELECT count(*) FROM company_posting_day" > "$evidence/projection-row-count.txt"
+  test "$(cat "$evidence/projection-row-count.txt")" -gt 0
+fi
 psql -XqAtw -c 'ANALYZE'
 
 export ALVILLAS_LOAD_PROFILE="$profile" ALVILLAS_LOAD_THROUGH_ON=2026-11-30
