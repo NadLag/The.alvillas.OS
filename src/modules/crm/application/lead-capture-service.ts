@@ -74,8 +74,8 @@ function websiteFormPolicy(configured: Settings) {
 
 function validateWebsiteForm(organizationId: string, key: string, proof: WebsiteLeadFormProof, configured: Settings, now: Date, env?: NodeJS.ProcessEnv) {
   const form = websiteFormPolicy(configured);
-  if (!form && !proof) return;
-  if (!form || !proof) throw new LeadValidationError();
+  if (!form) throw new LeadConfigurationError();
+  if (!proof) throw new LeadValidationError();
   const seconds = Math.floor(now.getTime() / 1000) - proof.issuedAt;
   if (seconds < form.minimum_seconds) throw new LeadValidationError();
   const expected = websiteFormSignature(organizationId, key, proof.issuedAt, configured, env);
@@ -132,6 +132,7 @@ async function capture(organizationInput:string,raw:unknown,actor:AccountActorCo
     const position=original?await new LeadStageRepository(tx,organizationId).position(original.id):null;
     await captureAuthority(caller,tx,now,resource(organizationId,original?.id??candidateId,original?.createdAt??now,position?.stage,original?await new LeadWorkRepository(tx,organizationId).currentAssignment(original.id):null),website);
     if(original&&original.createdBy!==caller.actorId)throw new LeadConflictError();
+    if (website && !original && !websiteFormPolicy(configured)) throw new LeadConfigurationError();
     const decision=await consumeRateLimit(tx,organizationId,{key:"crm.lead_capture:organization",limit:configured.policy.rate_limit.requests,windowSeconds:configured.policy.rate_limit.window_seconds,now});
     return{caller,configured,decision};
   });

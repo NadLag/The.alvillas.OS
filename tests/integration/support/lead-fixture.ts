@@ -7,9 +7,10 @@ import {withTenant} from "@/platform/db/tenant";
 import {authContextForAccount} from "@/platform/authz/account-context";
 import {ensureStandardIdentitySetup} from "@/modules/identity/application/identity-service";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
+import {jsonbFingerprint} from "@/platform/http/command-fingerprint";
 import {leadCapturePolicyKey,type LeadCaptureInput,type LeadCapturePolicy} from "@/modules/crm/domain/lead-capture";
 import {leadStages,leadPipelineEvidenceKinds,type LeadPipelinePolicy} from "@/modules/crm/domain/lead-pipeline";
-import {captureLead} from "@/modules/crm/application/lead-capture-service";
+import {captureLead,type getWebsiteAssessmentForm} from "@/modules/crm/application/lead-capture-service";
 import type {LeadProfilePolicy} from "@/modules/crm/domain/lead-profile";
 
 type FinancialTuple={kind:string;id:string;xmin:string;body:string};
@@ -53,6 +54,22 @@ export function nativeLeadInput(changes:Partial<LeadCaptureInput>={}):LeadCaptur
   fields:{ownerContact:"Propriétaire privé",email:"private-lead@example.test",location:"Marrakech",propertyTypeKey:"villa",bedrooms:3,currentRentalStatusKey:"available",currentOtaKeys:[],objectives:"Actual acquisition assessment",notes:"Private original acquisition details"},...changes
 };}
 export function nativeWebsiteLeadInput():LeadCaptureInput{return nativeLeadInput({channel:"WEBSITE",websiteAcknowledgement:{approvalReference:"explicit-native-test-notice",noticeSha256:"a".repeat(64),affirmed:true}});}
+
+export function nativeWebsiteAssessmentNotice() {
+  const notice = { en: "Browser acceptance notice", fr: "Avis de vérification", ar: "إشعار للتحقق" };
+  return {
+    approval_reference: "website-acceptance-fixture", notice_sha256: jsonbFingerprint(notice),
+    form: { notice_content: notice, minimum_seconds: 1, maximum_seconds: 600 }
+  } satisfies NonNullable<LeadCapturePolicy["website_notice"]>;
+}
+
+export function nativeWebsiteAssessmentInput(form: NonNullable<Awaited<ReturnType<typeof getWebsiteAssessmentForm>>>) {
+  return {
+    ...nativeWebsiteLeadInput(), locale: form.locale, idempotencyKey: form.idempotencyKey,
+    websiteAcknowledgement: { approvalReference: form.approvalReference, noticeSha256: form.noticeSha256, affirmed: true as const },
+    websiteForm: { issuedAt: form.issuedAt, signature: form.signature, website: "" as const }
+  };
+}
 
 export async function nativeLeadFixture(admin:PrismaClient,db:PrismaClient,changes:Partial<LeadCapturePolicy>={}){
   const organizationId=randomUUID();await admin.organization.create({data:{id:organizationId,name:"Actual private lead acceptance"}});
