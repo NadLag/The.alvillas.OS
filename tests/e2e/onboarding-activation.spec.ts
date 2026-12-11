@@ -9,7 +9,7 @@ import {parseConfigRuleValue} from "@/platform/config/rule-registry";
 import {onboardingActivationCommandSchema,onboardingActivationOrderedReviewSchema,onboardingActivationReviewSchema} from "@/modules/onboarding/domain/onboarding-activation";
 import type {OnboardingActivationPolicy} from "@/modules/onboarding/domain/onboarding-activation-policy";
 import {e2eEmail,ensureE2EAccount,waitForE2EAdminLoginWindow,completeE2EAdminMfa} from "./support/auth";
-import {advanceNativeActivationToDeliveryBrowserFixture,prepareNativeActivationApprovalBrowserFixture,prepareNativeActivationBrowserFixture,completeNativeActivationBrowserFixture} from "./support/onboarding-activation-fixture";
+import {advanceNativeActivationToDeliveryBrowserFixture,prepareNativeActivationApprovalBrowserFixture,prepareNativeActivationBrowserFixture,completeNativeActivationBrowserFixture,publishNativeActivationDocumentsBrowserFixture} from "./support/onboarding-activation-fixture";
 import {nativeLeadBrowserFinancial,privateNativeLeadBrowserStorage} from "./support/crm-document-fixtures";
 import {acknowledgementBarrier} from "./support/acknowledgement-barrier";
 import {forwardBrowserPostOnce,postBrowserJsonOnce} from "./support/forward-browser-post";
@@ -98,7 +98,8 @@ for(const locale of["en","fr","ar"]as const)test("Actual native activation recov
    return {id:original.id,locale:original.locale,requestedAt:original.createdAt.toISOString(),
     state:delivery.status,acceptedAt:delivery.acceptedAt?.toISOString()??null,deliveredAt:delivery.deliveredAt?.toISOString()??null};
   });
-  const waiting=await advanceNativeActivationToDeliveryBrowserFixture({...fixtureInput,output:info.outputPath("native-activation-waiting.private.json")});
+  const documents=await publishNativeActivationDocumentsBrowserFixture({...fixtureInput,output:info.outputPath("native-activation-documents.private.json")});
+  const waiting=await advanceNativeActivationToDeliveryBrowserFixture({...fixtureInput,...documents,output:info.outputPath("native-activation-waiting.private.json")});
   await refreshStatus();
   const acceptedEmail=await readOwnerEmail();
   expect(acceptedEmail).toMatchObject({state:"ACCEPTED",locale:"fr",deliveredAt:null});

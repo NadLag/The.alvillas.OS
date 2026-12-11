@@ -49,10 +49,31 @@ function receipt(row:Row,documents:Awaited<ReturnType<typeof originalContext>>["
 /** Internal composition reuses every original scope/decryption check; public entry points own their configured quota and audit. */
 export async function nativeOnboardingOwnerPackageOriginal(actor:AccountActorContext,tx:TenantTransaction,id:string,deps:Dependencies){return boundary(async()=>{const ctx=documentActorContext(actor),row=await new OnboardingOwnerPackageRepository(tx,ctx.organizationId).packageById(id);if(!row)throw new OnboardingAccessError();const saved=await originalContext(ctx,tx,row,deps);return{row,...saved,receipt:receipt(row,saved.documents,true)};});}
 
+async function replayPackageAdmission(ctx:AccountActorContext,tx:TenantTransaction,command:z.infer<typeof onboardingOwnerPackageCommandSchema>,deps:Dependencies){
+ const existing=await new OnboardingOwnerPackageRepository(tx,ctx.organizationId).packageByNonce(command.idempotencyKey);
+ if(!existing)return null;
+ const saved=await originalContext(ctx,tx,existing,deps);
+ if(!isDeepStrictEqual(saved.original.command,command))throw new OnboardingConflictError();
+ return receipt(existing,saved.documents,true);
+}
+
 /** Both real canonical admissions, their worker outboxes and the package lineage commit together. No provider I/O is held inside this transaction. */
-export async function admitOnboardingOwnerPackage(actor:AccountActorContext,raw:unknown,deps:Dependencies){return boundary(async()=>{const ctx=documentActorContext(actor),command=onboardingOwnerPackageCommandSchema.parse(raw),draft=onboardingOwnerPackageDraftSchema.parse({sessionId:command.sessionId,reviewRevisionId:command.reviewRevisionId});await spendNativeOnboardingRead(ctx,deps,draft.sessionId);return withTenant(deps.db,ctx.organizationId,async tx=>{
- const native=new OnboardingRepository(tx,ctx.organizationId),packages=new OnboardingOwnerPackageRepository(tx,ctx.organizationId);await native.lockCommand(command.idempotencyKey);await native.lockSession(command.sessionId);const existing=await packages.packageByNonce(command.idempotencyKey);if(existing){const saved=await originalContext(ctx,tx,existing,deps);if(!isDeepStrictEqual(saved.original.command,command))throw new OnboardingConflictError();return receipt(existing,saved.documents,true);}if(await native.byNonce(command.idempotencyKey)||await new OnboardingActivationRepository(tx,ctx.organizationId).byNonce(command.idempotencyKey))throw new OnboardingConflictError();
- const database:TenantTransactionRunner={$transaction:work=>work(tx)},local={...deps,db:database,requestId:deps.requestId??randomUUID()},prepared=await preparePackage(ctx,draft,local);if(prepared.reviewFingerprint!==command.reviewFingerprint)throw new OnboardingConflictError();const plan=[];
+export async function admitOnboardingOwnerPackage(actor:AccountActorContext,raw:unknown,deps:Dependencies){return boundary(async()=>{
+ const ctx=documentActorContext(actor),command=onboardingOwnerPackageCommandSchema.parse(raw),draft=onboardingOwnerPackageDraftSchema.parse({sessionId:command.sessionId,reviewRevisionId:command.reviewRevisionId});
+ await spendNativeOnboardingRead(ctx,deps,draft.sessionId);
+ const replay=await withTenant(deps.db,ctx.organizationId,tx=>replayPackageAdmission(ctx,tx,command,deps),{timeout:120000});
+ if(replay)return replay;
+ // Prepare the approved bilingual pair before locking admission. Canonical document
+ // admission revalidates each template and source, then the package rechecks the pair.
+ const prepared=await preparePackage(ctx,draft,deps);
+ if(prepared.reviewFingerprint!==command.reviewFingerprint)throw new OnboardingConflictError();
+ return withTenant(deps.db,ctx.organizationId,async tx=>{
+ const native=new OnboardingRepository(tx,ctx.organizationId),packages=new OnboardingOwnerPackageRepository(tx,ctx.organizationId);
+ await native.lockCommand(command.idempotencyKey);await native.lockSession(command.sessionId);
+ const existing=await replayPackageAdmission(ctx,tx,command,deps);
+ if(existing)return existing;
+ if(await native.byNonce(command.idempotencyKey)||await new OnboardingActivationRepository(tx,ctx.organizationId).byNonce(command.idempotencyKey))throw new OnboardingConflictError();
+ const database:TenantTransactionRunner={$transaction:work=>work(tx)},local={...deps,db:database,requestId:deps.requestId??randomUUID()},plan=[];
  for(const document of prepared.documents){const nonce=randomUUID(),admitted=await admitDocumentGeneration(ctx,{...document.draft,idempotencyKey:nonce,reviewFingerprint:document.prepared.reviewFingerprint,reason:command.reason},local),instance=await readOwnerPackageDocument(tx,ctx.organizationId,admitted.id);if(!instance||admitted.state!=="PENDING"||admitted.versionId)throw new OnboardingConflictError();const snapshot=instance.snapshot;if(snapshot.command.reviewFingerprint!==document.prepared.reviewFingerprint||snapshot.identity.sourceFingerprint!==document.prepared.sourceFingerprint||snapshot.nativeSourceFingerprint!==document.prepared.nativeSourceFingerprint||!isDeepStrictEqual(snapshot.policySnapshot,document.prepared.policySnapshot))throw new OnboardingConflictError();plan.push({locale:document.locale,instanceId:instance.id,documentId:instance.documentId,templateVersionId:instance.templateVersionId,templateSha256:snapshot.identity.templateSha256,commandKeyFingerprint:nonceFingerprint(instance.commandKey),sourceFingerprint:instance.sourceFingerprint,reviewFingerprint:snapshot.command.reviewFingerprint});}
  const documents=onboardingOwnerPackagePlanSchema.parse(plan),id=randomUUID(),createdAt=await native.clock(),authorizationCap=captureAuthorizationCap(ctx.authContext),original=onboardingOwnerPackageOriginalSchema.parse({protocol:onboardingOwnerPackageProtocol,command,source:prepared.source,plan:documents,policySnapshot:prepared.policySnapshot,authorizationCap}),sourceFingerprint=jsonbFingerprint(prepared.source),value={organizationId:ctx.organizationId,packageId:id,sessionId:command.sessionId,reviewRevisionId:command.reviewRevisionId,ownerId:prepared.source.ownerId,propertyId:prepared.source.propertyId,createdBy:ctx.actorId,commandKey:command.idempotencyKey,policyId:prepared.policySnapshot.id,policyVersion:prepared.policySnapshot.version,contentId:prepared.source.contentId,contentVersion:prepared.source.contentVersion,sourceFingerprint,authorizationFingerprint:jsonbFingerprint(authorizationCap),requestedAt:createdAt.toISOString()},encryptedPayload=encryptOnboardingOwnerPackageOriginal(original,value,deps.env),payloadSha256=createHash("sha256").update(encryptedPayload).digest("hex"),commandHash=commandFingerprint({protocol:onboardingOwnerPackageProtocol,command,source:prepared.source,plan:documents,policySnapshot:prepared.policySnapshot,authorizationCap,payloadSha256}),row=await packages.createPackage({id,sessionId:command.sessionId,reviewRevisionId:command.reviewRevisionId,ownerId:prepared.source.ownerId,propertyId:prepared.source.propertyId,commandKey:command.idempotencyKey,commandHash,reviewFingerprint:prepared.reviewFingerprint,sourceFingerprint,sourceSnapshot:documentJson(prepared.source),documentPlan:documentJson(documents),encryptedPayload:new Uint8Array(encryptedPayload),payloadSha256,policyId:prepared.policySnapshot.id,policyVersion:prepared.policySnapshot.version,contentId:prepared.source.contentId,contentVersion:prepared.source.contentVersion,policySnapshot:documentJson(prepared.policySnapshot),authorizationCap:documentJson(authorizationCap),createdBy:ctx.actorId,createdAt,requestId:local.requestId});
  for(const item of documents)await packages.createPackageItem({packageId:id,locale:item.locale,instanceId:item.instanceId,createdAt});await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:onboardingOwnerPackageRequested,resourceType:"onboarding",resourceId:row.sessionId,propertyScopeId:row.propertyId,after:{packageId:id,reviewRevisionId:row.reviewRevisionId,commandHash,payloadSha256,sourceFingerprint,locales:documents.map(item=>item.locale),instanceIds:documents.map(item=>item.instanceId)},requestId:local.requestId,occurredAt:createdAt});
@@ -62,4 +83,26 @@ export async function admitOnboardingOwnerPackage(actor:AccountActorContext,raw:
 export async function recoverOnboardingOwnerPackage(actor:AccountActorContext,raw:unknown,deps:Dependencies){return boundary(async()=>{const ctx=documentActorContext(actor),input=onboardingOwnerPackageRecoverySchema.parse(raw);await spendNativeOnboardingRead(ctx,deps,input.sessionId);return withTenant(deps.db,ctx.organizationId,async tx=>{const native=new OnboardingRepository(tx,ctx.organizationId);await native.lockCommand(input.idempotencyKey);await nativeOnboardingOwnerPackageHistoryAuthority(ctx,tx,{sessionId:input.sessionId});const row=await new OnboardingOwnerPackageRepository(tx,ctx.organizationId).packageByNonce(input.idempotencyKey);if(!row)return{recorded:false as const,package:null};if(row.sessionId!==input.sessionId)throw new OnboardingAccessError();const saved=await originalContext(ctx,tx,row,deps);await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"onboarding.owner_package_recovered",resourceType:"onboarding",resourceId:row.sessionId,propertyScopeId:row.propertyId,after:{packageId:row.id,commandHash:row.commandHash,reviewRevisionId:row.reviewRevisionId},requestId:deps.requestId??randomUUID(),occurredAt:await native.clock()});return{recorded:true as const,package:receipt(row,saved.documents,true)};});});}
 
 /** Existing canonical document workers already consume both actual admissions. This resumes only unfinished originals. */
-export async function completeOnboardingOwnerPackage(actor:AccountActorContext,raw:unknown,deps:Parameters<typeof publishDocumentGeneration>[2]){return boundary(async()=>{const ctx=documentActorContext(actor),input=onboardingOwnerPackageReferenceSchema.parse(raw),capture=await withTenant(deps.db,ctx.organizationId,async tx=>{const row=await new OnboardingOwnerPackageRepository(tx,ctx.organizationId).packageById(input.packageId);if(!row)throw new OnboardingAccessError();await nativeOnboardingOwnerPackageHistoryAuthority(ctx,tx,{sessionId:row.sessionId,reviewRevisionId:row.reviewRevisionId});return row;});const recovered=await recoverOnboardingOwnerPackage(ctx,{sessionId:capture.sessionId,idempotencyKey:capture.commandKey},deps);if(!recovered.recorded||!recovered.package)throw new OnboardingConflictError();const current=recovered.package;if(current.state==="SOURCE_CHANGED")return current;for(const item of current.documents)if(item.state==="PENDING")await publishDocumentGeneration(ctx,{instanceId:item.instanceId},deps);const result=await recoverOnboardingOwnerPackage(ctx,{sessionId:capture.sessionId,idempotencyKey:capture.commandKey},deps);if(!result.recorded||!result.package)throw new OnboardingConflictError();return result.package;});}
+export async function completeOnboardingOwnerPackage(actor:AccountActorContext,raw:unknown,deps:Parameters<typeof publishDocumentGeneration>[2]){return boundary(async()=>{
+ const ctx=documentActorContext(actor),input=onboardingOwnerPackageReferenceSchema.parse(raw);
+ const capture=await withTenant(deps.db,ctx.organizationId,async tx=>{
+  const row=await new OnboardingOwnerPackageRepository(tx,ctx.organizationId).packageById(input.packageId);
+  if(!row)throw new OnboardingAccessError();
+  await nativeOnboardingOwnerPackageHistoryAuthority(ctx,tx,{sessionId:row.sessionId,reviewRevisionId:row.reviewRevisionId});
+  return row;
+ });
+ const reference={sessionId:capture.sessionId,idempotencyKey:capture.commandKey};
+ const recovered=await recoverOnboardingOwnerPackage(ctx,reference,deps);
+ if(!recovered.recorded||!recovered.package)throw new OnboardingConflictError();
+ const current=recovered.package;
+ if(current.state==="SOURCE_CHANGED")return current;
+ // Publication rechecks the onboarding configuration and current team authority
+ // in addition to the archive. Use the package's bounded transaction budget here.
+ const publicationDatabase:TenantTransactionRunner={
+  $transaction:(work,options)=>deps.db.$transaction(work,{...options,timeout:Math.max(options?.timeout??0,120000)})
+ };
+ for(const item of current.documents)if(item.state==="PENDING")await publishDocumentGeneration(ctx,{instanceId:item.instanceId},{...deps,db:publicationDatabase});
+ const result=await recoverOnboardingOwnerPackage(ctx,reference,deps);
+ if(!result.recorded||!result.package)throw new OnboardingConflictError();
+ return result.package;
+});}
