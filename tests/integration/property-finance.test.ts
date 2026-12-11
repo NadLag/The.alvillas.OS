@@ -29,6 +29,7 @@ import {authContextForAccount} from "@/platform/authz/account-context";
 import {ensureStandardIdentitySetup} from "@/modules/identity/application/identity-service";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {FinanceRepository} from "@/modules/finance/infrastructure/finance-repository";
+import {PerformanceReportRepository} from "@/modules/finance/infrastructure/performance-report-repository";
 import {createExpenseDraft,submitExpense} from "@/modules/finance/application/expense-service";
 import {postExpense,voidExpense} from "@/modules/finance/application/expense-posting-service";
 import {getPropertyFinance} from "@/modules/finance/application/property-finance-service";
@@ -409,6 +410,63 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    expect(new TextDecoder().decode(bytes)).toContain("1515.63");
    await expect(getCompanyPerformanceReport(f.ctx, filter, { db })).rejects.toBeInstanceOf(PerformanceReportAccessError);
    expect(await financial(f)).toEqual(original);
+ });
+
+ it("preserves exact partial-day company totals and rolls back derived rows with the original journal", async () => {
+   const f = await fixture();
+   const accounts = await withTenant(db, f.org, async tx => {
+     const finance = new FinanceRepository(tx, f.org);
+     const bank = await finance.ensureLedgerAccount({ code: "BANK_PARTIAL_DAY", name: "Original bank",
+       accountType: "ASSET_LOCATION", normalSide: "DEBIT" });
+     const income = await finance.ensureLedgerAccount({ code: "ALVILLAS_COMMISSION_REVENUE", name: "Original commission",
+       accountType: "ALVILLAS_OWN", normalSide: "CREDIT" });
+     return { bank, income };
+   });
+   const record = (tx: TenantTransaction, occurredAt: string, amount: string, propertyId = f.property.id) => {
+     const value = Money.of(amount, "MAD"), dimensions = { property_id: propertyId };
+     return new FinanceRepository(tx, f.org).createFinancialTransaction({ reference: randomUUID(), idempotencyKey: randomUUID(),
+       occurredAt: new Date(occurredAt), createdBy: f.account.id, postings: [
+         { ledgerAccountId: accounts.bank.id, side: "DEBIT", amount: value, bucket: "REPORT_TEST", dimensions },
+         { ledgerAccountId: accounts.income.id, side: "CREDIT", amount: value, bucket: "REPORT_TEST", dimensions }
+       ] });
+   };
+   await withTenant(db, f.org, async tx => {
+     await record(tx, "2026-03-08T08:29:59.999Z", "11.01");
+     await record(tx, "2026-03-08T08:30:00Z", "22.02");
+     await record(tx, "2026-03-09T12:00:00Z", "33.03", "unmapped original property");
+     await record(tx, "2026-03-10T08:29:59.999Z", "44.04");
+     await record(tx, "2026-03-10T08:30:00Z", "55.05");
+   });
+   const read = (endsAt: string) => withTenant(db, f.org, tx => new PerformanceReportRepository(tx, f.org).companyPostings({
+     currency: "MAD", startsAt: new Date("2026-03-08T08:30:00Z"), endsAt: new Date(endsAt)
+   }));
+   const fullPeriod = "2026-03-10T08:30:00Z";
+   const expected = [
+     { key: "bankBalance", propertyId: null, amount: "110.10" },
+     { key: "commission", propertyId: f.property.id, amount: "66.06" },
+     { key: "commission", propertyId: null, amount: "33.03" }
+   ];
+   expect(await read(fullPeriod)).toEqual(expected);
+   expect(await read("2026-03-08T09:00:00Z")).toEqual([
+     { key: "bankBalance", propertyId: null, amount: "33.03" },
+     { key: "commission", propertyId: f.property.id, amount: "22.02" }
+   ]);
+   const originals = await financial(f);
+   const rollback = new Error("Roll back the sealed synthetic journal and derived rows");
+   await expect(withTenant(db, f.org, async tx => {
+     await record(tx, "2026-03-09T12:00:00Z", "66.06");
+     await tx.$executeRaw`SET CONSTRAINTS ALL IMMEDIATE`;
+     const report = await new PerformanceReportRepository(tx, f.org).companyPostings({
+       currency: "MAD", startsAt: new Date("2026-03-08T08:30:00Z"), endsAt: new Date(fullPeriod)
+     });
+     expect(report[0]?.amount).toBe("176.16");
+     throw rollback;
+   })).rejects.toBe(rollback);
+   expect(await read(fullPeriod)).toEqual(expected);
+   expect(await financial(f)).toEqual(originals);
+   expect(await withTenant(db, randomUUID(), tx => tx.companyPostingDay.count({ where: { organizationId: f.org } }))).toBe(0);
+   await expect(withTenant(db, f.org, tx => tx.companyPostingDay.updateMany({ where: { organizationId: f.org },
+     data: { amount: "0.00" } }))).rejects.toThrow(/maintained from sealed journals/u);
  });
 
  it("reports actual workload and performers with immutable currency-separated wallet activity", async () => {
