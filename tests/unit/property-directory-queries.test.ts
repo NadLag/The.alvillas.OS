@@ -12,10 +12,10 @@ const directory = vi.hoisted(() => ({
 }));
 
 vi.mock("next-intl/server", () => ({
-  getTranslations: async () => (key: string) => key,
+  getTranslations: () => Promise.resolve((key: string) => key),
   setRequestLocale: vi.fn()
 }));
-vi.mock("@/platform/auth/session", () => ({ auth: async () => null }));
+vi.mock("@/platform/auth/session", () => ({ auth: () => Promise.resolve(null) }));
 vi.mock("@/modules/core/application/core-access", () => ({
   coreActorContextFromSession: directory.actorFromSession
 }));
