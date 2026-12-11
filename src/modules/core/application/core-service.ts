@@ -29,6 +29,7 @@ import {
   type ManagementAgreementSummary,
   type OwnerInput,
   type OwnerSummary,
+  type PropertyDirectoryEntry,
   type PropertyInput,
   type PropertyLifecycleStatus,
   type PropertyLifecycleTransitionInput,
@@ -435,7 +436,7 @@ export async function createProperty(
 export async function listProperties(
   ctx: CoreActorContext,
   deps: CoreServiceDeps = {}
-): Promise<PropertySummary[]> {
+): Promise<PropertyDirectoryEntry[]> {
   assertAllowed(ctx, "view", "property");
 
   return withTenant(db(deps), ctx.organizationId, async (tx) =>

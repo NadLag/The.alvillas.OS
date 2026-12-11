@@ -9,6 +9,7 @@ import type {
   ManagementAgreementInput,
   ManagementAgreementRuleSummary,
   ManagementAgreementSummary,
+  PropertyDirectoryEntry,
   PropertyInput,
   PropertyLifecycleEventSummary,
   PropertyLifecycleStatus,
@@ -639,7 +640,7 @@ export class CoreRepository {
     return propertyToSummary(property);
   }
 
-  async listProperties(): Promise<PropertySummary[]> {
+  async listProperties(): Promise<PropertyDirectoryEntry[]> {
     const properties = await this.tx.property.findMany({
       where: {
         organizationId: this.organizationId,
@@ -647,33 +648,27 @@ export class CoreRepository {
       },
       orderBy: [{ city: "asc" }, { name: "asc" }],
       take: 1000,
-      include: {
-        bookingChannels: {
-          where: {
-            archivedAt: null
-          },
-          orderBy: [{ sourceKey: "asc" }]
-        },
-        cityRef: {
-          include: {
-            region: true
-          }
-        },
-        onboardingProfile: true,
-        operatingProfile: true,
-        propertyOwners: {
-          where: {
-            archivedAt: null
-          },
-          include: {
-            owner: true
-          },
-          orderBy: [{ isPrimary: "desc" }, { createdAt: "asc" }]
-        }
+      select: {
+        id: true,
+        name: true,
+        cityId: true,
+        regionId: true,
+        city: true,
+        propertyType: true,
+        status: true,
+        cityRef: { select: { id: true, name: true } }
       }
     });
 
-    return properties.map(propertyToSummary);
+    return properties.map((property) => ({
+      id: property.id,
+      name: property.name,
+      cityId: property.cityId ?? property.cityRef?.id ?? "",
+      regionId: property.regionId,
+      city: property.cityRef?.name ?? property.city,
+      propertyType: property.propertyType,
+      status: property.status as PropertyDirectoryEntry["status"]
+    }));
   }
 
   async findProperty(propertyId: string): Promise<PropertySummary | null> {
