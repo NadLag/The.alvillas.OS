@@ -4,7 +4,8 @@ import {expect} from "@playwright/test";
 import {withTenant} from "@/platform/db/tenant";
 import {ensureStandardIdentitySetup} from "@/modules/identity/application/identity-service";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
-import {nativeLeadPolicy,nativeLeadStagePolicy} from "../../integration/support/lead-fixture";
+import {nativeLeadPolicy,nativeLeadStagePolicy,nativeWebsiteAssessmentNotice} from "../../integration/support/lead-fixture";
+import {publicLeadFixtureOrganizationId} from "./crm-fixture-config";
 
 export async function configuredCapturePolicy(db:PrismaClient,organizationId:string){
   await db.organization.upsert({where:{id:organizationId},create:{id:organizationId,name:"Actual private CRM browser tenant"},update:{}});
@@ -15,7 +16,9 @@ export async function configuredCapturePolicy(db:PrismaClient,organizationId:str
     const person=await tx.person.create({data:{organizationId,displayName:"Explicit browser public intake principal"}}),account=await tx.userAccount.create({data:{organizationId,personId:person.id}}),role=await tx.role.create({data:{organizationId,key:"public_lead_"+randomUUID(),name:"Explicit public intake configuration principal"}});
     const permissions=await tx.permission.findMany({where:{organizationId,key:{in:["lead:create","config_rule:view","config_rule:configure"]}}});expect(permissions).toHaveLength(3);
     await tx.rolePermission.createMany({data:permissions.map(permission=>({organizationId,roleId:role.id,permissionId:permission.id}))});await tx.roleAssignment.create({data:{organizationId,userAccountId:account.id,personId:person.id,roleId:role.id,scopeType:"organization",validFrom:new Date("2020-01-01")}});
-    return rules.createVersion({key:"crm.lead_capture",scopeType:"organization",createdBy:account.id,effectiveFrom:new Date("2020-01-01"),value:nativeLeadPolicy({rate_limit:{requests:1000,window_seconds:3600}}),reason:"Explicit synthetic owner-approved processing and website notice references"});
+    const capturePolicy=nativeLeadPolicy({rate_limit:{requests:1000,window_seconds:3600},
+      ...(organizationId===publicLeadFixtureOrganizationId?{website_notice:nativeWebsiteAssessmentNotice()}:{})});
+    return rules.createVersion({key:"crm.lead_capture",scopeType:"organization",createdBy:account.id,effectiveFrom:new Date("2020-01-01"),value:capturePolicy,reason:"Explicit synthetic owner-approved processing and website notice references"});
   });
 }
 

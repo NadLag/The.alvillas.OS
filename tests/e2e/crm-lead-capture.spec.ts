@@ -3,7 +3,8 @@ import {PrismaClient} from "@prisma/client";
 import {test,expect,type Page} from "@playwright/test";
 import {withTenant} from "@/platform/db/tenant";
 import {bootstrapOrganizationId} from "@/platform/identity/bootstrap";
-import {nativeLeadInput,nativeWebsiteLeadInput} from "../integration/support/lead-fixture";
+import {getWebsiteAssessmentForm} from "@/modules/crm/application/lead-capture-service";
+import {nativeLeadInput,nativeWebsiteAssessmentInput} from "../integration/support/lead-fixture";
 import {configuredCapturePolicy} from "./support/crm-fixtures";
 import {publicLeadFixtureOrganizationId} from "./support/crm-fixture-config";
 import {e2eEmail,ensureE2EAdmin,completeE2EAdminMfa,waitForE2EAdminLoginWindow} from "./support/auth";
@@ -14,7 +15,12 @@ for(const locale of ["en","fr","ar"]as const){
   test(`Public native assessment acknowledgement is private, durable and tenant-bound in ${locale}`,async({page})=>{
     test.setTimeout(120000);if(!process.env.DATABASE_URL)throw Error("Dedicated native PostgreSQL required");const db=new PrismaClient();
     try{
-      await configuredCapturePolicy(db,publicLeadFixtureOrganizationId);await page.goto(`/${locale}`);const input={...nativeWebsiteLeadInput(),locale},first=await post(page,"/api/public/assessment-requests",input);
+      await configuredCapturePolicy(db,publicLeadFixtureOrganizationId);
+      const form=await getWebsiteAssessmentForm(locale,{db,env:{...process.env,ALVILLAS_PUBLIC_ORGANIZATION_ID:publicLeadFixtureOrganizationId}});
+      if(!form)throw new Error("The published synthetic assessment form must issue its admission proof");
+      await page.goto(`/${locale}`);
+      await new Promise(resolve=>setTimeout(resolve,1_000));
+      const input=nativeWebsiteAssessmentInput(form),first=await post(page,"/api/public/assessment-requests",input);
       expect(first).toEqual({status:202,cache:"private, no-store",body:{accepted:true}});expect(await post(page,"/api/public/assessment-requests",input)).toEqual(first);
       const saved=await withTenant(db,publicLeadFixtureOrganizationId,async tx=>({rows:await tx.lead.findMany({where:{commandKey:input.idempotencyKey}}),events:await tx.outboxEvent.findMany({where:{type:"crm.lead_captured",payload:{path:["sourceKey"],equals:input.sourceKey}}})}));
       expect(saved.rows).toHaveLength(1);const row=saved.rows[0];expect(row.organizationId).toBe(publicLeadFixtureOrganizationId);expect(row.channel).toBe("WEBSITE");expect(row.locale).toBe(locale);expect(Buffer.from(row.encryptedPayload).includes(Buffer.from(input.fields.email!))).toBe(false);

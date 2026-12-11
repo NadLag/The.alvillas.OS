@@ -3,18 +3,18 @@ import {PrismaClient,type Prisma} from "@prisma/client";
 import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
 import {withTenant,type TenantTransaction,type TenantTransactionRunner} from "@/platform/db/tenant";
 import {authContextForAccount} from "@/platform/authz/account-context";
-import {jsonbFingerprint} from "@/platform/http/command-fingerprint";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import * as auditWriter from "@/platform/audit/audit-writer";
 import {captureLead,captureWebsiteLead,getWebsiteAssessmentForm,readLead} from "@/modules/crm/application/lead-capture-service";
 import {leadCapturePolicyKey,type LeadCapturePolicy} from "@/modules/crm/domain/lead-capture";
 import {provisionIntegrationRole} from "./support/database-role";
-import {appendNativeLeadFinancialSentinel,nativeLeadFinancialGuard,nativeLeadFixture,nativeLeadInput,nativeWebsiteLeadInput} from "./support/lead-fixture";
+import {appendNativeLeadFinancialSentinel,nativeLeadFinancialGuard,nativeLeadFixture,nativeLeadInput,nativeWebsiteAssessmentInput,nativeWebsiteAssessmentNotice,nativeWebsiteLeadInput} from "./support/lead-fixture";
 
 let admin:PrismaClient,db:PrismaClient,financial:Awaited<ReturnType<typeof nativeLeadFinancialGuard>>;
 const crmOrganizations:string[]=[];
 const env={NODE_ENV:"test" as const,ENCRYPTION_KEYS:"native-lead:"+randomBytes(32).toString("base64")};
 const deps=()=>({db,env});
+const websiteDeps=(organizationId:string)=>({db,env:{...env,AUTH_SECRET:randomBytes(32).toString("hex"),ALVILLAS_PUBLIC_ORGANIZATION_ID:organizationId}});
 beforeAll(async()=>{
   const url=process.env.TEST_DATABASE_URL;if(!url||!["127.0.0.1","localhost"].includes(new URL(url).hostname))throw Error("Owned native CRM database required");
   admin=new PrismaClient({datasourceUrl:url});await provisionIntegrationRole(admin,"alvillas_ops_tests");const scoped=new URL(url);scoped.username=scoped.password="alvillas_ops_tests";db=new PrismaClient({datasourceUrl:scoped.toString()});financial=await nativeLeadFinancialGuard(admin,db);
@@ -28,8 +28,13 @@ const counts=(f:Fixture)=>withTenant(db,f.organizationId,async tx=>({leads:await
 
 describe("actual private native CRM acquisition capture",()=>{
   it.each(["MANUAL","REFERRAL","WEBSITE"]as const)("persists %s once with an encrypted original and actual atomic audit/outbox",async channel=>{
-    const f=await fixture(),input=channel==="WEBSITE"?nativeWebsiteLeadInput():nativeLeadInput({channel});
-    const result=channel==="WEBSITE"?await captureWebsiteLead(f.organizationId,input,deps()):await captureLead(f.ctx,input,deps());
+    const f=await fixture(channel==="WEBSITE"?{website_notice:nativeWebsiteAssessmentNotice()}:{});
+    const website=websiteDeps(f.organizationId);
+    const form=channel==="WEBSITE"?await getWebsiteAssessmentForm("en",website):null;
+    if(channel==="WEBSITE"&&!form)throw new Error("The approved website intake must issue its original form");
+    const input=form?nativeWebsiteAssessmentInput(form):nativeLeadInput({channel});
+    if(form)await new Promise(resolve=>setTimeout(resolve,1_000));
+    const result=channel==="WEBSITE"?await captureWebsiteLead(f.organizationId,input,website):await captureLead(f.ctx,input,deps());
     expect(result).toMatchObject({initialStage:"NEW",channel,replayed:false});
     const native=await withTenant(db,f.organizationId,async tx=>({lead:await tx.lead.findFirstOrThrow({where:{id:result.id}}),audit:await tx.auditLog.findFirstOrThrow({where:{resourceId:result.id,action:"crm.lead_captured"}}),event:await tx.outboxEvent.findFirstOrThrow({where:{idempotencyKey:"crm.lead.captured:"+result.id}})}));
     expect(native.lead.createdBy).toBe(f.account.id);expect(native.lead.policySnapshot).toEqual({id:f.rule.id,version:f.rule.version,value:f.rule.value});expect(native.lead.payloadSchemaVersion).toBe(1);
@@ -40,23 +45,21 @@ describe("actual private native CRM acquisition capture",()=>{
     expect(JSON.stringify({receipt:result,audit:native.audit,event:native.event})).not.toContain(input.fields.email);
     expect(await readLead(f.ctx,{leadId:result.id},deps())).toMatchObject({id:result.id,fields:input.fields});expect(await counts(f)).toEqual({leads:1,captures:1,events:1});
   });
+  it("denies a new public intake while the organization has no published assessment form",async()=>{
+    const f=await fixture(),website=websiteDeps(f.organizationId);
+    expect(await getWebsiteAssessmentForm("en",website)).toBeNull();
+    await expect(captureWebsiteLead(f.organizationId,nativeWebsiteLeadInput(),website)).rejects.toThrow("lead_configuration_unavailable");
+    expect(await counts(f)).toEqual({leads:0,captures:0,events:0});
+    expect(await withTenant(db,f.organizationId,tx=>tx.rateLimitBucket.count())).toBe(0);
+  });
   it("binds an assessment submission to the published notice and its server-issued form", async () => {
-    const notice = { en: "Browser acceptance notice", fr: "Avis de vérification", ar: "إشعار للتحقق" };
-    const noticeSha256 = jsonbFingerprint(notice);
-    const approvalReference = "website-acceptance-fixture";
-    const f = await fixture({ website_notice: {
-      approval_reference: approvalReference, notice_sha256: noticeSha256,
-      form: { notice_content: notice, minimum_seconds: 1, maximum_seconds: 600 }
-    } });
-    const website = { db, env: { ...env, AUTH_SECRET: randomBytes(32).toString("hex"), ALVILLAS_PUBLIC_ORGANIZATION_ID: f.organizationId } };
+    const notice = nativeWebsiteAssessmentNotice();
+    const f = await fixture({ website_notice: notice });
+    const website = websiteDeps(f.organizationId);
     const form = await getWebsiteAssessmentForm("ar", website);
-    expect(form?.notice).toBe(notice.ar);
+    expect(form?.notice).toBe(notice.form.notice_content.ar);
     if (!form) throw new Error("Approved website assessment form expected");
-    const input = {
-      ...nativeWebsiteLeadInput(), locale: "ar", idempotencyKey: form.idempotencyKey,
-      websiteAcknowledgement: { approvalReference, noticeSha256, affirmed: true }
-    };
-    const proof = { issuedAt: form.issuedAt, signature: form.signature, website: "" };
+    const {websiteForm:proof,...input}=nativeWebsiteAssessmentInput(form);
     await expect(captureWebsiteLead(f.organizationId, input, website)).rejects.toThrow("lead_validation");
     await expect(captureWebsiteLead(f.organizationId, { ...input, websiteForm: { ...proof, website: "automated" } }, website)).rejects.toThrow();
     await expect(captureWebsiteLead(f.organizationId, { ...input, idempotencyKey: randomUUID(), websiteForm: proof }, website)).rejects.toThrow("lead_validation");
@@ -65,6 +68,10 @@ describe("actual private native CRM acquisition capture",()=>{
     const accepted = await captureWebsiteLead(f.organizationId, { ...input, websiteForm: proof }, website);
     expect(accepted).toMatchObject({ locale: "ar", channel: "WEBSITE", replayed: false });
     expect(await captureWebsiteLead(f.organizationId, { ...input, websiteForm: proof }, website)).toMatchObject({ id: accepted.id, replayed: true });
+    await policy(f,{...f.policy,website_notice:{approval_reference:notice.approval_reference,notice_sha256:notice.notice_sha256}});
+    expect(await getWebsiteAssessmentForm("ar",website)).toBeNull();
+    expect(await captureWebsiteLead(f.organizationId,input,website)).toMatchObject({id:accepted.id,replayed:true});
+    await expect(captureWebsiteLead(f.organizationId,{...input,idempotencyKey:randomUUID()},website)).rejects.toThrow("lead_configuration_unavailable");
     expect(await counts(f)).toEqual({ leads: 1, captures: 1, events: 1 });
   });
 
@@ -125,10 +132,16 @@ describe("actual private native CRM acquisition capture",()=>{
     const f=await fixture(),other=await fixture();await expect(captureLead({...f.ctx,organizationId:other.organizationId},nativeLeadInput(),deps())).rejects.toThrow("lead_unavailable");await expect(captureLead({...f.ctx,actorId:randomUUID()},nativeLeadInput(),deps())).rejects.toThrow("lead_unavailable");expect(await counts(f)).toEqual({leads:0,captures:0,events:0});
   });
   it.each(["manual-as-website","website-as-manual","changed-notice","unapproved-key"])("fails closed for %s",async mode=>{
-    const f=await fixture(),input=nativeWebsiteLeadInput();
+    const f=await fixture(mode==="changed-notice"?{website_notice:nativeWebsiteAssessmentNotice()}:{}),input=nativeWebsiteLeadInput();
     if(mode==="manual-as-website")await expect(captureWebsiteLead(f.organizationId,nativeLeadInput(),deps())).rejects.toThrow("lead_validation");
     else if(mode==="website-as-manual")await expect(captureLead(f.ctx,input,deps())).rejects.toThrow("lead_validation");
-    else if(mode==="changed-notice")await expect(captureWebsiteLead(f.organizationId,{...input,websiteAcknowledgement:{...input.websiteAcknowledgement,noticeSha256:"b".repeat(64)}},deps())).rejects.toThrow("lead_validation");
+    else if(mode==="changed-notice"){
+      const website=websiteDeps(f.organizationId),form=await getWebsiteAssessmentForm("en",website);
+      if(!form)throw new Error("The current published form is required to test a changed acknowledgement");
+      const original=nativeWebsiteAssessmentInput(form);
+      await new Promise(resolve=>setTimeout(resolve,1_000));
+      await expect(captureWebsiteLead(f.organizationId,{...original,websiteAcknowledgement:{...original.websiteAcknowledgement,noticeSha256:"b".repeat(64)}},website)).rejects.toThrow("lead_validation");
+    }
     else await expect(captureLead(f.ctx,{...nativeLeadInput(),organizationId:f.organizationId},deps())).rejects.toThrow();
     expect(await counts(f)).toEqual({leads:0,captures:0,events:0});
   });
