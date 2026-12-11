@@ -14,6 +14,18 @@ describe("original bilingual owner package emails",()=>{
   for(const mail of result.variants){expect(mail.to).toBe(data.ownerEmail);expect(mail.subject).toContain(data.propertyName);expect(mail.text).toContain(data.ownerName);expect(mail.html).toContain("Actual &lt;Owner&gt; &amp; recipient");expect(mail.html).not.toContain("<Owner>");expect(mail.template).toBe("onboarding.owner_package");expect(mail).not.toHaveProperty("attachments");}
   expect(result.fingerprint).toBe(renderOnboardingOwnerPackageEmails(data).fingerprint);
  });
+ it("names the real bilingual attachments in both email formats",()=>{
+  const {variants:[english,french]}=renderOnboardingOwnerPackageEmails(source());
+  expect(english.text).toContain("English (owner-package-en.pdf)");
+  expect(english.text).toContain("French (owner-package-fr.pdf)");
+  expect(french.text).toContain("Anglais (owner-package-en.pdf)");
+  expect(french.text).toContain("Français (owner-package-fr.pdf)");
+  expect(french.html).toContain('<li>Français (<bdi dir="ltr">owner-package-fr.pdf</bdi>)</li>');
+  for(const email of[english,french]){
+   expect(email.text).not.toContain("owner-package-ar.pdf");
+   expect(email.html).not.toContain("owner-package-ar.pdf");
+  }
+ });
  it("retains literal replacement metacharacters and escapes original property names in HTML",()=>{const data=source(),mail=renderOnboardingOwnerPackageEmails(data).variants[0];expect(mail.subject).toContain("$' <Garden>");expect(mail.html).toContain("&lt;Garden&gt;");});
  it("uses a single subject line without truncating the original configuration name",()=>{const data=source();data.propertyName="Actual\r\nProperty\u2028Name";const mail=renderOnboardingOwnerPackageEmails(data).selected;expect(mail.subject).toContain("Actual Property Name");expect(mail.subject).not.toMatch(/[\r\n\u2028\u2029]/u);});
  it("binds corrected recipient, configured language and native configuration into the original fingerprint",()=>{
@@ -23,6 +35,10 @@ describe("original bilingual owner package emails",()=>{
  it("requires explicit Arabic policy and an actual distinct Arabic original before selecting RTL",()=>{
   const data=source(),arabic={...data,ownerLocale:"ar",policy:{...data.policy,locales:["en","fr","ar"]},documents:[...data.documents,{locale:"ar",instanceId:randomUUID(),documentId:randomUUID(),versionId:randomUUID()}]},result=renderOnboardingOwnerPackageEmails(arabic);
   expect(result.selected.locale).toBe("ar");expect(result.selected.html).toContain('lang="ar" dir="rtl"');expect(result.selected.subject).toMatch(/[\u0600-\u06ff]/u);expect(result.variants.map(row=>row.locale)).toEqual(["en","fr","ar"]);
+  expect(result.variants[0].text).toContain("Arabic (owner-package-ar.pdf)");
+  expect(result.variants[1].text).toContain("Arabe (owner-package-ar.pdf)");
+  expect(result.selected.text).toContain("العربية (owner-package-ar.pdf)");
+  expect(result.selected.html).toContain('<bdi dir="ltr">owner-package-ar.pdf</bdi>');
  });
  it.each(["OWNER_AR_ONLY","POLICY_AR_ONLY","DOCUMENT_AR_ONLY"]as const)("rejects %s without inventing a language fallback",mode=>{
   const data=source();const extra={locale:"ar",instanceId:randomUUID(),documentId:randomUUID(),versionId:randomUUID()};

@@ -1914,7 +1914,7 @@
     "ownerPackage": {
       "subject": "Your property configuration documents: {property}",
       "greeting": "Hello {owner},",
-      "body": "Your property configuration documents are attached in English and French.",
+      "body": "Your property configuration is included in the attached PDFs.",
       "footer": "ALVILLAS"
     }
   },
@@ -6946,6 +6946,13 @@
       "notReady": "Go-live checks still pending",
       "configurationChanged": "Configuration has changed since approval. Review the current configuration before going live.",
       "unavailableReview": "Complete the configuration review and check your approval access to start activation.",
+      "delivery": {
+        "title": "Owner email tracking",
+        "language": "Email language",
+        "requestedAt": "Requested on",
+        "acceptedAt": "Accepted by provider on",
+        "deliveredAt": "Delivery confirmed on"
+      },
       "states": {
         "PENDING": "Activation queued",
         "RUNNING": "Activation in progress",

@@ -16,6 +16,7 @@ import {configuredDocumentObjects} from "@/modules/documents/application/documen
 import type {DocumentObjectStore} from "@/modules/documents/infrastructure/document-object-store";
 import type {EmailProvider} from "@/platform/providers";
 import {DocumentAccessError,DocumentConflictError} from "@/modules/documents/domain/document-command";
+import {onboardingOwnerPackageAttachmentFilename} from "@/platform/email/onboarding-owner-package";
 
 type Dependencies={db:TenantTransactionRunner;env:NodeJS.ProcessEnv;objects?:DocumentObjectStore;requestId?:string};
 const payload=z.object({channel:z.literal("email"),ownerDeliveryId:z.uuid(),kind:z.literal("onboarding.owner_package")}).strict();
@@ -35,7 +36,7 @@ async function current(tx:TenantTransaction,event:Pick<OutboxEvent,"organization
 export async function captureOnboardingOwnerEmail(event:OutboxEvent,deps:Dependencies){
  const capture=await withTenant(deps.db,event.organizationId,async tx=>{await reference(tx,event);const delivery=await new DeliveryRepository(tx,event.organizationId).byEmailEvent(event.id);if(delivery&&delivery.status!=="PENDING")return{terminal:true as const};return{terminal:false as const,value:await current(tx,event,deps)};},{timeout:120000});
  if(capture.terminal)return capture;const original=capture.value,objects=deps.objects??configuredDocumentObjects(),attachments:NonNullable<Parameters<EmailProvider["send"]>[0]["attachments"]>[number][]=[];
- for(const document of original.original.documentPlan){const file=await downloadOwnerDeliveryDocument(original.actor,{versionId:document.versionId},{db:deps.db,env:deps.env,objects,requestId:deps.requestId});if(file.bytes.length!==document.byteSize||createHash("sha256").update(file.bytes).digest("hex")!==document.sha256)throw new OnboardingConflictError();attachments.push({filename:"owner-package-"+document.locale+".pdf",content:Buffer.from(file.bytes).toString("base64"),contentType:"application/pdf"});}
+ for(const document of original.original.documentPlan){const file=await downloadOwnerDeliveryDocument(original.actor,{versionId:document.versionId},{db:deps.db,env:deps.env,objects,requestId:deps.requestId});if(file.bytes.length!==document.byteSize||createHash("sha256").update(file.bytes).digest("hex")!==document.sha256)throw new OnboardingConflictError();attachments.push({filename:onboardingOwnerPackageAttachmentFilename(document.locale),content:Buffer.from(file.bytes).toString("base64"),contentType:"application/pdf"});}
  const final=await withTenant(deps.db,event.organizationId,tx=>current(tx,event,deps),{timeout:120000});if(final.row.commandHash!==original.row.commandHash||final.row.sourceFingerprint!==original.row.sourceFingerprint||!isDeepStrictEqual(final.original.documentPlan,original.original.documentPlan))throw new OnboardingConflictError();
  return{terminal:false as const,ownerDeliveryId:original.row.id,commandHash:original.row.commandHash,sourceFingerprint:original.row.sourceFingerprint,email:{...original.selected,attachments}};
 }

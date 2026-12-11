@@ -28,6 +28,26 @@ describe("owner package projection from actual validated configuration",()=>{
  it.each(["id","version","value_fingerprint"]as const)("rejects stale or substituted agreement pin %s",field=>{const f=fixture(),pin=f.content.agreement_rules[0];if(field==="version")pin.version++;else if(field==="id")pin.id=randomUUID();else pin.value_fingerprint="0".repeat(64);expect(()=>buildOnboardingOwnerPackage(f)).toThrow(OnboardingConfigurationError);});
  it("requires the configured translations for each actual responsibility",()=>{const f=fixture();f.content.responsibilities.owner={en:[],fr:[]};const rule=f.validation.facts.agreement!.rules.find(row=>row.key==="agreement.responsibilities")!;rule.value={owner:["Actual retained responsibility"],alvillas:[]};f.content.responsibilities.alvillas={en:[],fr:[]};repin(f);expect(()=>buildOnboardingOwnerPackage(f)).toThrow(OnboardingConfigurationError);});
  it("includes only enabled operating and additional services and currently available catalog entries",()=>{const f=fixture();f.validation.facts.operatingProfile!.poolServiceEnabled=false;f.validation.facts.operatingProfile!.cleaningEnabled=true;f.validation.facts.operatingProfile!.cleaningFrequency="BETWEEN_STAYS";f.content.additional_services=[{key:"reporting",enabled:true,name:{en:"Actual configured reporting",fr:"Rapports réellement configurés"}},{key:"guest_management",enabled:false,name:{en:"Disabled guest management",fr:"Gestion des voyageurs désactivée"}}];f.validation.facts.services!.settings=projectOnboardingServicesSettings({services:[{key:"available_service",available:true,pricing_model:"FIXED",amount:"0.00",currency:"MAD"},{key:"disabled_service",available:false,pricing_model:"FIXED",amount:"1.00",currency:"MAD"},{key:"unknown_service",pricing_model:"FIXED",amount:"2.00",currency:"MAD"}]});const report=buildOnboardingOwnerPackage(f);expect(report.providedServices.operating).toContain("cleaning");expect(report.providedServices.operating).not.toContain("pool");expect(report.providedServices.additional.map(row=>row.key)).toEqual(["reporting"]);expect(report.providedServices.catalog.map(row=>row.key)).toEqual(["available_service"]);expect(report.operatingModel.serviceAvailability).toHaveLength(3);expect(report.providedServices.catalog[0].amount).toBe("0.00");});
+ it.each([
+  ["en","Custom quote","Currency code: EUR","Per guest"],
+  ["fr","Devis personnalisé","Code de devise: EUR","Par voyageur"],
+ ]as const)("keeps the approved quote currency and readable pricing basis in %s", (locale,quote,currency,perGuest)=>{
+  const f=fixture();
+  f.validation.facts.services!.settings=projectOnboardingServicesSettings({services:[
+   {key:"transfer_quote",name:{en:"Transfer quote",fr:"Devis transfert"},available:true,pricing_model:"CUSTOM",currency:"EUR"},
+   {key:"guided_walk",name:{en:"Guided walk",fr:"Visite guidée"},available:true,pricing_model:"PER_GUEST",amount:"42.00",currency:"MAD"},
+  ]});
+  const report=buildOnboardingOwnerPackage(f),sections=formatOnboardingOwnerPackage(report,locale);
+  expect(report.providedServices.catalog[0]).toMatchObject({amount:null,currency:"EUR"});
+  for(const text of[sections.onboarding_provided_services,sections.onboarding_operating_model]){
+   expect(text).toContain(currency);
+   expect(text).toContain(quote);
+   expect(text).toContain(perGuest);
+   expect(text).toContain(formatCurrencyAmount(locale,"42.00","MAD"));
+   expect(text).not.toMatch(/\b(CUSTOM|PER_GUEST)\b/u);
+   expect(text).not.toContain(formatCurrencyAmount(locale,"0.00","EUR"));
+  }
+ });
  it("does not serialize unregistered financial extensions into an owner report",()=>{const f=fixture(),rule=f.validation.facts.agreement!.rules.find(row=>row.key==="finance.commission")!;rule.value={...zValues(rule.value),private_bank:"never-report-this-private-bank"};repin(f);expect(JSON.stringify(buildOnboardingOwnerPackage(f))).not.toContain("never-report-this-private-bank");});
  it("keeps booking-channel settings while excluding internal feed metadata",()=>{const f=fixture();f.validation.facts.bookingChannels!.channels=[{id:randomUUID(),propertyId:f.review.propertyId,sourceKey:"actual_channel",displayName:"Actual configured channel",externalListingId:null,listingUrl:null,syncMode:onboardingBookingChannelSyncModeSchema.options[0],importEnabled:false,exportEnabled:false,maskedSyncEndpoint:"never-report-feed-metadata",hasSyncEndpoint:true,status:onboardingBookingChannelStatusSchema.options[0],archivedAt:null,createdBy:randomUUID(),createdAt:f.review.createdAt}];const report=buildOnboardingOwnerPackage(f);expect(report.operatingModel.bookingChannels[0].displayName).toBe("Actual configured channel");expect(JSON.stringify(report)).not.toContain("never-report-feed-metadata");});
  it("requires actual native account/access evidence for any available owner capability",()=>{const f=fixture();f.ownerAccess.capabilities.portal=true;expect(()=>buildOnboardingOwnerPackage(f)).toThrow();f.ownerAccess.accessIds=[randomUUID()];f.ownerAccess.accountIds=[randomUUID()];expect(buildOnboardingOwnerPackage(f).ownerAccess.capabilities.portal).toBe(true);});
