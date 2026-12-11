@@ -77,7 +77,7 @@ type ActivationFixture={db:PrismaClient;origin:string;errors:string[];
  financial:Awaited<ReturnType<typeof nativeLeadBrowserFinancial>>;
  fixture:Awaited<ReturnType<typeof prepareNativeActivationBrowserFixture>>};
 const activationTest=test.extend<{preparedActivation:ActivationFixture}>({
- preparedActivation:[async({page},use,info)=>{
+ preparedActivation:[async({page},provideFixture,info)=>{
   const target=process.env.DATABASE_URL?new URL(process.env.DATABASE_URL):null;
   if(!target||!["127.0.0.1","localhost"].includes(target.hostname)||!(target.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&target.pathname==="/alvillas_os"))throw Error("Owned migrated243 activation browser database required");
   const db=new PrismaClient(),email=e2eEmail("native-activation-"+randomUUID(),info.project.name),password=process.env.ADMIN_PASSWORD??"correct horse battery staple",errors:string[]=[];
@@ -86,7 +86,7 @@ const activationTest=test.extend<{preparedActivation:ActivationFixture}>({
   await ensureE2EAccount(email,password,{permissionKeys:["onboarding:view"],page});const account=await withTenant(db,bootstrapOrganizationId,tx=>tx.userAccount.findUniqueOrThrow({where:{organizationId_email:{organizationId:bootstrapOrganizationId,email}}}));
   await page.goto("/en/login");await waitForE2EAdminLoginWindow(page,email);await page.getByTestId("login-email").fill(email);await page.getByTestId("login-password").fill(password);await page.getByTestId("login-submit").click();await Promise.all([page.waitForURL(/\/en\/app/u),completeE2EAdminMfa(page,email)]);await expect(page).toHaveURL(/\/en\/app/u);
   const origin=new URL(page.url()).origin,financial=await nativeLeadBrowserFinancial(db),fixture=await prepareNativeActivationBrowserFixture({organizationId:bootstrapOrganizationId,accountId:account.id,origin,output:info.outputPath("native-activation-prepared.private.json")});
-  await use({db,origin,errors,financial,fixture});
+  await provideFixture({db,origin,errors,financial,fixture});
   }finally{await db.$disconnect();}
  },{timeout:180000}]
 });
