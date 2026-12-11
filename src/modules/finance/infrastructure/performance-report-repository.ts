@@ -80,7 +80,14 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
 
   companyPostings(input: { currency: string; startsAt: Date; endsAt: Date }) {
     return this.tx.$queryRaw<CompanyPostingTotal[]>(Prisma.sql`
-      WITH cash_accounts AS MATERIALIZED (
+      WITH requested AS (
+        SELECT ${input.startsAt}::timestamptz AS starts_at, ${input.endsAt}::timestamptz AS ends_at
+      ), bounds AS (
+        SELECT starts_at, ends_at,
+          (starts_at AT TIME ZONE 'UTC')::date + CASE WHEN (starts_at AT TIME ZONE 'UTC')::time = time '00:00' THEN 0 ELSE 1 END AS complete_start,
+          (ends_at AT TIME ZONE 'UTC')::date AS complete_end
+        FROM requested
+      ), cash_accounts AS MATERIALIZED (
         SELECT a.id, a.organization_id, CASE WHEN a.account_type = 'ASSET_LOCATION' AND a.code ~ '^BANK($|_)'
           THEN 'bankBalance' ELSE 'cashBalance' END AS key
         FROM ledger_account a
@@ -90,39 +97,52 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
           OR (a.account_type = 'STAFF_WALLET' AND EXISTS (
             SELECT 1 FROM team_wallet w WHERE w.organization_id = a.organization_id AND w.ledger_account_id = a.id))
         )
-      ), cash_postings AS (
-        SELECT p.organization_id, p.transaction_id, a.key,
-          sum(CASE WHEN p.side = 'DEBIT' THEN p.amount ELSE -p.amount END) AS amount
-        FROM cash_accounts a
-        JOIN posting p ON p.organization_id = a.organization_id AND p.ledger_account_id = a.id
-        WHERE p.currency = ${input.currency}
-        GROUP BY p.organization_id, p.transaction_id, a.key
-      ), cash AS (
-        SELECT p.key, NULL::uuid AS "propertyId", sum(p.amount)::text AS amount
-        FROM cash_postings p
-        JOIN financial_transaction t ON t.organization_id = p.organization_id AND t.id = p.transaction_id
-        WHERE t.sealed AND t.occurred_at < ${input.endsAt}
-        GROUP BY p.key
-      ), period_postings AS (
-        SELECT CASE a.code
+      ), income_accounts AS MATERIALIZED (
+        SELECT a.id, a.organization_id, a.code, CASE a.code
           WHEN 'ALVILLAS_COMMISSION_REVENUE' THEN 'commission'
           WHEN 'ALVILLAS_SERVICE_REVENUE' THEN 'companyServiceRevenue'
           WHEN 'ALVILLAS_EXPENSE' THEN 'operatingCosts'
-        END AS key, p.dimensions->>'property_id' AS property_key,
-          sum(CASE WHEN (p.side = 'DEBIT') = (a.code = 'ALVILLAS_EXPENSE') THEN p.amount ELSE -p.amount END) AS amount
-        FROM financial_transaction t
-        JOIN posting p ON p.organization_id = t.organization_id AND p.transaction_id = t.id
-        JOIN ledger_account a ON a.organization_id = p.organization_id AND a.id = p.ledger_account_id
-        WHERE t.organization_id = ${this.organizationId}::uuid AND p.currency = ${input.currency}
-          AND t.sealed AND t.occurred_at >= ${input.startsAt} AND t.occurred_at < ${input.endsAt}
-          AND a.account_type = 'ALVILLAS_OWN'
+        END AS key
+        FROM ledger_account a
+        WHERE a.organization_id = ${this.organizationId}::uuid AND a.account_type = 'ALVILLAS_OWN'
           AND a.code IN ('ALVILLAS_COMMISSION_REVENUE', 'ALVILLAS_SERVICE_REVENUE', 'ALVILLAS_EXPENSE')
-        GROUP BY 1, 2
+      ), partial_ranges AS (
+        SELECT starts_at, least(ends_at, complete_start::timestamp AT TIME ZONE 'UTC') AS ends_at FROM bounds
+        UNION ALL
+        SELECT greatest(starts_at, greatest(complete_start, complete_end)::timestamp AT TIME ZONE 'UTC'), ends_at FROM bounds
+      ), cash_parts AS (
+        SELECT a.key, sum(d.amount) AS amount
+        FROM bounds b JOIN company_posting_day d ON d.posting_day < b.complete_end
+        JOIN cash_accounts a ON a.organization_id = d.organization_id AND a.id = d.ledger_account_id
+        WHERE d.organization_id = ${this.organizationId}::uuid AND d.currency = ${input.currency} AND d.company_total
+        GROUP BY a.key
+        UNION ALL
+        SELECT a.key, sum(CASE WHEN p.side = 'DEBIT' THEN p.amount ELSE -p.amount END)
+        FROM bounds b JOIN financial_transaction t
+          ON t.occurred_at >= (b.complete_end::timestamp AT TIME ZONE 'UTC') AND t.occurred_at < b.ends_at
+        JOIN posting p ON p.organization_id = t.organization_id AND p.transaction_id = t.id
+        JOIN cash_accounts a ON a.organization_id = p.organization_id AND a.id = p.ledger_account_id
+        WHERE t.organization_id = ${this.organizationId}::uuid AND t.sealed AND p.currency = ${input.currency}
+        GROUP BY a.key
+      ), period_parts AS (
+        SELECT a.key, d.property_key, sum(CASE WHEN a.code = 'ALVILLAS_EXPENSE' THEN d.amount ELSE -d.amount END) AS amount
+        FROM bounds b JOIN company_posting_day d ON d.posting_day >= b.complete_start AND d.posting_day < b.complete_end
+        JOIN income_accounts a ON a.organization_id = d.organization_id AND a.id = d.ledger_account_id
+        WHERE d.organization_id = ${this.organizationId}::uuid AND d.currency = ${input.currency} AND NOT d.company_total
+        GROUP BY a.key, d.property_key
+        UNION ALL
+        SELECT a.key, p.dimensions->>'property_id',
+          sum(CASE WHEN (p.side = 'DEBIT') = (a.code = 'ALVILLAS_EXPENSE') THEN p.amount ELSE -p.amount END)
+        FROM partial_ranges b JOIN financial_transaction t ON t.occurred_at >= b.starts_at AND t.occurred_at < b.ends_at
+        JOIN posting p ON p.organization_id = t.organization_id AND p.transaction_id = t.id
+        JOIN income_accounts a ON a.organization_id = p.organization_id AND a.id = p.ledger_account_id
+        WHERE b.starts_at < b.ends_at AND t.organization_id = ${this.organizationId}::uuid AND t.sealed AND p.currency = ${input.currency}
+        GROUP BY a.key, p.dimensions->>'property_id'
       )
-      SELECT key, "propertyId", amount FROM cash
+      SELECT key, NULL::uuid AS "propertyId", sum(amount)::text AS amount FROM cash_parts GROUP BY key
       UNION ALL
       SELECT p.key, property.id AS "propertyId", sum(p.amount)::text AS amount
-      FROM period_postings p
+      FROM period_parts p
       LEFT JOIN property ON property.organization_id = ${this.organizationId}::uuid AND property.id::text = p.property_key
       GROUP BY p.key, property.id
       ORDER BY key, "propertyId"`);

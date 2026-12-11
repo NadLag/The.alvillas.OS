@@ -408,6 +408,7 @@ model Organization {
   reportRuns ReportRun[]
   reportCalendarSourceRevision ReportCalendarSourceRevision?
   reportCalendarMaterializations ReportCalendarMaterialization[]
+  companyPostingDays CompanyPostingDay[]
   assetLifecycleEvents AssetLifecycleEvent[]
   workOrderAssetRevisions MaintenanceWorkOrderAsset[]
   assets Asset[]
@@ -2009,6 +2010,7 @@ model SyncOp {
 }
 
 model LedgerAccount {
+  companyPostingDays CompanyPostingDay[]
   externalPaymentIntents ExternalPaymentIntent[]
   receivedGuestPayments GuestPaymentReceipt[] @relation("GuestPaymentLocation")
   guestPaymentClaims GuestPaymentReceipt[] @relation("GuestPaymentClaim")
@@ -7307,6 +7309,22 @@ model ReportCalendarMaterialization {
   @@id([organizationId, periodKey])
   @@index([organizationId, fromOn, toOn], map: "report_calendar_materialization_range_idx")
   @@map("report_calendar_materialization")
+}
+
+model CompanyPostingDay {
+  organizationId String @map("organization_id") @db.Uuid
+  ledgerAccountId String @map("ledger_account_id") @db.Uuid
+  postingDay DateTime @map("posting_day") @db.Date
+  currency String @db.Char(3)
+  companyTotal Boolean @map("company_total")
+  propertyKey String @map("property_key")
+  stripe Int @db.SmallInt
+  amount Decimal @db.Decimal(38, 2)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  ledgerAccount LedgerAccount @relation(fields: [organizationId, ledgerAccountId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "company_posting_day_account_fkey")
+
+  @@id([organizationId, currency, companyTotal, postingDay, ledgerAccountId, propertyKey, stripe])
+  @@map("company_posting_day")
 }
 
 model ReportRun {
