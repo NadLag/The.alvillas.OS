@@ -17,6 +17,15 @@ test("the public website offers localized navigation, assessment and sign-in at 
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", `https://alvillas.com/${locale}`);
     await expect(page.getByTestId("home-sign-in")).toHaveAttribute("href", `/${locale}/login`);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    const main = page.getByRole("main");
+    const skip = page.getByRole("link", { name: t.skipToContent });
+    await page.keyboard.press("Tab");
+    await expect(skip).toBeFocused();
+    await expect(skip).toHaveCSS("clip-path", "none");
+    await page.keyboard.press("Enter");
+    await expect(main).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(main.locator(":focus")).toHaveCount(1);
   }
   const t = ar.Website;
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
