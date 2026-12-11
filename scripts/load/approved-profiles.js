@@ -37,8 +37,9 @@ if (dataset.profile !== profile || dataset.properties !== Number(profile)
 const administrator = __ENV.ALVILLAS_LOAD_ADMIN_COOKIE ?? "";
 const field = __ENV.ALVILLAS_LOAD_FIELD_COOKIE ?? "";
 const fieldAccount = __ENV.ALVILLAS_LOAD_FIELD_ACCOUNT_ID ?? "";
-if (!administrator.trim() || !field.trim() || /[\r\n]/.test(administrator + field) || !uuid.test(fieldAccount)) {
-  throw new Error("Fixture administrator and field sessions are required.");
+const fieldTask = __ENV.ALVILLAS_LOAD_FIELD_TASK_ID ?? "";
+if (!administrator.trim() || !field.trim() || /[\r\n]/.test(administrator + field) || !uuid.test(fieldAccount) || !uuid.test(fieldTask)) {
+  throw new Error("Fixture administrator and field sessions and the assigned task are required.");
 }
 
 const durations = {
@@ -95,7 +96,7 @@ function reportOk(response) {
 function fieldOk(response) {
   const result = object(response);
   return result?.organization_id === dataset.organizationId && result.actor_user_id === fieldAccount
-    && result.op_schema_version === 1 && Array.isArray(result.tasks) && result.tasks.some(task => task.assigned === true);
+    && result.op_schema_version === 1 && Array.isArray(result.tasks) && result.tasks.some(task => task.id === fieldTask && task.canEdit === true);
 }
 
 export function setup() {
