@@ -1,0 +1,47 @@
+name: Isolated 500-property qualification
+
+on:
+  push:
+    branches: [work/F-PRF-01-04-performance-acceptance-dec10]
+    paths:
+      - .github/workflows/isolated-performance-qualification.yml
+      - scripts/load/isolated-qualification/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-500-property-qualification
+  cancel-in-progress: false
+
+jobs:
+  synthetic-capacity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    env:
+      ALVILLAS_LOAD_EXPECTED_SHA: 9ef93c80cab0bcbc600d3351f11417ab6170ee2c
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: rehearsal
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ALVILLAS_LOAD_EXPECTED_SHA }}
+          persist-credentials: false
+          path: application
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: application/.nvmrc
+      - name: Run the exact application with the authenticated isolated profile
+        run: bash rehearsal/scripts/load/isolated-qualification/run.sh
+      - name: Retain workload counts, timings and the exact revision
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-500-property-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/alvillas-capacity-evidence/*.txt
+            ${{ runner.temp }}/alvillas-capacity-evidence/*.json
+          if-no-files-found: error
+          retention-days: 30

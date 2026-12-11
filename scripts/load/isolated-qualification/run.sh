@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+evidence="$RUNNER_TEMP/alvillas-capacity-evidence"
+mkdir "$evidence"
+rehearsal="$GITHUB_WORKSPACE/rehearsal/scripts/load/isolated-qualification"
+application="$GITHUB_WORKSPACE/application"
+database=alvillas_load_hosted_qa_dec11
+container=alvillas-500-synthetic-db
+mount_path="$RUNNER_TEMP/alvillas-compressed-fixture"
+mount_image="$RUNNER_TEMP/alvillas-compressed-fixture.img"
+capacity_reserve=4600
+profile=500
+app_pid=
+database_started=false
+phase=capacity
+
+cleanup() {
+  if [[ -n "$app_pid" ]]; then kill "$app_pid" 2>/dev/null || true; fi
+  if [[ "$database_started" == true ]]; then docker rm --force "$container" >/dev/null; fi
+  if mountpoint -q "$mount_path"; then
+    sudo btrfs filesystem usage "$mount_path" > "$evidence/storage-final.txt"
+    sudo umount "$mount_path"
+  fi
+}
+trap cleanup EXIT
+trap 'printf "The %s step failed at line %s.\n" "$phase" "$LINENO" > "$evidence/failure.txt"' ERR
+
+test "$(git -C "$application" rev-parse HEAD)" = "$ALVILLAS_LOAD_EXPECTED_SHA"
+printf '%s\n' "$ALVILLAS_LOAD_EXPECTED_SHA" > "$evidence/application-revision.txt"
+df -h "$RUNNER_TEMP" > "$evidence/storage-initial.txt"
+if ! command -v mkfs.btrfs >/dev/null || ! command -v psql >/dev/null; then
+  sudo apt-get update -qq
+  sudo apt-get install -y --no-install-recommends btrfs-progs postgresql-client
+fi
+free_mib=$(df -BM --output=avail "$RUNNER_TEMP" | awk 'NR==2{sub(/M$/, ""); print $1}')
+fixture_mib=$((free_mib - capacity_reserve))
+if ((fixture_mib < 8500)); then
+  printf 'The standard runner has %s MiB free. The complete 500-property fixture requires additional isolated capacity.\n' "$free_mib" | tee "$evidence/storage-capacity.txt"
+  exit 1
+fi
+if ((fixture_mib > 15000)); then fixture_mib=15000; fi
+mkdir "$mount_path"
+fallocate -l "${fixture_mib}M" "$mount_image"
+mkfs.btrfs -q "$mount_image"
+sudo mount -o loop,compress-force=zstd:3,noatime "$mount_image" "$mount_path"
+sudo mkdir "$mount_path/postgres"
+sudo chown "$USER" "$mount_path/postgres"
+PGPASSWORD=$(openssl rand -hex 24)
+AUTH_SECRET=$(openssl rand -hex 32)
+ENCRYPTION_KEYS="isolated-load:$(openssl rand -base64 32)"
+printf '::add-mask::%s\n' "$PGPASSWORD" "$AUTH_SECRET" "$ENCRYPTION_KEYS"
+export PGPASSWORD AUTH_SECRET ENCRYPTION_KEYS
+export PGHOST=127.0.0.1 PGPORT=55550 PGUSER=postgres PGDATABASE="$database"
+
+phase=postgresql
+docker run --rm --detach --name "$container" --network host \
+  --env "POSTGRES_PASSWORD=$PGPASSWORD" --env "POSTGRES_DB=$database" \
+  --mount "type=bind,src=$mount_path/postgres,dst=/var/lib/postgresql/data" \
+  --shm-size 1g postgres:17-alpine -p 55550 -c listen_addresses=127.0.0.1 \
+  -c max_wal_size=512MB -c shared_buffers=512MB -c checkpoint_timeout=10min >/dev/null
+database_started=true
+for attempt in $(seq 1 45); do
+  if psql -XqAtw -c 'SELECT 1' >/dev/null 2>&1; then break; fi
+  sleep 2
+done
+test "$(psql -XqAtw -c 'SELECT current_database()')" = "$database"
+psql -XqAtw -c 'SHOW server_version' > "$evidence/postgresql-version.txt"
+
+cd "$application"
+phase=dependencies
+npm ci --no-audit --no-fund > "$evidence/install.log" 2>&1
+node node_modules/prisma/build/index.js generate > "$evidence/prisma-generation.log" 2>&1
+export DATABASE_URL="postgresql://postgres:$PGPASSWORD@127.0.0.1:55550/$database?schema=public"
+export DIRECT_DATABASE_URL="$DATABASE_URL" TEST_DATABASE_URL="$DATABASE_URL"
+export AUTH_URL=http://localhost:55515 APP_URL=http://localhost:55515 AUTH_TRUST_HOST=true
+export PLAYWRIGHT_TEST_BASE_URL="$AUTH_URL" VERCEL_GIT_COMMIT_SHA="$ALVILLAS_LOAD_EXPECTED_SHA"
+export RESERVATION_ADAPTER_MODE=none NEXT_TELEMETRY_DISABLED=1
+node node_modules/prisma/build/index.js migrate deploy > "$evidence/migrations.log" 2>&1
+mkdir -p .tmp
+node --input-type=module <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const original = readFileSync('prisma/seed.ts', 'utf8');
+const scoped = original.replace('000000000100";', '000000000001";');
+if (original === scoped) throw new Error('The existing fictional bootstrap seed changed');
+writeFileSync('.tmp/hosted-load-bootstrap.ts', scoped, { flag: 'wx' });
+NODE
+node --import tsx .tmp/hosted-load-bootstrap.ts > "$evidence/bootstrap.log" 2>&1
+npx playwright install --with-deps chromium > "$evidence/browser-install.log" 2>&1
+
+curl --fail --silent --show-error --location \
+  https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz \
+  --output "$RUNNER_TEMP/k6-v2.4.0-linux-amd64.tar.gz"
+printf '%s  %s\n' 5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87 \
+  "$RUNNER_TEMP/k6-v2.4.0-linux-amd64.tar.gz" | sha256sum --check --strict
+tar -xzf "$RUNNER_TEMP/k6-v2.4.0-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
+export ALVILLAS_LOAD_K6="$RUNNER_TEMP/k6-v2.4.0-linux-amd64/k6"
+
+export NODE_OPTIONS=--max-old-space-size=6144
+phase=production-build
+node --import tsx scripts/build-field-worker.ts > "$evidence/worker-build.log" 2>&1
+plan=$(node scripts/prepare-build-typecheck.mjs)
+export ALVILLAS_BUILD_TSCONFIG
+ALVILLAS_BUILD_TSCONFIG=$(node --input-type=module - "$plan" <<'NODE'
+import { readFileSync } from 'node:fs';
+import { relative } from 'node:path';
+const plan = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+const compiler = plan.projects.find(project => project.name === 'application');
+process.stdout.write(relative(plan.root, compiler.path));
+NODE
+)
+cp next.config.mjs "$RUNNER_TEMP/alvillas-next-original.mjs"
+node --input-type=module <<'NODE'
+import { readFileSync, writeFileSync } from 'node:fs';
+const path = 'next.config.mjs';
+const original = readFileSync(path, 'utf8');
+const bounded = original.replace('  poweredByHeader: false,', '  poweredByHeader: false,\n  webpack(config) { config.cache = false; return config; },');
+if (original === bounded) throw new Error('The original local build cache setting changed');
+writeFileSync(path, bounded);
+NODE
+if node node_modules/next/dist/bin/next build --webpack > "$evidence/production-build.log" 2>&1; then
+  cp "$RUNNER_TEMP/alvillas-next-original.mjs" next.config.mjs
+else
+  cp "$RUNNER_TEMP/alvillas-next-original.mjs" next.config.mjs
+  printf 'The production build failed.\n' > "$evidence/failure.txt"
+  tail -17 "$evidence/production-build.log"
+  exit 1
+fi
+git diff --exit-code -- next.config.mjs
+cp .next/BUILD_ID "$evidence/build-id.txt"
+
+phase=fixture-history
+for first in $(seq 0 5 55); do
+  last=$((first + 4))
+  if ! psql -Xw --set first_month="$first" --set last_month="$last" \
+      --file "$rehearsal/history.sql" > "$evidence/history-$first-$last.log" 2>&1; then
+    printf 'The native seed failed in months %s through %s.\n' "$first" "$last" > "$evidence/failure.txt"
+    tail -12 "$evidence/history-$first-$last.log"
+    exit 1
+  fi
+  bytes=$(psql -XqwAt -c 'SELECT pg_database_size(current_database())')
+  printf 'Loaded %s of 60 months, %s logical PostgreSQL bytes\n' "$((last + 1))" "$bytes" | tee -a "$evidence/history-progress.txt"
+done
+psql -XqAtw -c 'ANALYZE'
+
+export ALVILLAS_LOAD_PROFILE="$profile" ALVILLAS_LOAD_THROUGH_ON=2026-11-30
+export ALVILLAS_LOAD_ORGANIZATION_ID=018f0a0b-0000-7000-9000-000000000001
+export ALVILLAS_LOAD_DB_URL="$DATABASE_URL"
+phase=volume-verification
+node --import tsx scripts/load/verify-dataset.ts > "$evidence/volume.attestation.json"
+
+phase=authentication-and-workload
+node --import tsx --input-type=module <<'NODE'
+import { PrismaClient } from '@prisma/client';
+import { provisionIntegrationRole } from './tests/integration/support/database-role.ts';
+const db = new PrismaClient();
+try { await provisionIntegrationRole(db, 'alvillas_ops_tests'); }
+finally { await db.$disconnect(); }
+NODE
+runtime="postgresql://alvillas_ops_tests:alvillas_ops_tests@127.0.0.1:55550/$database?schema=public"
+DATABASE_URL="$runtime" DIRECT_DATABASE_URL="$runtime" NODE_ENV=production \
+  node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 55515 > "$evidence/runtime.log" 2>&1 &
+app_pid=$!
+for attempt in $(seq 1 30); do
+  if curl --fail --silent http://127.0.0.1:55515/api/version > "$evidence/running-application.json"; then break; fi
+  sleep 2
+done
+node -e 'if (require(process.argv[1]).version !== process.env.ALVILLAS_LOAD_EXPECTED_SHA) process.exit(1)' "$evidence/running-application.json"
+cp "$rehearsal/authenticated.ts" .tmp/hosted-load-authenticated.ts
+node --import tsx .tmp/hosted-load-authenticated.ts "$evidence/volume.attestation.json" "$evidence/authenticated-summary.json" | tee "$evidence/authenticated.log"
