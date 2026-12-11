@@ -80,29 +80,52 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
 
   companyPostings(input: { currency: string; startsAt: Date; endsAt: Date }) {
     return this.tx.$queryRaw<CompanyPostingTotal[]>(Prisma.sql`
-      WITH classified AS (
-        SELECT CASE
-          WHEN a.account_type = 'ALVILLAS_OWN' AND a.code = 'ALVILLAS_COMMISSION_REVENUE' THEN 'commission'
-          WHEN a.account_type = 'ALVILLAS_OWN' AND a.code = 'ALVILLAS_SERVICE_REVENUE' THEN 'companyServiceRevenue'
-          WHEN a.account_type = 'ALVILLAS_OWN' AND a.code = 'ALVILLAS_EXPENSE' THEN 'operatingCosts'
-          WHEN a.account_type = 'ASSET_LOCATION' AND a.normal_side = 'DEBIT' AND a.code ~ '^BANK($|_)' THEN 'bankBalance'
-          WHEN a.account_type = 'ASSET_LOCATION' AND a.normal_side = 'DEBIT' AND a.code ~ '^CASH($|_)'
-            AND a.code !~ '^CASH_CUSTODY($|[_:])' THEN 'cashBalance'
-          WHEN a.account_type = 'STAFF_WALLET' AND a.normal_side = 'DEBIT' AND EXISTS (
-            SELECT 1 FROM team_wallet w WHERE w.organization_id = a.organization_id AND w.ledger_account_id = a.id
-          ) THEN 'cashBalance'
-        END AS key, property.id AS property_id, p.amount, p.side, t.occurred_at
-        FROM posting p
+      WITH cash_accounts AS MATERIALIZED (
+        SELECT a.id, a.organization_id, CASE WHEN a.account_type = 'ASSET_LOCATION' AND a.code ~ '^BANK($|_)'
+          THEN 'bankBalance' ELSE 'cashBalance' END AS key
+        FROM ledger_account a
+        WHERE a.organization_id = ${this.organizationId}::uuid AND a.normal_side = 'DEBIT' AND (
+          (a.account_type = 'ASSET_LOCATION' AND (a.code ~ '^BANK($|_)'
+            OR (a.code ~ '^CASH($|_)' AND a.code !~ '^CASH_CUSTODY($|[_:])')))
+          OR (a.account_type = 'STAFF_WALLET' AND EXISTS (
+            SELECT 1 FROM team_wallet w WHERE w.organization_id = a.organization_id AND w.ledger_account_id = a.id))
+        )
+      ), cash_postings AS (
+        SELECT p.organization_id, p.transaction_id, a.key,
+          sum(CASE WHEN p.side = 'DEBIT' THEN p.amount ELSE -p.amount END) AS amount
+        FROM cash_accounts a
+        JOIN posting p ON p.organization_id = a.organization_id AND p.ledger_account_id = a.id
+        WHERE p.currency = ${input.currency}
+        GROUP BY p.organization_id, p.transaction_id, a.key
+      ), cash AS (
+        SELECT p.key, NULL::uuid AS "propertyId", sum(p.amount)::text AS amount
+        FROM cash_postings p
         JOIN financial_transaction t ON t.organization_id = p.organization_id AND t.id = p.transaction_id
+        WHERE t.sealed AND t.occurred_at < ${input.endsAt}
+        GROUP BY p.key
+      ), period_postings AS (
+        SELECT CASE a.code
+          WHEN 'ALVILLAS_COMMISSION_REVENUE' THEN 'commission'
+          WHEN 'ALVILLAS_SERVICE_REVENUE' THEN 'companyServiceRevenue'
+          WHEN 'ALVILLAS_EXPENSE' THEN 'operatingCosts'
+        END AS key, p.dimensions->>'property_id' AS property_key,
+          sum(CASE WHEN (p.side = 'DEBIT') = (a.code = 'ALVILLAS_EXPENSE') THEN p.amount ELSE -p.amount END) AS amount
+        FROM financial_transaction t
+        JOIN posting p ON p.organization_id = t.organization_id AND p.transaction_id = t.id
         JOIN ledger_account a ON a.organization_id = p.organization_id AND a.id = p.ledger_account_id
-        LEFT JOIN property ON property.organization_id = p.organization_id AND property.id::text = p.dimensions->>'property_id'
-        WHERE p.organization_id = ${this.organizationId}::uuid AND p.currency = ${input.currency}
-          AND t.sealed AND t.occurred_at < ${input.endsAt}
-          AND (a.account_type IN ('ASSET_LOCATION', 'STAFF_WALLET') OR t.occurred_at >= ${input.startsAt})
+        WHERE t.organization_id = ${this.organizationId}::uuid AND p.currency = ${input.currency}
+          AND t.sealed AND t.occurred_at >= ${input.startsAt} AND t.occurred_at < ${input.endsAt}
+          AND a.account_type = 'ALVILLAS_OWN'
+          AND a.code IN ('ALVILLAS_COMMISSION_REVENUE', 'ALVILLAS_SERVICE_REVENUE', 'ALVILLAS_EXPENSE')
+        GROUP BY 1, 2
       )
-      SELECT key, CASE WHEN key IN ('cashBalance','bankBalance') THEN NULL ELSE property_id END AS "propertyId",
-        sum(CASE WHEN (side = 'DEBIT') = (key IN ('operatingCosts','bankBalance','cashBalance')) THEN amount ELSE -amount END)::text AS amount
-      FROM classified WHERE key IS NOT NULL GROUP BY key, "propertyId" ORDER BY key, "propertyId"`);
+      SELECT key, "propertyId", amount FROM cash
+      UNION ALL
+      SELECT p.key, property.id AS "propertyId", sum(p.amount)::text AS amount
+      FROM period_postings p
+      LEFT JOIN property ON property.organization_id = ${this.organizationId}::uuid AND property.id::text = p.property_key
+      GROUP BY p.key, property.id
+      ORDER BY key, "propertyId"`);
   }
 
   teamPerformance(input: { currency: string; timezone: string; fromOn: string; toOn: string; startsAt: Date; endsAt: Date }) {
