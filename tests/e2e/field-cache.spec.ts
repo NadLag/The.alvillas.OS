@@ -10,6 +10,23 @@ import en from "../../messages/en.json" with { type: "json" };
 
 test.use({ serviceWorkers: "allow", actionTimeout: 30000, navigationTimeout: 60000 });
 const drafts = z.array(z.object({ taskId: z.uuid(), checklistItemIds: z.array(z.uuid()), note: z.string() }));
+
+test("Field offline sign-in has a 48 px touch target in each locale", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.setViewportSize({ width: 360, height: 800 });
+  for (const locale of ["en", "fr", "ar"] as const) {
+    await page.goto(`/${locale}/offline/field`);
+    const signIn = page.getByTestId("field-cache-sign-in").getByRole("link");
+    await expect(signIn).toBeVisible({ timeout: 15000 });
+    await expect(signIn).toHaveAttribute("href", `/${locale}/login?surface=field`);
+    await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
+    const target = await signIn.boundingBox();
+    expect(target?.height ?? 0).toBeGreaterThanOrEqual(48);
+    expect(target?.width ?? 0).toBeGreaterThanOrEqual(48);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  }
+});
+
 test("Field day cache survives offline reload, language changes and a single durable completion", async ({ page }, info) => {
   test.skip(!process.env.DATABASE_URL, "Real PostgreSQL required for field day cache"); test.setTimeout(240000);
   const f = await openFieldFixture(page, info, "en", { checklistItems: 3 });

@@ -105,7 +105,7 @@ function OfflineWork({ locale, changeLocale }: { locale: AppLocale; changeLocale
     {linenBlocked ? <p role="status" data-testid="field-linen-navigation-blocked">{linen("unsaved")}</p> : null}
     {inventoryBlocked ? <p role="status" data-testid="field-inventory-navigation-blocked">{inventory("unsaved")}</p> : null}
     {cashBlocked ? <p role="status" data-testid="field-cash-navigation-blocked">{cash("unsaved")}</p> : null}
-    {loading ? <p role="status">{cache("preparing")}</p> : !scope ? <EmptyState testId="field-cache-sign-in"><span>{cache("signIn")}</span> <a className="primary-button" href={`/${locale}/login?surface=field`}>{cache("signInAction")}</a></EmptyState> : <>
+    {loading ? <p role="status">{cache("preparing")}</p> : !scope ? <EmptyState testId="field-cache-sign-in"><span>{cache("signIn")}</span> <a className="primary-button field-offline-sign-in-link" href={`/${locale}/login?surface=field`}>{cache("signInAction")}</a></EmptyState> : <>
       <FieldPwa organizationId={scope.organizationId} userId={scope.userId} audience={audience} />
       {snapshotAt ? <p>{cache("lastUpdated", { time: formatDateTime(locale, new Date(snapshotAt)) })}</p> : null}
       {!walletOpen && !taskId && walletAvailable ? <button className="secondary-button" type="button" data-testid="field-wallet-entry" onClick={() => { setWalletOpen(true); history.pushState(null, "", path(locale, null, true)); }}>{wallet("title")}</button> : null}
