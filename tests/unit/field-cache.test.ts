@@ -262,10 +262,14 @@ describe("field work cache", () => {
 
   it("wipes cached jobs and drafts on account change or logout and ignores stale-account wipes", async () => {
     const queue = await setup(), task = job(), other = { organizationId: randomUUID(), userId: randomUUID() };
-    await publish(queue, scope, 0, [task], [], "cursor", stamp); await draft(queue, scope, task.id, [], "Private note");
+    const second = job();
+    await publish(queue, scope, 0, [task, second], [], "cursor", stamp); await draft(queue, scope, task.id, [], "Private note");
+    expect((await queue.readCache(scope, "assigned", task.id)).tasks).toEqual([task]);
+    expect((await queue.readCache(scope, "supervised", task.id)).tasks).toEqual([]);
     await queue.activate(other); expect(await queue.jobs.count()).toBe(0); expect(await queue.drafts.count()).toBe(0); expect(await queue.cacheState.toArray()).toEqual([expect.objectContaining({ ...other, generation: 0, incarnation: expect.any(String) as string })]);
     const fresh = job(); await publish(queue, other, 0, [fresh], [], "cursor", stamp); await queue.wipe(scope);
     expect(await queue.cachedJobs(other)).toEqual([fresh]); await expect(queue.readCache(scope)).rejects.toThrow("FIELD_SESSION_CHANGED");
+    await expect(queue.readCache(scope, "assigned", task.id)).rejects.toThrow("FIELD_SESSION_CHANGED");
     await queue.wipe(); expect(await queue.jobs.count()).toBe(0); expect(await queue.metadata.count()).toBe(0);
   });
 
