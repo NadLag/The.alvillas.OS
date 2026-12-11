@@ -143,6 +143,7 @@ export function FieldTaskCompletionForm({
   const completing = useRef(false);
   const [note, setNote] = useState("");
   const [offline, setOffline] = useState(false);
+  const [controlsReady, setControlsReady] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
   const [draftSaved, setDraftSaved] = useState(false);
   const [cacheRevision, setCacheRevision] = useState(0);
@@ -197,7 +198,10 @@ export function FieldTaskCompletionForm({
       } finally { syncing.current = false; }
     }
     const handleSync = () => { if (!cancelled) { setOffline(!navigator.onLine); void sync(); } };
-    queueMicrotask(handleSync);
+    queueMicrotask(() => {
+      if (!cancelled) setControlsReady(true);
+      handleSync();
+    });
     const retry = window.setInterval(handleSync, 30_000);
     window.addEventListener("online", handleSync);
     window.addEventListener("offline", handleSync);
@@ -320,7 +324,7 @@ export function FieldTaskCompletionForm({
             <input
               data-testid="field-checklist-item"
               checked={checked.has(item.id)}
-              disabled={queued || pending || readOnly}
+              disabled={!controlsReady || queued || pending || readOnly}
               onChange={event=>{edited.current=true;setDraftSaved(false);setChecked(before=>{const next=new Set(before);if(event.target.checked)next.add(item.id);else next.delete(item.id);return next;});}}
               name="checklistItemIds"
               type="checkbox"
@@ -332,7 +336,7 @@ export function FieldTaskCompletionForm({
       </div>
       <label className="field">
         <span>{labels.note}</span>
-        <textarea name="note" rows={3} maxLength={1000} disabled={queued || pending || readOnly} value={note} onChange={event => { edited.current=true;setDraftSaved(false);setNote(event.target.value); }} />
+        <textarea name="note" rows={3} maxLength={1000} disabled={!controlsReady || queued || pending || readOnly} value={note} onChange={event => { edited.current=true;setDraftSaved(false);setNote(event.target.value); }} />
       </label>
       {message ? (
         <p className="form-error" data-testid="field-task-form-error" role="alert">
@@ -355,12 +359,12 @@ export function FieldTaskCompletionForm({
       <button
         className="primary-button field-complete-button"
         data-testid="field-task-complete"
-        disabled={readOnly || pending || queued || progressPending || checkedCount!==checklistItems.length}
+        disabled={!controlsReady || readOnly || pending || queued || progressPending || checkedCount!==checklistItems.length}
         type="submit"
       >
         {pending || queueStatus === "syncing" ? labels.completing : labels.complete}
       </button>
-      <button className="secondary-button field-complete-button" type="submit" data-progress="true" formAction={progressAction} disabled={readOnly||pending||queued||progressPending||offline}>{progressText('saveProgress')}</button>
+      <button className="secondary-button field-complete-button" type="submit" data-progress="true" formAction={progressAction} disabled={!controlsReady||readOnly||pending||queued||progressPending||offline}>{progressText('saveProgress')}</button>
       {offline && !queued ? <p>{fieldText("offlineProgress")}</p> : null}
       {draftSaved && !queued ? <p aria-live="polite" data-testid="field-draft-saved">{fieldText("draftSaved")}</p> : null}
       {progress.status==='saved'?<p role="status" data-testid="field-task-progress-status">{progressText('saved')}</p>:progress.status==='error'?<p role="alert">{progressText(`errors.${progress.message??'generic'}`)}</p>:null}

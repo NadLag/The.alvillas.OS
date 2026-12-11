@@ -425,7 +425,7 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    const record = (tx: TenantTransaction, occurredAt: string, amount: string, propertyId = f.property.id) => {
      const value = Money.of(amount, "MAD"), dimensions = { property_id: propertyId };
      return new FinanceRepository(tx, f.org).createFinancialTransaction({ reference: randomUUID(), idempotencyKey: randomUUID(),
-       occurredAt: new Date(occurredAt), createdBy: f.account.id, postings: [
+       occurredAt: new Date(occurredAt), description: "Fictional company report period boundary", createdBy: f.account.id, postings: [
          { ledgerAccountId: accounts.bank.id, side: "DEBIT", amount: value, bucket: "REPORT_TEST", dimensions },
          { ledgerAccountId: accounts.income.id, side: "CREDIT", amount: value, bucket: "REPORT_TEST", dimensions }
        ] });

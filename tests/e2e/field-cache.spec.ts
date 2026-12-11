@@ -15,7 +15,11 @@ test("Field offline sign-in has a 48 px touch target in each locale", async ({ p
   test.setTimeout(90000);
   await page.setViewportSize({ width: 360, height: 800 });
   for (const locale of ["en", "fr", "ar"] as const) {
-    await page.goto(`/${locale}/offline/field`);
+    const response = await page.goto(`/${locale}/offline/field`);
+    expect(response?.status()).toBe(200);
+    const shell = await response!.text();
+    expect(shell).toContain('data-field-offline-shell="public"');
+    expect(shell).not.toContain("CompanyLedger");
     const signIn = page.getByTestId("field-cache-sign-in").getByRole("link");
     await expect(signIn).toBeVisible({ timeout: 15000 });
     await expect(signIn).toHaveAttribute("href", `/${locale}/login?surface=field`);

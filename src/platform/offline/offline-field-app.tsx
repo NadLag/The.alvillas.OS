@@ -1,13 +1,10 @@
 "use client";
 import {TransferDetails} from "@/platform/services/transfer-details";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { liveQuery } from "dexie";
 import { NextIntlClientProvider, useTranslations } from "next-intl";
 import { z } from "zod";
-import en from "../../../messages/en.json";
-import fr from "../../../messages/fr.json";
-import ar from "../../../messages/ar.json";
 import { EmptyState, FieldShell, ShellHeader } from "@/design-system/shells";
 import { formatDate, formatDateTime } from "@/i18n/format";
 import { localeDirection, type AppLocale } from "@/i18n/routing";
@@ -30,11 +27,12 @@ import { FieldInventory, FieldLinen } from "./field-linen";
 import { FieldProxyForm } from "@/modules/reservations/ui/field-proxy-form";
 import type { FieldCacheAudience } from "./field-queue-store";
 
-function fieldMessages(messages: typeof en) {
-  return { Transfers:messages.Transfers,Groceries:messages.Groceries,ChefMenu:messages.ChefMenu,ChefShopping:messages.ChefShopping, Field: messages.Field, FieldProxy: messages.FieldProxy, FieldLinen: messages.FieldLinen, FieldInventory: messages.FieldInventory, FieldCash: messages.FieldCash, FieldCache: messages.FieldCache, FieldPwa: messages.FieldPwa, FieldPhoto: messages.FieldPhoto, FieldIssue: messages.FieldIssue, FieldWallet: messages.FieldWallet, Operations: { manage: messages.Operations.manage } };
-}
-const catalogs = { en: fieldMessages(en), fr: fieldMessages(fr), ar: fieldMessages(ar) };
-export function OfflineFieldApp({ initialLocale }: { initialLocale: AppLocale }) {
+type FieldLocaleMessages = NonNullable<ComponentProps<typeof NextIntlClientProvider>["messages"]>;
+
+export function OfflineFieldApp({ initialLocale, catalogs }: {
+  initialLocale: AppLocale;
+  catalogs: Record<AppLocale, FieldLocaleMessages>;
+}) {
   const [locale, setLocale] = useState(initialLocale);
   useEffect(() => { document.documentElement.lang = locale; document.documentElement.dir = localeDirection(locale); }, [locale]);
   return <NextIntlClientProvider locale={locale} messages={catalogs[locale]}><OfflineWork locale={locale} changeLocale={setLocale} /></NextIntlClientProvider>;
