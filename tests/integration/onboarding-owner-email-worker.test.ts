@@ -10,6 +10,8 @@ import {createInngestOutboxHandlers} from "@/platform/events/inngest";
 import {onboardingOwnerEmailEvent} from "@/platform/events/onboarding-owner-email";
 import {OutboxRetryError} from "@/platform/events/outbox-dispatcher";
 import {verifyDigestReceipt} from "@/platform/email/digest-receipt";
+import * as ownerEmailTemplate from "@/platform/email/onboarding-owner-package";
+import {jsonbFingerprint} from "@/platform/http/command-fingerprint";
 import {recordDigestReceipt} from "@/platform/notifications/digest-service";
 import * as source from "@/platform/notifications/onboarding-owner-email-source";
 import {reviewOnboardingOwnerPackage,admitOnboardingOwnerPackage,recoverOnboardingOwnerPackage} from "@/modules/onboarding/application/onboarding-owner-package-service";
@@ -96,6 +98,30 @@ describe("native owner package canonical email worker with actual PostgreSQL and
   expect(wire.text).not.toContain("owner-package-ar.pdf");
   const original=await withTenant(db,f.organizationId,tx=>tx.ownerOnboardingDelivery.findUniqueOrThrow({where:{id:saved.pending.id}})),plan=original.documentPlan as Array<{locale:string;sha256:string;byteSize:number}>;expect(wire.attachments.map(item=>({filename:item.filename,sha256:createHash("sha256").update(Buffer.from(item.content,"base64")).digest("hex"),byteSize:Buffer.from(item.content,"base64").length}))).toEqual(plan.map(item=>({filename:"owner-package-"+item.locale+".pdf",sha256:item.sha256,byteSize:item.byteSize})));
   expect(await recoverOnboardingOwnerDelivery(f.ctx,{packageId:f.packageId,idempotencyKey:saved.command.idempotencyKey},f.deps)).toMatchObject({delivery:{state:"ACCEPTED",deliveryRecordId:row.id,deliveredAt:null}});expect(await signed(saved.event,"email.delivered")).toBe(true);expect(await recoverOnboardingOwnerDelivery(f.ctx,{packageId:f.packageId,idempotencyKey:saved.command.idempotencyKey},f.deps)).toMatchObject({delivery:{state:"DELIVERED",deliveryRecordId:row.id}});await run(saved.event);expect(requests).toHaveLength(before+1);
+ },120000);
+ it("sends a pending original whose email rendering predates the current template",async()=>{
+  const render=ownerEmailTemplate.renderOnboardingOwnerPackageEmails;
+  const originalText="Dossier de bienvenue déjà approuvé pour ce propriétaire.";
+  const originalHtml='<html lang="fr"><body><p>Le dossier déjà approuvé est joint.</p></body></html>';
+  const previousRenderer=vi.spyOn(ownerEmailTemplate,"renderOnboardingOwnerPackageEmails").mockImplementation(input=>{
+   const {source,variants}=render(input);
+   const original=variants.map(email=>email.locale==="fr"?{...email,text:originalText,html:originalHtml}:email);
+   const selected=original.find(email=>email.locale===source.ownerLocale);
+   if(!selected)throw Error("The previously admitted owner language is required");
+   return{source,variants:original,selected,fingerprint:jsonbFingerprint({source,variants:original})};
+  });
+  const saved=await intent();
+  previousRenderer.mockRestore();
+  const before=requests.length;
+  await run(saved.event);
+  const wire=requests.at(-1)!.wire;
+  expect(wire.text).toBe(originalText);
+  expect(wire.html).toBe(originalHtml);
+  expect(wire.attachments.map(item=>item.filename)).toEqual(["owner-package-en.pdf","owner-package-fr.pdf"]);
+  expect(await signed(saved.event,"email.delivered")).toBe(true);
+  const repeated=await admitOnboardingOwnerDelivery(f.ctx,saved.command,f.deps);
+  expect(repeated).toMatchObject({id:saved.pending.id,state:"DELIVERED",replayed:true});
+  expect(requests).toHaveLength(before+1);
  },120000);
  it("recovers a genuinely lost provider acknowledgement under the same key, bytes and original through key rotation",async()=>{
   const saved=await intent(),before=requests.length,count=accepted.size;dropAcknowledgement=true;await expect(run(saved.event)).rejects.toBeInstanceOf(OutboxRetryError);const pending=await delivery(saved.event);expect(pending).toMatchObject({status:"PENDING",attemptCount:1,providerId:null});expect(pending.nextAttemptAt).toBeTruthy();const rotated={...env,ENCRYPTION_KEYS:"worker-rotated:"+randomBytes(32).toString("base64")+","+env.ENCRYPTION_KEYS};await run(saved.event,{env:rotated,now:pending.nextAttemptAt!});expect(await delivery(saved.event)).toMatchObject({id:pending.id,status:"ACCEPTED",attemptCount:2});expect(requests).toHaveLength(before+2);expect(accepted.size).toBe(count+1);expect(requests.at(-1)!.key).toBe(requests.at(-2)!.key);expect(requests.at(-1)!.body).toBe(requests.at(-2)!.body);
