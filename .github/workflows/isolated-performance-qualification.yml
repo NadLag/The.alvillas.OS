@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: isolated-500-property-qualification
+  group: isolated-500-property-qualification-projection
   cancel-in-progress: false
 
 jobs:
