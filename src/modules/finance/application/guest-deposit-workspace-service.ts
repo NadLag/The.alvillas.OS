@@ -32,7 +32,7 @@ import {PaymentMethodRepository} from "../infrastructure/payment-method-reposito
 import {guestPaymentMethodScopes} from "./guest-deposit-payment-method";
 import {readGuestPaymentContext} from "./guest-payment-provenance-read";
 
-type Deps={db?:TenantTransactionRunner;requestId?:string};
+type Deps={db?:TenantTransactionRunner;requestId?:string;includeRefundLimit?:boolean};
 type Check=Parameters<typeof recheckFinanceAuthorization>[3][number];
 type Context=Awaited<ReturnType<typeof context>>;
 const cursorSchema=z.object({purpose:z.literal("finance.guest_deposits.workspace.v1"),organizationId:z.uuid(),actorId:z.uuid(),kind:z.string(),binding:z.string(),before:z.uuid()}).strict();
@@ -114,10 +114,11 @@ export async function readGuestDepositWorkspace(contextValue:FinanceActorContext
    const retained=await readGuestPaymentContext(ctx,tx,source);c.checks.push(...retained.checks);
    const refundChecks:Check[]=[{action:"pay",resource:source.resource},{action:"create",resource:{...source.resource,id:undefined,financialRecordId:undefined,amount:available.toJSON().amount,occurredAt:c.now}}];
    const canRefund=canUseFunds&&allowed(c,refundChecks);
-   if(canRefund)c.checks.push(...refundChecks);
+   if(canRefund&&deps.includeRefundLimit)c.checks.push(...refundChecks);
    const providerCapture=capturedSource&&source.snapshot.operation==="RECEIPT"
     ?{id:capturedSource.id,accountId:capturedSource.accountId,method:source.snapshot.input.method}:null;
-   const detail=guestDepositDetailSchema.parse({summary,provenance:retained.provenance,providerCapture,canRefund,refundLimit:canRefund?available.toJSON():null,canApply:applicationLimit!==null,applicationLimit,
+   const detail=guestDepositDetailSchema.parse({summary,provenance:retained.provenance,providerCapture,canRefund,
+    ...(deps.includeRefundLimit?{refundLimit:canRefund?available.toJSON():null}:{}),canApply:applicationLimit!==null,applicationLimit,
     movements,next:next(ctx,rows.length>50?rows[49].id:undefined,"HISTORY",input.depositId)});
    return disclose(c,detail,"finance.guest_deposit.detail_viewed",source.row.id,deps.requestId);
   }

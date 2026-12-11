@@ -6,7 +6,7 @@ import {SkeletonBlock} from "@/design-system/shells";
 import {formatCurrencyAmount,formatDateTime} from "@/i18n/format";
 import type {AppLocale} from "@/i18n/routing";
 import {guestDepositCommandSchema,guestDepositCommandResultSchema,guestDepositCommandRecoverySchema,type GuestDepositCommand} from "../domain/guest-deposit-command";
-import {guestDepositSourcesSchema,guestDepositListSchema,guestDepositDetailSchema,guestDepositReversalReviewSchema} from "../domain/guest-deposit-workspace";
+import {guestDepositSourcesSchema,guestDepositListSchema,guestDepositDetailSchema,guestDepositReversalReviewSchema,refundLimitFormat,refundLimitHeader} from "../domain/guest-deposit-workspace";
 import {useCompensationRead} from "./use-compensation-read";
 import {useCompensationCommand} from "./use-compensation-command";
 import {ExternalPaymentRefundWorkspace,type ExternalRefundDraft} from "./external-payment-refund-workspace";
@@ -18,6 +18,7 @@ import {GuestPaymentProvenancePanel} from "./guest-payment-provenance-panel";
 import {GuestDepositApplicationEditor} from "./guest-deposit-application-editor";
 import {companyExpenseFormText as text} from "./company-expense-form-text";
 const endpoint="/api/finance/guest-deposits/read",recoveryInput=(key:string)=>({key});
+const depositDetailHeaders={[refundLimitHeader]:refundLimitFormat};
 const accept=(receipt:z.infer<typeof guestDepositCommandResultSchema>,input:GuestDepositCommand|null,nonce:string|null)=>receipt.idempotencyKey===nonce&&(!input||receipt.operation===input.operation);
 type Props={locale:AppLocale;disabled:boolean;send:GuestDepositSend;onInvalidate:()=>void;onExternal?:(draft:ExternalPaymentDraft)=>void;onExternalRefund?:(draft:ExternalRefundDraft)=>void};
 
@@ -33,7 +34,7 @@ function Reversal({transactionId,...props}:Props&{transactionId:string}){
 }
 
 function Detail({depositId,revision,scope,onSupervisedAdmitted,...props}:Props&{depositId:string;revision:number;scope:string;onSupervisedAdmitted:(depositId:string)=>void}){
- const t=useTranslations("GuestDeposits"),[before,setBefore]=useState<string|undefined>(),[action,setAction]=useState<{operation:"REFUND"|"APPLY"}|{operation:"REVERSE";transactionId:string}|null>(null),read=useCompensationRead(endpoint,guestDepositDetailSchema,props.onInvalidate,JSON.stringify({operation:"DETAIL",depositId,before}),revision);
+ const t=useTranslations("GuestDeposits"),[before,setBefore]=useState<string|undefined>(),[action,setAction]=useState<{operation:"REFUND"|"APPLY"}|{operation:"REVERSE";transactionId:string}|null>(null),read=useCompensationRead(endpoint,guestDepositDetailSchema,props.onInvalidate,JSON.stringify({operation:"DETAIL",depositId,before}),revision,depositDetailHeaders);
  if(read.error)return <p role="alert">{t(read.error)}</p>;if(read.pending||!read.data)return <SkeletonBlock rows={5}/>;const detail=read.data,summary=detail.summary;
  return <section className="resource-form" data-testid="deposit-detail"><h2>{t("depositDetails")}</h2><p dir="auto">{summary.reservationReference} · {summary.propertyName}{summary.guestName?` · ${summary.guestName}`:""}</p><p>{summary.kind.labels[props.locale]}</p><p dir="auto">{summary.purpose}</p><dl className="compensation-evidence"><div><dt>{t("originalAmount")}</dt><dd>{formatCurrencyAmount(props.locale,summary.amount.amount,summary.amount.currency)}</dd></div><div><dt>{t("outstanding")}</dt><dd className="compensation-total" data-testid="deposit-outstanding">{formatCurrencyAmount(props.locale,summary.outstanding.amount,summary.outstanding.currency)}</dd></div></dl>{summary.cashOrigin?<dl className="compensation-evidence" data-testid="deposit-cash-origin"><div><dt>{t("cashCollection")}</dt><dd><code dir="ltr">{summary.cashOrigin.collectionId}</code></dd></div><div><dt>{t("cashCustody")}</dt><dd dir="auto">{summary.cashOrigin.custodyName}</dd></div><div><dt>{t("receivedAtUtc")}</dt><dd>{formatDateTime(props.locale,new Date(summary.cashOrigin.receivedAt),{timeZone:"UTC"})}</dd></div></dl>:null}<GuestPaymentProvenancePanel detail={detail} locale={props.locale}/>{summary.reversed?<p role="status">{t("reversed")}</p>:null}{detail.canRefund?<button className="secondary-button" type="button" disabled={props.disabled} onClick={()=>setAction({operation:"REFUND"})} data-testid="deposit-refund-open">{t("newRefund")}</button>:null}
  {detail.canApply&&detail.applicationLimit?<button className="secondary-button" type="button" disabled={props.disabled} onClick={()=>setAction({operation:"APPLY"})} data-testid="deposit-application-open">{t("applicationTitle")}</button>:null}
