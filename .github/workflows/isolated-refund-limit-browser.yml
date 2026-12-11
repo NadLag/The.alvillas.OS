@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      ALVILLAS_BROWSER_REVISION: 1ba318f53104e8ade58959f55115278a204448d1
+      ALVILLAS_BROWSER_REVISION: adbbe08beb48453641aaf03334cd5911fd0259ce
       DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/alvillas_os?schema=public
       DIRECT_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/alvillas_os?schema=public
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/alvillas_os?schema=public
@@ -45,6 +45,10 @@ jobs:
           node node_modules/prisma/build/index.js generate
           node --import tsx scripts/build-field-worker.ts
           npx playwright install --with-deps chromium
+      - name: Verify the additive refund detail contract in native PostgreSQL
+        run: >-
+          npx vitest run tests/integration/external-payment-refund.test.ts
+          -t 'keeps unreserved guest funds available'
       - name: Compile the exact production application
         env:
           NODE_OPTIONS: --max-old-space-size=6144
