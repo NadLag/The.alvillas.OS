@@ -1,0 +1,80 @@
+name: Isolated guest deposit mobile verification
+
+on:
+  push:
+    branches: [work/F-PRF-01-04-performance-acceptance-dec10]
+    paths: [.github/workflows/isolated-refund-limit-browser.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  guest-deposit-mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      ALVILLAS_BROWSER_REVISION: 1ba318f53104e8ade58959f55115278a204448d1
+      DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/alvillas_os?schema=public
+      DIRECT_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/alvillas_os?schema=public
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/alvillas_os?schema=public
+      RESERVATION_ADAPTER_MODE: none
+      NEXT_TELEMETRY_DISABLED: "1"
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: alvillas_os
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d alvillas_os"
+          --health-interval 3s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ALVILLAS_BROWSER_REVISION }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Install the exact application and validate its revision
+        run: |
+          test "$(git rev-parse HEAD)" = "$ALVILLAS_BROWSER_REVISION"
+          npm ci --no-audit --no-fund
+          node node_modules/prisma/build/index.js generate
+          node --import tsx scripts/build-field-worker.ts
+          npx playwright install --with-deps chromium
+      - name: Compile the exact production application
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          plan=$(node scripts/prepare-build-typecheck.mjs)
+          export ALVILLAS_BUILD_TSCONFIG
+          ALVILLAS_BUILD_TSCONFIG=$(node --input-type=module - "$plan" <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { relative } from 'node:path';
+          const plan = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+          const application = plan.projects.find(project => project.name === 'application');
+          process.stdout.write(relative(plan.root, application.path));
+          NODE
+          )
+          node node_modules/next/dist/bin/next build --webpack
+      - name: Exercise the original refund screen in all three locales
+        env:
+          PLAYWRIGHT_PRODUCTION: "1"
+          NODE_ENV: production
+          AUTH_TRUST_HOST: "true"
+        run: |
+          export AUTH_SECRET=$(openssl rand -hex 32)
+          export ENCRYPTION_KEYS="isolated-refund:$(openssl rand -base64 32)"
+          printf '::add-mask::%s\n' "$AUTH_SECRET" "$ENCRYPTION_KEYS"
+          npx playwright test tests/e2e/guest-deposits.spec.ts --project field-mobile --retries 0 --workers 1 \
+            --grep 'Actual stay guest receipt'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: refund-limit-mobile-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results
+          if-no-files-found: ignore
+          retention-days: 7
