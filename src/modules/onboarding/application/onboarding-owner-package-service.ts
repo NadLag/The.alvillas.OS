@@ -101,7 +101,10 @@ export async function completeOnboardingOwnerPackage(actor:AccountActorContext,r
  const publicationDatabase:TenantTransactionRunner={
   $transaction:(work,options)=>deps.db.$transaction(work,{...options,timeout:Math.max(options?.timeout??0,120000)})
  };
- for(const item of current.documents)if(item.state==="PENDING")await publishDocumentGeneration(ctx,{instanceId:item.instanceId},{...deps,db:publicationDatabase});
+ const pending=current.documents.filter(item=>item.state==="PENDING");
+ const published=await Promise.allSettled(pending.map(item=>publishDocumentGeneration(ctx,{instanceId:item.instanceId},{...deps,db:publicationDatabase})));
+ const failed=published.find(result=>result.status==="rejected");
+ if(failed)throw failed.reason;
  const result=await recoverOnboardingOwnerPackage(ctx,reference,deps);
  if(!result.recorded||!result.package)throw new OnboardingConflictError();
  return result.package;
