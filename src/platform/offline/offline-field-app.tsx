@@ -9,7 +9,7 @@ import { EmptyState, FieldShell, ShellHeader } from "@/design-system/shells";
 import { formatDate, formatDateTime } from "@/i18n/format";
 import { localeDirection, type AppLocale } from "@/i18n/routing";
 import type { FieldWorkSnapshot } from "@/modules/reservations/domain/field-pull";
-import { localizedTaskTitle } from "@/modules/reservations/domain/reservation-task";
+import { localizedText } from "@/i18n/content";
 import { FieldTaskCompletionForm } from "@/modules/reservations/ui/reservation-forms";
 import { FieldPwa } from "./field-pwa";
 import { FieldLanguage } from "./field-language";
@@ -94,7 +94,7 @@ function OfflineWork({ locale, changeLocale }: { locale: AppLocale; changeLocale
   function language(nextLocale: AppLocale) { changeLocale(nextLocale); history.replaceState(null, "", path(nextLocale, taskId, walletOpen)); }
   const task = tasks.find(item => item.id === taskId);
   return <div data-field-offline-shell="public"><FieldShell className="field-page field-detail" testId={walletOpen ? "field-wallet-page" : taskId ? "field-task-page" : "field-page"}>
-    <ShellHeader eyebrow={task?.propertyName ?? (audience === "supervised" ? proxy("eyebrow") : t("eyebrow"))} title={walletOpen ? wallet("title") : task ? localizedTaskTitle(task.title, locale) : audience === "supervised" ? proxy("title") : t("title")}
+    <ShellHeader eyebrow={task?.propertyName ?? (audience === "supervised" ? proxy("eyebrow") : t("eyebrow"))} title={walletOpen ? wallet("title") : task ? localizedText(task.title, locale) : audience === "supervised" ? proxy("title") : t("title")}
       titleTestId={task ? "field-task-title" : undefined} subtitle={walletOpen ? wallet("subtitle") : task ? t("detailMeta", { reservation: task.reservationReference ?? t("noReservation"), guest: task.guestName ?? t("noGuest") }) : cache("offlineWork")}
       actions={walletOpen || taskId ? <button className="secondary-button" type="button" onClick={() => openJob(null)}>{walletOpen ? wallet("back") : audience === "supervised" ? proxy("backToValidation") : t("backToJobs")}</button> : undefined} />
     <FieldLanguage locale={locale} path={path(locale, taskId, walletOpen).replace(`/${locale}`, "")} onChangeLocale={language} />
@@ -113,7 +113,7 @@ function OfflineWork({ locale, changeLocale }: { locale: AppLocale; changeLocale
   </FieldShell></div>;
 }
 function CachedChefRecipe({ task, locale }: { task: FieldWorkSnapshot; locale: AppLocale }) {
-  return task.chefRecipe ? <section data-testid="field-chef-recipe"><h2 dir="auto">{localizedTaskTitle(task.chefRecipe.name, locale)}</h2><ChefMenuRecipe locale={locale} menu={task.chefRecipe.menu} /><ChefOrderRequirements locale={locale} requirements={task.chefRecipe.requirements}/></section> : null;
+  return task.chefRecipe ? <section data-testid="field-chef-recipe"><h2 dir="auto">{localizedText(task.chefRecipe.name, locale)}</h2><ChefMenuRecipe locale={locale} menu={task.chefRecipe.menu} /><ChefOrderRequirements locale={locale} requirements={task.chefRecipe.requirements}/></section> : null;
 }
 function CachedProxy({ task, scope, locale }: { task: FieldWorkSnapshot; scope: FieldQueueScope; locale: AppLocale }) {
   const t = useTranslations("FieldProxy"), cache = useTranslations("FieldCache"), key = useRef<string | null>(null);
@@ -126,7 +126,7 @@ function CachedProxy({ task, scope, locale }: { task: FieldWorkSnapshot; scope: 
     <CachedChefRecipe task={task} locale={locale} />{task.transferRequest?<TransferDetails locale={locale} transfer={task.transferRequest.transfer} date={task.transferRequest.date} timezone={task.transferRequest.timezone} guests={task.transferRequest.guests}/>:null}{task.groceryRequest?<GroceryItems locale={locale} items={task.groceryRequest.items}/>:null}
     <FieldProxyForm locale={locale} taskId={task.id} version={task.proxyValidation.expectedVersion} performerId={task.proxyValidation.performedByPersonId}
       organizationId={scope.organizationId} userId={scope.userId} idempotencyKey={idempotencyKey} cached
-      checklist={task.checklistItems.map(item => ({ id: item.id, label: localizedTaskTitle(item.label, locale) }))} /></>;
+      checklist={task.checklistItems.map(item => ({ id: item.id, label: localizedText(item.label, locale) }))} /></>;
 }
 function CachedChecklist({ task, scope, locale }: { task: FieldWorkSnapshot; scope: FieldQueueScope; locale: AppLocale }) {
   const t = useTranslations("Field"), cache = useTranslations("FieldCache"), key = useRef<string | null>(null);

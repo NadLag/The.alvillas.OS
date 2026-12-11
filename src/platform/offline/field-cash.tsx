@@ -7,7 +7,7 @@ import { useTranslations } from "next-intl";
 import type { AppLocale } from "@/i18n/routing";
 import { formatCurrencyAmount, formatDateTime } from "@/i18n/format";
 import { normalizeAmountInput as normalizeAmount } from "@/platform/money/amount-input";
-import { localizedTaskTitle } from "@/modules/reservations/domain/reservation-task";
+import { localizedText } from "@/i18n/content";
 import { fieldCashPayloadSchema } from "@/platform/ledger/field-cash";
 import { fieldQueue } from "./field-queue";
 import type { FieldCashDraft, FieldQueueScope } from "./field-queue-store";
@@ -16,7 +16,7 @@ type Snapshot = Awaited<ReturnType<ReturnType<typeof fieldQueue>["cashSnapshot"]
 function fresh(snapshot: Snapshot, taskId: string, locale: AppLocale): FieldCashDraft | null {
   if (!snapshot.task?.cash?.canCollect) return null;
   return { taskId, amount: "", currency: snapshot.task.cash.baseCurrency, payer: snapshot.task.guestName ?? "",
-    purpose: localizedTaskTitle(snapshot.task.title, locale).slice(0, 500), expectedRevision: snapshot.task.cash.revision,
+    purpose: localizedText(snapshot.task.title, locale).slice(0, 500), expectedRevision: snapshot.task.cash.revision,
     clientOpId: crypto.randomUUID(), clientCreatedAt: new Date().toISOString() };
 }
 export function FieldCash({ scope, taskId, locale }: { scope: FieldQueueScope; taskId: string; locale: AppLocale }) {
@@ -65,7 +65,7 @@ export function FieldCash({ scope, taskId, locale }: { scope: FieldQueueScope; t
   const currency = cash?.currencies.find(item => item.code === value?.currency);
   const valid = Boolean(parsed?.success && currency && new Decimal(parsed.data.amount).decimalPlaces() <= currency.minorUnit);
   const edited = Boolean(value && (value.amount || value.payer !== (snapshot?.task?.guestName ?? "") || value.currency !== cash?.baseCurrency ||
-    value.purpose !== (snapshot?.task ? localizedTaskTitle(snapshot.task.title, locale).slice(0,500) : "")));
+    value.purpose !== (snapshot?.task ? localizedText(snapshot.task.title, locale).slice(0,500) : "")));
   const blocked = Boolean(!queued && (snapshot?.draft || edited) || failed);
   useEffect(() => {
     if (!blocked) return;

@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl";
 import { EmptyState } from "@/design-system/shells";
 import type { AppLocale } from "@/i18n/routing";
 import { fieldPullPageSize, type FieldWorkSnapshot } from "@/modules/reservations/domain/field-pull";
-import { localizedTaskTitle } from "@/modules/reservations/domain/reservation-task";
+import { localizedText } from "@/i18n/content";
 import { fieldQueue } from "./field-queue";
 import type { FieldCacheAudience, FieldQueueScope } from "./field-queue-store";
 import { resolveFieldScope } from "./field-session";
@@ -39,7 +39,7 @@ export function FieldJobs({ scope, locale, initial = [], openJob, audience = "as
       href={`/${locale}/app/field/${audience === "supervised" ? "validate/" : ""}${task.id}`} key={task.id} onClick={event => {
         if (openJob && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) { event.preventDefault(); openJob(task.id); }
       }}>
-      <span><strong>{localizedTaskTitle(task.title, locale)}</strong><small>{t("rowMeta", { property: task.propertyName, reservation: task.reservationReference ?? t("noReservation") })}</small></span>
+      <span><strong>{localizedText(task.title, locale)}</strong><small>{t("rowMeta", { property: task.propertyName, reservation: task.reservationReference ?? t("noReservation") })}</small></span>
       <span>{t("checklistCount", { count: task.checklistItems.length })}</span>
     </a>)}</div> : <EmptyState testId="field-tasks-empty" tone="motif">{t("empty")}</EmptyState>}
     {rows.length > limit ? <button className="secondary-button field-complete-button" data-testid="field-load-more" type="button" onClick={() => setLimit(value => value + fieldPullPageSize)}>{cache("loadMore")}</button> : null}

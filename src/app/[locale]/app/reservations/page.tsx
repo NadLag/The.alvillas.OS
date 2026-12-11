@@ -14,7 +14,7 @@ import {
   listReservationPropertyOptions,
   listReservations
 } from "@/modules/reservations/application/reservation-service";
-import { ManualReservationForm } from "@/modules/reservations/ui/reservation-forms";
+import { ManualReservationForm } from "@/modules/reservations/ui/manual-reservation-form";
 import { auth } from "@/platform/auth/session";
 import { permissionKey, authorizeCollection } from "@/platform/authz/authorize";
 import { routing, type AppLocale } from "@/i18n/routing";
