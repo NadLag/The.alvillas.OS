@@ -5113,6 +5113,7 @@
     "movementDetails": "Détail du mouvement",
     "receiptGuidance": "Enregistrez l’argent réellement reçu pour cette réservation. Choisissez le compte qui le détient.",
     "refundGuidance": "Remboursez les fonds de cet encaissement initial. Le montant ne peut pas dépasser les fonds encore détenus.",
+    "refundLimit": "Vous pouvez rembourser jusqu’à {amount}.",
     "review": "Vérifier le mouvement",
     "reviewTitle": "Vérification avant enregistrement",
     "confirmation": "Confirmation",

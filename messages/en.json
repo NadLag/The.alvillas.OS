@@ -5113,6 +5113,7 @@
     "movementDetails": "Movement details",
     "receiptGuidance": "Record money actually received for this booking. Choose the account that holds it.",
     "refundGuidance": "Return funds from this original receipt. The amount cannot exceed the funds still held.",
+    "refundLimit": "You can refund up to {amount}.",
     "review": "Review movement",
     "reviewTitle": "Review before recording",
     "confirmation": "Confirmation",

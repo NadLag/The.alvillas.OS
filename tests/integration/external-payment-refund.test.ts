@@ -105,18 +105,26 @@ describe("original provider refund reservations on PostgreSQL", () => {
     const f = await fixture(true), depositId = f.input.receipt.idempotencyKey, before = await facts(f.org);
     const detail = async () => guestDepositDetailSchema.parse(await readGuestDepositWorkspace(f.ctx, { operation: "DETAIL", depositId }, { db }));
     const balance = { amount: "0.07", currency: "MAD" };
-    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: true, canApply: true, applicationLimit: balance });
+    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: true, refundLimit: balance, canApply: true, applicationLimit: balance });
 
     const input = await draft(f, "0.03"), uncertain = await requestExternalPaymentRefund(f.ctx, input, { db }), provider = gateway(f, input);
     provider.refund.mockRejectedValueOnce(new Error("fixture refund acknowledgement missing"));
     await expect(executeExternalPaymentRefundReference(await reference(f, uncertain.id), { db, provider })).rejects.toThrow("fixture refund acknowledgement missing");
-    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: true, canApply: true, applicationLimit: { amount: "0.04", currency: "MAD" } });
+    const available = { amount: "0.04", currency: "MAD" };
+    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: true, refundLimit: available, canApply: true, applicationLimit: available });
+
+    const withoutPayment = (permissions: ReadonlySet<string>) => new Set([...permissions].filter(permission => permission !== "financial_transaction:pay"));
+    const held = f.ctx.authContext;
+    const viewer = { ...f.ctx, authContext: { ...held, permissions: withoutPayment(held.permissions),
+      assignments: held.assignments?.map(assignment => ({ ...assignment, permissions: withoutPayment(assignment.permissions) })) } };
+    const readOnly = await readGuestDepositWorkspace(viewer, { operation: "DETAIL", depositId }, { db });
+    expect(guestDepositDetailSchema.parse(readOnly)).toMatchObject({ summary: { outstanding: balance }, canRefund: false, refundLimit: null });
 
     const queued = await requestExternalPaymentRefund(f.ctx, await draft(f, "0.04"), { db });
-    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: false, canApply: false, applicationLimit: null });
+    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: false, refundLimit: null, canApply: false, applicationLimit: null });
     await expect(executeExternalPaymentRefundCommand(f.ctx, { operation: "CANCEL", input: { intentId: queued.id,
       reason: "Release only the original unattempted refund reservation" } }, { db })).resolves.toMatchObject({ state: "RELEASED" });
-    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: true, canApply: true, applicationLimit: { amount: "0.04", currency: "MAD" } });
+    expect(await detail()).toMatchObject({ summary: { outstanding: balance }, canRefund: true, refundLimit: available, canApply: true, applicationLimit: available });
     expect(await withTenant(db, f.org, tx => new GuestDepositRepository(tx, f.org).reservedExternalRefunds(depositId))).toBe("0.03");
     expect(provider.refund).toHaveBeenCalledTimes(1);
     expect(await facts(f.org)).toEqual(before);
