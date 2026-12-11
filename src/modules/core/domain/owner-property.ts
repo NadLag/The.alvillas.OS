@@ -695,6 +695,8 @@ export type PropertySummary = {
   createdAt: Date;
 };
 
+export type PropertyDirectoryEntry = Pick<PropertySummary, "id" | "name" | "cityId" | "regionId" | "city" | "propertyType" | "status">;
+
 /** The canonical Core writer and native encrypted-history validation share these exact values. */
 export function managementAgreementConfigValues(
   input: Pick<ManagementAgreementInput,"approvalThresholdAmount"|"approvalThresholdKey"|"approvalThresholdCurrency"|"approvalRequires"|"payoutCadence"|"payoutHoldDays"|"payoutHoldbackBps"|"commissionRateBps"|"commissionBasis"|"commissionAccrualEvent"|"expenseDefaultTreatment"|"ownerResponsibilities"|"alvillasResponsibilities"|"noticePeriodDays"|"specialConditions">
