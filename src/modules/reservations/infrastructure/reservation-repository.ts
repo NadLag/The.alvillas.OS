@@ -16,6 +16,7 @@ import type {
 } from "@/modules/reservations/domain/reservation-task";
 import {
   dateToUtc,
+  fieldTaskPropertyDetails,
   nightsBetween,
   reservationTaskConfigSchema
 } from "@/modules/reservations/domain/reservation-task";
@@ -515,7 +516,23 @@ export class ReservationRepository {
     taskId: string,
     assignedToUserAccountId: string
   ): Promise<FieldTaskSummary | null> {
-    const task = await this.tx.operationTask.findFirst({
+    const task = await this.readAssignedFieldTask(taskId, assignedToUserAccountId);
+    return task ? fieldTaskToSummary(task) : null;
+  }
+
+  async findAssignedFieldTaskDetail(taskId: string, assignedToUserAccountId: string) {
+    const task = await this.readAssignedFieldTask(taskId, assignedToUserAccountId);
+    if (!task) return null;
+    return {
+      ...fieldTaskToSummary(task),
+      ...fieldTaskPropertyDetails(task.property),
+      reservationId: task.reservationId,
+      guestId: task.reservation?.guestId ?? null
+    };
+  }
+
+  private readAssignedFieldTask(taskId: string, assignedToUserAccountId: string) {
+    return this.tx.operationTask.findFirst({
       where: {
         id: taskId,
         organizationId: this.organizationId,
@@ -532,8 +549,6 @@ export class ReservationRepository {
         }
       }
     });
-
-    return task ? fieldTaskToSummary(task) : null;
   }
 
   async completeFieldTask(

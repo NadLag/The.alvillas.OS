@@ -7,6 +7,7 @@ import { withTenant, type TenantTransaction } from "@/platform/db/tenant";
 import { authorize, type AuthAssignment, type Scope } from "@/platform/authz/authorize";
 import type { ReservationActorContext } from "@/modules/reservations/application/reservation-access";
 import { pullFieldWork } from "@/modules/reservations/application/field-pull-service";
+import { getAssignedFieldTask, ReservationAuthorizationError, ReservationNotFoundError } from "@/modules/reservations/application/reservation-service";
 import { fieldPullInputSchema, fieldPullResultSchema, type FieldWorkSnapshot } from "@/modules/reservations/domain/field-pull";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { fieldDevicePolicyKey } from "@/platform/config/field-device-policy";
@@ -166,6 +167,10 @@ describe("field pull on real PostgreSQL", () => {
     expect(result.tasks.map(row => row.id)).not.toContain(alien.id);
     expect(result.tombstones.sort()).toEqual([reassigned.id, archived.id, cancelled.id, alien.id].sort());
     expect(result.tombstones).not.toContain(active.id);
+    await expect(getAssignedFieldTask(f.ctx, reassigned.id, { db })).rejects.toBeInstanceOf(ReservationNotFoundError);
+    await expect(getAssignedFieldTask(f.ctx, alien.id, { db })).rejects.toBeInstanceOf(ReservationNotFoundError);
+    await expect(getAssignedFieldTask({ ...f.ctx, actorId: f.otherAccount.id }, reassigned.id, { db }))
+      .rejects.toBeInstanceOf(ReservationAuthorizationError);
     expect(await update(f, tx => tx.operationTask.count({ where: { organizationId: foreign.org } }))).toBe(0);
     const role = await db.$queryRaw<Array<{ rolsuper: boolean; rolbypassrls: boolean }>>`SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user`;
     expect(role).toEqual([{ rolsuper: false, rolbypassrls: false }]);
@@ -180,6 +185,10 @@ describe("field pull on real PostgreSQL", () => {
     });
     const job = await task(f, { reservationId: reservation.id }), initial = await pull(f);
     expect(initial.tasks[0]).not.toHaveProperty("guestName");
+    expect(await getAssignedFieldTask(f.ctx, job.id, { db })).toMatchObject({
+      propertyAddress: initial.tasks[0].propertyAddress, propertyTimezone: initial.tasks[0].propertyTimezone,
+      dueDate: new Date(day), reservationReference: reservation.reference, guestName: null
+    });
     await update(f, tx => tx.property.update({ where: { id: f.property.id }, data: { name: "Renamed villa" } }));
     const linked = await pull(f, { known_tasks: known(initial.tasks) });
     expect(linked.known_changes[0]).toMatchObject({ id: job.id, propertyName: "Renamed villa" });
@@ -196,8 +205,14 @@ describe("field pull on real PostgreSQL", () => {
       { scope: { organizationId: f.org, scopeType: "property", scopeId: f.property.id }, permissions: new Set(["guest:view"]) }
     ];
     expect((await pull(f)).tasks[0].guestName).toBe("Private guest");
+    expect((await getAssignedFieldTask(f.ctx, job.id, { db })).guestName).toBe("Private guest");
     f.ctx.authContext.assignments = [f.ctx.authContext.assignments[0], { ...f.ctx.authContext.assignments[1], scope: { organizationId: f.org, scopeType: "property", scopeId: randomUUID() } }];
     const masked = await pull(f); expect(masked.tasks[0]).not.toHaveProperty("guestName");
+    const online = await getAssignedFieldTask(f.ctx, job.id, { db });
+    expect(online.guestName).toBeNull();
+    expect(online).not.toHaveProperty("guestId");
+    expect(online).not.toHaveProperty("guestEmail");
+    expect(online).not.toHaveProperty("guestPhone");
     expect(JSON.stringify(masked)).not.toContain("private@example.test"); expect(JSON.stringify(masked)).not.toContain("+212600000000");
   });
 

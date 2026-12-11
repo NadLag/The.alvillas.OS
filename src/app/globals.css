@@ -656,6 +656,10 @@
   max-width: 760px;
 }
 
+.field-task-address {
+  overflow-wrap: anywhere;
+}
+
 .field-header {
   display: flex;
   align-items: flex-start;
