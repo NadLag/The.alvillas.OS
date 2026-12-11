@@ -1,10 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
+import { Webhook } from "svix";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { withTenant } from "@/platform/db/tenant";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { guestHubLinkDeliveryPolicyKey } from "@/platform/config/guest-hub-link-delivery-policy";
 import { guestLinkEmailEvent } from "@/platform/events/guest-link-email";
+import { verifyDigestReceipt } from "@/platform/email/digest-receipt";
+import { recordDigestReceipt } from "@/platform/notifications/digest-service";
 import { deliverEmail } from "@/platform/notifications/email-delivery-service";
 import type { EmailProvider } from "@/platform/providers";
 import { issueGuestHubLink, reviewGuestHubIssue, reviewGuestHubRevocation, revokeGuestHubLink } from "@/modules/guest-hub/application/guest-hub-service";
@@ -88,6 +91,37 @@ it("shares only the reviewed original contact and retains a single native email 
   expect(sent[0].locale).toBe("fr");
   expect(sent[0].text?.includes(issued.token)).toBe(true);
   expect((await staffStatus()).items.find(item => item.id === issued.id)?.emailStatus).toBe("ACCEPTED");
+
+  const delivery = await withTenant(db, organizationId, tx => tx.notificationDelivery.findFirstOrThrow({
+    where: { organizationId, eventId: pending[0].id }
+  }));
+  expect(delivery.providerId).toBe("owned-guest-delivery");
+  const secret = `whsec_${randomBytes(32).toString("base64")}`;
+  const receivedAt = new Date();
+  const receiptId = randomUUID();
+  function signedDelivery(template: string) {
+    const body = JSON.stringify({ type: "email.delivered", created_at: receivedAt.toISOString(), data: {
+      email_id: delivery.providerId, tags: { template, organization_id: organizationId, delivery_id: delivery.id },
+    } });
+    const headers = new Headers({ "svix-id": receiptId, "svix-timestamp": String(Math.floor(receivedAt.getTime() / 1000)),
+      "svix-signature": new Webhook(secret).sign(receiptId, receivedAt, body) });
+    return verifyDigestReceipt(body, headers, secret);
+  }
+  const wrongTemplate = signedDelivery("notification_system");
+  expect(wrongTemplate).not.toBeNull();
+  expect(await recordDigestReceipt(wrongTemplate, { db })).toBe(false);
+  expect((await staffStatus()).items.find(item => item.id === issued.id)?.emailStatus).toBe("ACCEPTED");
+  const signed = signedDelivery("guest_hub_private_link");
+  expect(signed).not.toBeNull();
+  expect(await recordDigestReceipt(signed, { db })).toBe(true);
+  expect(await recordDigestReceipt(signed, { db })).toBe(true);
+  const delivered = await staffStatus();
+  expect(delivered.items.find(item => item.id === issued.id)?.emailStatus).toBe("DELIVERED");
+  expect(JSON.stringify(delivered).includes(issued.token)).toBe(false);
+  expect(JSON.stringify(delivered).includes(email)).toBe(false);
+  expect(await withTenant(db, organizationId, tx => tx.auditLog.count({ where: {
+    organizationId, resourceId: delivery.id, action: "notification.delivery.provider_event",
+  } }))).toBe(1);
 
   const withdrawn = await issue();
   await queue(withdrawn.id);
