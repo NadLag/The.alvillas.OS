@@ -79,10 +79,13 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
   }
 
   companyPostings(input: { currency: string; startsAt: Date; endsAt: Date }) {
+    // Inline the UTC bounds so PostgreSQL can plan each partial day as an
+    // occurred_at index range. Match the indexed char(3) columns by casting
+    // Prisma's text parameters, avoiding a cast on every stored currency.
     return this.tx.$queryRaw<CompanyPostingTotal[]>(Prisma.sql`
       WITH requested AS (
         SELECT ${input.startsAt}::timestamptz AS starts_at, ${input.endsAt}::timestamptz AS ends_at
-      ), bounds AS (
+      ), bounds AS NOT MATERIALIZED (
         SELECT starts_at, ends_at,
           (starts_at AT TIME ZONE 'UTC')::date + CASE WHEN (starts_at AT TIME ZONE 'UTC')::time = time '00:00' THEN 0 ELSE 1 END AS complete_start,
           (ends_at AT TIME ZONE 'UTC')::date AS complete_end
@@ -106,15 +109,11 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
         FROM ledger_account a
         WHERE a.organization_id = ${this.organizationId}::uuid AND a.account_type = 'ALVILLAS_OWN'
           AND a.code IN ('ALVILLAS_COMMISSION_REVENUE', 'ALVILLAS_SERVICE_REVENUE', 'ALVILLAS_EXPENSE')
-      ), partial_ranges AS (
-        SELECT starts_at, least(ends_at, complete_start::timestamp AT TIME ZONE 'UTC') AS ends_at FROM bounds
-        UNION ALL
-        SELECT greatest(starts_at, greatest(complete_start, complete_end)::timestamp AT TIME ZONE 'UTC'), ends_at FROM bounds
       ), cash_parts AS (
         SELECT a.key, sum(d.amount) AS amount
         FROM bounds b JOIN company_posting_day d ON d.posting_day < b.complete_end
         JOIN cash_accounts a ON a.organization_id = d.organization_id AND a.id = d.ledger_account_id
-        WHERE d.organization_id = ${this.organizationId}::uuid AND d.currency = ${input.currency} AND d.company_total
+        WHERE d.organization_id = ${this.organizationId}::uuid AND d.currency = ${input.currency}::bpchar AND d.company_total
         GROUP BY a.key
         UNION ALL
         SELECT a.key, sum(CASE WHEN p.side = 'DEBIT' THEN p.amount ELSE -p.amount END)
@@ -122,21 +121,25 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
           ON t.occurred_at >= (b.complete_end::timestamp AT TIME ZONE 'UTC') AND t.occurred_at < b.ends_at
         JOIN posting p ON p.organization_id = t.organization_id AND p.transaction_id = t.id
         JOIN cash_accounts a ON a.organization_id = p.organization_id AND a.id = p.ledger_account_id
-        WHERE t.organization_id = ${this.organizationId}::uuid AND t.sealed AND p.currency = ${input.currency}
+        WHERE t.organization_id = ${this.organizationId}::uuid AND t.sealed AND p.currency = ${input.currency}::bpchar
         GROUP BY a.key
       ), period_parts AS (
         SELECT a.key, d.property_key, sum(CASE WHEN a.code = 'ALVILLAS_EXPENSE' THEN d.amount ELSE -d.amount END) AS amount
         FROM bounds b JOIN company_posting_day d ON d.posting_day >= b.complete_start AND d.posting_day < b.complete_end
         JOIN income_accounts a ON a.organization_id = d.organization_id AND a.id = d.ledger_account_id
-        WHERE d.organization_id = ${this.organizationId}::uuid AND d.currency = ${input.currency} AND NOT d.company_total
+        WHERE d.organization_id = ${this.organizationId}::uuid AND d.currency = ${input.currency}::bpchar AND NOT d.company_total
         GROUP BY a.key, d.property_key
         UNION ALL
         SELECT a.key, p.dimensions->>'property_id',
           sum(CASE WHEN (p.side = 'DEBIT') = (a.code = 'ALVILLAS_EXPENSE') THEN p.amount ELSE -p.amount END)
-        FROM partial_ranges b JOIN financial_transaction t ON t.occurred_at >= b.starts_at AND t.occurred_at < b.ends_at
+        FROM bounds b JOIN financial_transaction t ON (
+          (t.occurred_at >= b.starts_at AND t.occurred_at < least(b.ends_at, b.complete_start::timestamp AT TIME ZONE 'UTC'))
+          OR (t.occurred_at >= greatest(b.starts_at, greatest(b.complete_start, b.complete_end)::timestamp AT TIME ZONE 'UTC')
+            AND t.occurred_at < b.ends_at)
+        )
         JOIN posting p ON p.organization_id = t.organization_id AND p.transaction_id = t.id
         JOIN income_accounts a ON a.organization_id = p.organization_id AND a.id = p.ledger_account_id
-        WHERE b.starts_at < b.ends_at AND t.organization_id = ${this.organizationId}::uuid AND t.sealed AND p.currency = ${input.currency}
+        WHERE t.organization_id = ${this.organizationId}::uuid AND t.sealed AND p.currency = ${input.currency}::bpchar
         GROUP BY a.key, p.dimensions->>'property_id'
       )
       SELECT key, NULL::uuid AS "propertyId", sum(amount)::text AS amount FROM cash_parts GROUP BY key
