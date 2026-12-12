@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 import { operationAction, type OperationFormState } from "../application/operation-actions";
 import { parseOperationForm } from "../domain/operation-task";
 import { useFieldProxyDraft } from "@/platform/offline/use-field-proxy-draft";
-import { localizedTaskTitle } from "../domain/reservation-task";
+import { localizedText } from "@/i18n/content";
+import { safeLocale } from "@/i18n/routing";
 
 function subscribe(callback: () => void) { window.addEventListener("online", callback); window.addEventListener("offline", callback);
   return () => { window.removeEventListener("online", callback); window.removeEventListener("offline", callback); }; }
@@ -27,7 +28,7 @@ export function FieldProxyForm({ locale, taskId, version, performerId, idempoten
   const [reviewing, setReviewing] = useState(false);
   const [submittedNonce, setSubmittedNonce] = useState<string | null>(null);
   const [navigationBlocked, setNavigationBlocked] = useState(false), dirty = !draft.queued && (checked.size > 0 || Boolean(reason));
-  const items = draft.task && !draft.reviewRequired ? draft.task.checklistItems.map(item => ({ id: item.id, label: localizedTaskTitle(item.label, locale) })) : checklist;
+  const items = draft.task && !draft.reviewRequired ? draft.task.checklistItems.map(item => ({ id: item.id, label: localizedText(item.label, safeLocale(locale)) })) : checklist;
   const online = useSyncExternalStore(subscribe, isOnline, serverOnline);
   useEffect(() => {
     if (!dirty) return;

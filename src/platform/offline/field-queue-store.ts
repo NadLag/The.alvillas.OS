@@ -98,6 +98,14 @@ export class FieldQueueStore extends Dexie {
   }
 
   async activateIfCurrent(scope: FieldQueueScope, expectedIdentity: string | null): Promise<boolean> {
+    const identity = fieldIdentity(scope);
+    const ready = await this.transaction("r", [this.metadata, this.cacheState], async () => {
+      const [current, device, cache] = await Promise.all([
+        this.metadata.get("identity"), this.metadata.get("device"), this.cacheState.get(identity),
+      ]);
+      return current?.value === identity && Boolean(device && cache);
+    });
+    if (ready) return true;
     return this.activateWhenCurrent(scope, expectedIdentity);
   }
 
@@ -404,13 +412,16 @@ export class FieldQueueStore extends Dexie {
     return (await this.readCache(scope, audience)).tasks;
   }
 
-  async readCache(scope: FieldQueueScope, audience: FieldCacheAudience = "assigned"): Promise<{ tasks: FieldWorkSnapshot[]; state?: FieldCacheState }> {
+  async readCache(scope: FieldQueueScope, audience: FieldCacheAudience = "assigned", taskId?: string): Promise<{ tasks: FieldWorkSnapshot[]; state?: FieldCacheState }> {
     const jobs = audience === "supervised" ? this.proxyJobs : this.jobs;
     return this.transaction("r", [this.metadata, jobs, this.cacheState], async () => {
       const key = fieldCacheIdentity(scope, audience);
-      if ((await this.metadata.get("identity"))?.value !== fieldIdentity(scope)) throw new Error("FIELD_SESSION_CHANGED");
-      const rows = await jobs.where("[organizationId+userId]").equals([scope.organizationId, scope.userId]).toArray();
-      return { tasks: rows.map(row => row.task), state: await this.cacheState.get(key) };
+      const identity = fieldIdentity(scope);
+      if ((await this.metadata.get("identity"))?.value !== identity) throw new Error("FIELD_SESSION_CHANGED");
+      const jobRows = taskId ? jobs.get(`${identity}:${taskId}`).then(row => row ? [row] : [])
+        : jobs.where("[organizationId+userId]").equals([scope.organizationId, scope.userId]).toArray();
+      const [rows, state] = await Promise.all([jobRows, this.cacheState.get(key)]);
+      return { tasks: rows.map(row => row.task), state };
     });
   }
 

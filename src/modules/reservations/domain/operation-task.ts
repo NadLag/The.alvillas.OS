@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { localizedTextSchema } from "@/i18n/content";
-import { taskTypeSchema } from "@/platform/config/rule-registry";
+import { taskTypeSchema } from "@/platform/config/task-type";
 import { stayDateSchema } from "./reservation";
 import { recurringTaskDefinitionSchema } from "@/platform/config/operation-policy";
 

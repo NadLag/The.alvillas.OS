@@ -34,6 +34,9 @@ export async function provisionIntegrationRole(admin: Pick<PrismaClient, "$execu
       GRANT USAGE ON SCHEMA public TO ${role};
       GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${role};
       REVOKE UPDATE, DELETE ON audit_log, notification_delivery_log, notification_email_suppression FROM ${role};
+      IF to_regclass('public.company_posting_day') IS NOT NULL THEN
+        REVOKE INSERT, UPDATE, DELETE ON company_posting_day FROM ${role};
+      END IF;
     END $$;
   `);
 }

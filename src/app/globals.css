@@ -723,6 +723,14 @@
   min-height: var(--target-field-large);
 }
 
+.field-offline-sign-in-link {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: var(--target-field-large);
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
 .resource-row {
   display: flex;
   align-items: center;

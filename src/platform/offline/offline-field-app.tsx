@@ -1,18 +1,15 @@
 "use client";
 import {TransferDetails} from "@/platform/services/transfer-details";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { liveQuery } from "dexie";
 import { NextIntlClientProvider, useTranslations } from "next-intl";
 import { z } from "zod";
-import en from "../../../messages/en.json";
-import fr from "../../../messages/fr.json";
-import ar from "../../../messages/ar.json";
 import { EmptyState, FieldShell, ShellHeader } from "@/design-system/shells";
 import { formatDate, formatDateTime } from "@/i18n/format";
 import { localeDirection, type AppLocale } from "@/i18n/routing";
 import type { FieldWorkSnapshot } from "@/modules/reservations/domain/field-pull";
-import { localizedTaskTitle } from "@/modules/reservations/domain/reservation-task";
+import { localizedText } from "@/i18n/content";
 import { FieldTaskCompletionForm } from "@/modules/reservations/ui/reservation-forms";
 import { FieldPwa } from "./field-pwa";
 import { FieldLanguage } from "./field-language";
@@ -30,11 +27,12 @@ import { FieldInventory, FieldLinen } from "./field-linen";
 import { FieldProxyForm } from "@/modules/reservations/ui/field-proxy-form";
 import type { FieldCacheAudience } from "./field-queue-store";
 
-function fieldMessages(messages: typeof en) {
-  return { Transfers:messages.Transfers,Groceries:messages.Groceries,ChefMenu:messages.ChefMenu,ChefShopping:messages.ChefShopping, Field: messages.Field, FieldProxy: messages.FieldProxy, FieldLinen: messages.FieldLinen, FieldInventory: messages.FieldInventory, FieldCash: messages.FieldCash, FieldCache: messages.FieldCache, FieldPwa: messages.FieldPwa, FieldPhoto: messages.FieldPhoto, FieldIssue: messages.FieldIssue, FieldWallet: messages.FieldWallet, Operations: { manage: messages.Operations.manage } };
-}
-const catalogs = { en: fieldMessages(en), fr: fieldMessages(fr), ar: fieldMessages(ar) };
-export function OfflineFieldApp({ initialLocale }: { initialLocale: AppLocale }) {
+type FieldLocaleMessages = NonNullable<ComponentProps<typeof NextIntlClientProvider>["messages"]>;
+
+export function OfflineFieldApp({ initialLocale, catalogs }: {
+  initialLocale: AppLocale;
+  catalogs: Record<AppLocale, FieldLocaleMessages>;
+}) {
   const [locale, setLocale] = useState(initialLocale);
   useEffect(() => { document.documentElement.lang = locale; document.documentElement.dir = localeDirection(locale); }, [locale]);
   return <NextIntlClientProvider locale={locale} messages={catalogs[locale]}><OfflineWork locale={locale} changeLocale={setLocale} /></NextIntlClientProvider>;
@@ -42,10 +40,11 @@ export function OfflineFieldApp({ initialLocale }: { initialLocale: AppLocale })
 function OfflineWork({ locale, changeLocale }: { locale: AppLocale; changeLocale: (locale: AppLocale) => void }) {
   const t = useTranslations("Field"), cache = useTranslations("FieldCache"), proxy = useTranslations("FieldProxy");
   const [scope, setScope] = useState<FieldQueueScope | null>(null), [loading, setLoading] = useState(true);
-  const [tasks, setTasks] = useState<FieldWorkSnapshot[]>([]), [snapshotAt, setSnapshotAt] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
-  const [walletOpen, setWalletOpen] = useState(false), [walletAvailable, setWalletAvailable] = useState(false), wallet = useTranslations("FieldWallet");
+  const [walletOpen, setWalletOpen] = useState(false), wallet = useTranslations("FieldWallet");
   const [audience, setAudience] = useState<FieldCacheAudience>("assigned");
+  const [cached, setCached] = useState<{ scope: FieldQueueScope; audience: FieldCacheAudience; taskId: string | null;
+    tasks: FieldWorkSnapshot[]; snapshotAt?: string; walletAvailable: boolean } | null>(null);
   const [issueBlocked, setIssueBlocked] = useState(false), issue = useTranslations("FieldIssue");
   const [photoBlocked, setPhotoBlocked] = useState(false), photo = useTranslations("FieldPhoto");
   const [linenBlocked, setLinenBlocked] = useState(false), linen = useTranslations("FieldLinen");
@@ -71,11 +70,11 @@ function OfflineWork({ locale, changeLocale }: { locale: AppLocale; changeLocale
   }, []);
   useEffect(() => {
     if (!scope) return;
-    const subscription = liveQuery(() => fieldQueue().readCache(scope, audience)).subscribe({ next: value => {
-      setTasks(value.tasks); setWalletAvailable(Boolean(value.state?.wallet)); setSnapshotAt(value.state?.snapshotAt ?? null);
-    }, error: () => { setScope(null); setTasks([]); setSnapshotAt(null); } });
+    const subscription = liveQuery(() => fieldQueue().readCache(scope, audience, taskId ?? undefined)).subscribe({ next: value => {
+      setCached({ scope, audience, taskId, tasks: value.tasks, snapshotAt: value.state?.snapshotAt, walletAvailable: Boolean(value.state?.wallet) });
+    }, error: () => { setScope(null); setCached(null); } });
     return () => subscription.unsubscribe();
-  }, [scope, audience]);
+  }, [scope, audience, taskId]);
   const path = (nextLocale: AppLocale, id: string | null, showWallet = false) => {
     const query = new URLSearchParams(); if (showWallet) query.set("view", "wallet"); else if (audience === "supervised") query.set("view", "supervised"); if (id) query.set("task", id);
     return `/${nextLocale}/offline/field${query.size ? `?${query}` : ""}`;
@@ -94,9 +93,12 @@ function OfflineWork({ locale, changeLocale }: { locale: AppLocale; changeLocale
     setPhotoBlocked(false); setWalletOpen(false); setTaskId(id); history.pushState(null, "", path(locale, id));
   }
   function language(nextLocale: AppLocale) { changeLocale(nextLocale); history.replaceState(null, "", path(nextLocale, taskId, walletOpen)); }
-  const task = tasks.find(item => item.id === taskId);
+  const snapshot = scope && cached?.scope.organizationId === scope.organizationId && cached.scope.userId === scope.userId &&
+    cached.audience === audience && cached.taskId === taskId ? cached : null;
+  const task = taskId ? snapshot?.tasks[0] : undefined;
+  const snapshotAt = snapshot?.snapshotAt;
   return <div data-field-offline-shell="public"><FieldShell className="field-page field-detail" testId={walletOpen ? "field-wallet-page" : taskId ? "field-task-page" : "field-page"}>
-    <ShellHeader eyebrow={task?.propertyName ?? (audience === "supervised" ? proxy("eyebrow") : t("eyebrow"))} title={walletOpen ? wallet("title") : task ? localizedTaskTitle(task.title, locale) : audience === "supervised" ? proxy("title") : t("title")}
+    <ShellHeader eyebrow={task?.propertyName ?? (audience === "supervised" ? proxy("eyebrow") : t("eyebrow"))} title={walletOpen ? wallet("title") : task ? localizedText(task.title, locale) : audience === "supervised" ? proxy("title") : t("title")}
       titleTestId={task ? "field-task-title" : undefined} subtitle={walletOpen ? wallet("subtitle") : task ? t("detailMeta", { reservation: task.reservationReference ?? t("noReservation"), guest: task.guestName ?? t("noGuest") }) : cache("offlineWork")}
       actions={walletOpen || taskId ? <button className="secondary-button" type="button" onClick={() => openJob(null)}>{walletOpen ? wallet("back") : audience === "supervised" ? proxy("backToValidation") : t("backToJobs")}</button> : undefined} />
     <FieldLanguage locale={locale} path={path(locale, taskId, walletOpen).replace(`/${locale}`, "")} onChangeLocale={language} />
@@ -105,17 +107,17 @@ function OfflineWork({ locale, changeLocale }: { locale: AppLocale; changeLocale
     {linenBlocked ? <p role="status" data-testid="field-linen-navigation-blocked">{linen("unsaved")}</p> : null}
     {inventoryBlocked ? <p role="status" data-testid="field-inventory-navigation-blocked">{inventory("unsaved")}</p> : null}
     {cashBlocked ? <p role="status" data-testid="field-cash-navigation-blocked">{cash("unsaved")}</p> : null}
-    {loading ? <p role="status">{cache("preparing")}</p> : !scope ? <EmptyState testId="field-cache-sign-in"><span>{cache("signIn")}</span> <a className="primary-button" href={`/${locale}/login?surface=field`}>{cache("signInAction")}</a></EmptyState> : <>
+    {loading ? <p role="status">{cache("preparing")}</p> : !scope ? <EmptyState testId="field-cache-sign-in"><span>{cache("signIn")}</span> <a className="primary-button field-offline-sign-in-link" href={`/${locale}/login?surface=field`}>{cache("signInAction")}</a></EmptyState> : <>
       <FieldPwa organizationId={scope.organizationId} userId={scope.userId} audience={audience} />
       {snapshotAt ? <p>{cache("lastUpdated", { time: formatDateTime(locale, new Date(snapshotAt)) })}</p> : null}
-      {!walletOpen && !taskId && walletAvailable ? <button className="secondary-button" type="button" data-testid="field-wallet-entry" onClick={() => { setWalletOpen(true); history.pushState(null, "", path(locale, null, true)); }}>{wallet("title")}</button> : null}
-      {walletOpen ? <FieldWallet scope={scope} locale={locale} /> : taskId ? task ? audience === "supervised" ? <CachedProxy key={`${scope.organizationId}:${scope.userId}:${task.id}`} task={task} scope={scope} locale={locale} /> : <CachedChecklist key={task.id} task={task} scope={scope} locale={locale} /> : <EmptyState testId="field-cache-missing">{cache("unavailable")}</EmptyState>
-        : <FieldJobs scope={scope} locale={locale} initial={tasks} openJob={openJob} audience={audience} />}
+      {!walletOpen && !taskId && snapshot?.walletAvailable ? <button className="secondary-button" type="button" data-testid="field-wallet-entry" onClick={() => { setWalletOpen(true); history.pushState(null, "", path(locale, null, true)); }}>{wallet("title")}</button> : null}
+      {walletOpen ? <FieldWallet scope={scope} locale={locale} /> : taskId ? task ? audience === "supervised" ? <CachedProxy key={`${scope.organizationId}:${scope.userId}:${task.id}`} task={task} scope={scope} locale={locale} /> : <CachedChecklist key={task.id} task={task} scope={scope} locale={locale} /> : snapshot ? <EmptyState testId="field-cache-missing">{cache("unavailable")}</EmptyState> : <p role="status">{cache("preparing")}</p>
+        : <FieldJobs scope={scope} locale={locale} initial={snapshot?.tasks} openJob={openJob} audience={audience} />}
     </>}
   </FieldShell></div>;
 }
 function CachedChefRecipe({ task, locale }: { task: FieldWorkSnapshot; locale: AppLocale }) {
-  return task.chefRecipe ? <section data-testid="field-chef-recipe"><h2 dir="auto">{localizedTaskTitle(task.chefRecipe.name, locale)}</h2><ChefMenuRecipe locale={locale} menu={task.chefRecipe.menu} /><ChefOrderRequirements locale={locale} requirements={task.chefRecipe.requirements}/></section> : null;
+  return task.chefRecipe ? <section data-testid="field-chef-recipe"><h2 dir="auto">{localizedText(task.chefRecipe.name, locale)}</h2><ChefMenuRecipe locale={locale} menu={task.chefRecipe.menu} /><ChefOrderRequirements locale={locale} requirements={task.chefRecipe.requirements}/></section> : null;
 }
 function CachedProxy({ task, scope, locale }: { task: FieldWorkSnapshot; scope: FieldQueueScope; locale: AppLocale }) {
   const t = useTranslations("FieldProxy"), cache = useTranslations("FieldCache"), key = useRef<string | null>(null);
@@ -128,7 +130,7 @@ function CachedProxy({ task, scope, locale }: { task: FieldWorkSnapshot; scope: 
     <CachedChefRecipe task={task} locale={locale} />{task.transferRequest?<TransferDetails locale={locale} transfer={task.transferRequest.transfer} date={task.transferRequest.date} timezone={task.transferRequest.timezone} guests={task.transferRequest.guests}/>:null}{task.groceryRequest?<GroceryItems locale={locale} items={task.groceryRequest.items}/>:null}
     <FieldProxyForm locale={locale} taskId={task.id} version={task.proxyValidation.expectedVersion} performerId={task.proxyValidation.performedByPersonId}
       organizationId={scope.organizationId} userId={scope.userId} idempotencyKey={idempotencyKey} cached
-      checklist={task.checklistItems.map(item => ({ id: item.id, label: localizedTaskTitle(item.label, locale) }))} /></>;
+      checklist={task.checklistItems.map(item => ({ id: item.id, label: localizedText(item.label, locale) }))} /></>;
 }
 function CachedChecklist({ task, scope, locale }: { task: FieldWorkSnapshot; scope: FieldQueueScope; locale: AppLocale }) {
   const t = useTranslations("Field"), cache = useTranslations("FieldCache"), key = useRef<string | null>(null);
