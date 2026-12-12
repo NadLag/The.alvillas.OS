@@ -28,7 +28,8 @@ async function fixture(changes:Partial<LeadWorkPolicy>={}){const f=await nativeL
 type Fixture=Awaited<ReturnType<typeof fixture>>;
 async function conditionalGrantExpiry(f:Fixture,assignmentId:string,expiration:"CONDITION"|"ASSIGNMENT"="CONDITION"){
  return withTenant(db,f.organizationId,async tx=>{
-  const [clock]=await tx.$queryRaw<Array<{expires:Date}>>`SELECT clock_timestamp()+interval '3 seconds' AS expires`;
+  // Leave time for the real read to reach the audit hook under CI contention.
+  const [clock]=await tx.$queryRaw<Array<{expires:Date}>>`SELECT clock_timestamp()+interval '12 seconds' AS expires`;
   await tx.roleAssignment.update({where:{id:assignmentId},data:expiration==="CONDITION"?{conditions:{timeWindow:{endsAt:clock.expires.toISOString()}}}:{validTo:clock.expires}});
   return clock.expires;
  });
@@ -48,8 +49,11 @@ async function dueReminder(f:Fixture,options:{future?:boolean;routing?:boolean;c
 
 describe("actual immutable private lead work",()=>{
  it.each(["edit","assign"] as const)("withholds work options when actual %s authority expires during the read",async action=>{
-  const f=await fixture(),expires=await conditionalGrantExpiry(f,f.assignments[action],"ASSIGNMENT"),ctx={...f.ctx,authContext:{...await authContextForAccount(f.organizationId,f.account.id,{db}),personId:f.person.id}},field=action==="edit"?"canEdit":"canAssign";
-  expect((await readLeadWorkOptions(ctx,{leadId:f.lead.id},deps()))[field]).toBe(true);
+  const f=await fixture(),field=action==="edit"?"canEdit":"canAssign";
+  expect((await readLeadWorkOptions(f.ctx,{leadId:f.lead.id},deps()))[field]).toBe(true);
+  // Arm the actual database expiry after the baseline read. The audit hook below must observe the grant before it expires.
+  const expires=await conditionalGrantExpiry(f,f.assignments[action],"ASSIGNMENT"),ctx={...f.ctx,
+   authContext:{...await authContextForAccount(f.organizationId,f.account.id,{db}),personId:f.person.id}};
   const original=auditWriter.writeAuditEvent;let crossed=false;
   const spy=vi.spyOn(auditWriter,"writeAuditEvent").mockImplementation(async(tx,event)=>{const result=await original(tx,event);if(event.action==="crm.lead_work_options_read"){await waitForConditionalExpiry(f.organizationId,expires);crossed=true;}return result;});
   try{await expect(readLeadWorkOptions(ctx,{leadId:f.lead.id},deps())).rejects.toThrow("lead_work_conflict");}finally{spy.mockRestore();}
@@ -64,8 +68,10 @@ describe("actual immutable private lead work",()=>{
    for(const name of["view","team"]){const source=await tx.roleAssignment.findFirstOrThrow({where:{id:f.assignments[name]}}),grant=await tx.roleAssignment.create({data:{organizationId:f.organizationId,personId:person.id,userAccountId:account.id,roleId:source.roleId,scopeType:"organization",validFrom:new Date("2020-01-01")}});grants[name]=grant.id;}
    return{person,account,grants};
   });
-  const expires=await conditionalGrantExpiry(f,reader.grants.team),ctx={organizationId:f.organizationId,actorId:reader.account.id,authContext:{...await authContextForAccount(f.organizationId,reader.account.id,{db}),personId:reader.person.id}};
-  expect(await readLeadWorkOptions(ctx,{leadId:f.lead.id},deps())).toMatchObject({assignment:{representativeName:f.person.displayName,active:true}});
+  const readerContext={organizationId:f.organizationId,actorId:reader.account.id,authContext:{...await authContextForAccount(f.organizationId,reader.account.id,{db}),personId:reader.person.id}};
+  expect(await readLeadWorkOptions(readerContext,{leadId:f.lead.id},deps())).toMatchObject({assignment:{representativeName:f.person.displayName,active:true}});
+  const expires=await conditionalGrantExpiry(f,reader.grants.team),ctx={...readerContext,
+   authContext:{...await authContextForAccount(f.organizationId,reader.account.id,{db}),personId:reader.person.id}};
   const original=auditWriter.writeAuditEvent;let crossed=false;
   const spy=vi.spyOn(auditWriter,"writeAuditEvent").mockImplementation(async(tx,event)=>{const result=await original(tx,event);if(event.action==="crm.lead_work_options_read"){await waitForConditionalExpiry(f.organizationId,expires);crossed=true;}return result;});
   try{await expect(readLeadWorkOptions(ctx,{leadId:f.lead.id},deps())).rejects.toThrow("lead_work_conflict");}finally{spy.mockRestore();}
@@ -76,8 +82,10 @@ describe("actual immutable private lead work",()=>{
   const f=await fixture(),candidate=await withTenant(db,f.organizationId,async tx=>{
    const person=await tx.person.create({data:{organizationId:f.organizationId,displayName:"Actual conditional candidate"}}),account=await tx.userAccount.create({data:{organizationId:f.organizationId,personId:person.id}}),source=await tx.roleAssignment.findFirstOrThrow({where:{id:f.assignments.view}}),grant=await tx.roleAssignment.create({data:{organizationId:f.organizationId,personId:person.id,userAccountId:account.id,roleId:source.roleId,scopeType:"organization",validFrom:new Date("2020-01-01")}});
    return{person,account,grant};
-  }),assignmentId=mode==="TEAM"?f.assignments.team:candidate.grant.id,expires=await conditionalGrantExpiry(f,assignmentId,mode==="TEAM"?"CONDITION":"ASSIGNMENT"),ctx={...f.ctx,authContext:{...await authContextForAccount(f.organizationId,f.account.id,{db}),personId:f.person.id}},input={leadId:f.lead.id,purpose:"REMINDER",query:candidate.person.displayName};
-  expect((await listLeadWorkCandidates(ctx,input,deps())).accounts).toEqual([{id:candidate.account.id,displayName:candidate.person.displayName}]);
+  }),assignmentId=mode==="TEAM"?f.assignments.team:candidate.grant.id,input={leadId:f.lead.id,purpose:"REMINDER",query:candidate.person.displayName};
+  expect((await listLeadWorkCandidates(f.ctx,input,deps())).accounts).toEqual([{id:candidate.account.id,displayName:candidate.person.displayName}]);
+  const expires=await conditionalGrantExpiry(f,assignmentId,mode==="TEAM"?"CONDITION":"ASSIGNMENT"),ctx={...f.ctx,
+   authContext:{...await authContextForAccount(f.organizationId,f.account.id,{db}),personId:f.person.id}};
   const original=auditWriter.writeAuditEvent;let crossed=false;
   const spy=vi.spyOn(auditWriter,"writeAuditEvent").mockImplementation(async(tx,event)=>{const result=await original(tx,event);if(event.action==="crm.lead_work_candidates_read"){await waitForConditionalExpiry(f.organizationId,expires);crossed=true;}return result;});
   try{await expect(listLeadWorkCandidates(ctx,input,deps())).rejects.toThrow();}finally{spy.mockRestore();}
