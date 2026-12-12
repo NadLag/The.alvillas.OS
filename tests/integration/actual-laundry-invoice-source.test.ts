@@ -26,7 +26,7 @@ import {readVarianceWorkflow,commandVarianceWorkflow,recoverVarianceWorkflow,rea
 import {readVarianceCenter} from "@/modules/finance/application/variance-center-service";
 import {VarianceWorkflowRepository} from "@/modules/finance/infrastructure/variance-workflow-repository";
 import {authorizeVarianceSource} from "@/platform/reconciliation/variance-source-authority";
-import {VarianceWorkflowSourceError} from "@/modules/finance/domain/variance-workflow";
+import {VarianceWorkflowConfigurationError,VarianceWorkflowSourceError} from "@/modules/finance/domain/variance-workflow";
 import {varianceDetailSchema} from "@/modules/finance/domain/variance-workspace";
 import {readLaundryPriceChange,previewSupplierPrice,publishSupplierPrice,recoverSupplierPrice,getSupplierPriceVersion} from "@/modules/inventory/application/supplier-price-service";
 import {laundryPriceChangeContextSchema} from "@/modules/inventory/domain/laundry-price-change-view";
@@ -82,6 +82,25 @@ async function varianceFixture(){
  const f=await associationFixture(),review=await previewActualLaundryInvoice(f.actor,f.input,f.deps),recorded=await publishActualLaundryInvoice(f.actor,{draft:review.draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID()},f.deps);
  return{...f,recorded,source:{provider:"LAUNDRY" as const,id:f.expected.assessmentId},varianceDeps:{...f.deps,authorizeSource:authorizeVarianceSource}};
 }
+it("withholds the full queue and detail when a laundry receipt archive policy expires", async () => {
+ const f = await varianceFixture();
+ await withTenant(db, f.organizationId, async tx => {
+  const config = new ConfigRuleRepository(tx, f.organizationId);
+  const policy = await config.resolve({ key: "documents.archive", scopes: [{ scopeType: "property", scopeId: f.property.id }] });
+  if (!policy) throw new Error("Expected the original property archive policy");
+  await config.retireVersion({ ruleId: policy.id, effectiveFrom: new Date(), createdBy: f.account.id,
+   reason: "End the property receipt archive policy after recording the original invoice" });
+ });
+ const reads = () => withTenant(db, f.organizationId, tx => tx.auditLog.count({
+  where: { organizationId: f.organizationId, action: { in: ["finance.variance_workflow.read", "reconciliation.variance_center.read"] } }
+ }));
+ const before = await reads();
+ await expect(readVarianceCenter(f.actor, { provider: "LAUNDRY", status: "ALL" }, f.varianceDeps))
+  .rejects.toBeInstanceOf(VarianceWorkflowConfigurationError);
+ await expect(readVarianceWorkflow(f.actor, { source: f.source }, f.varianceDeps))
+  .rejects.toBeInstanceOf(VarianceWorkflowConfigurationError);
+ expect(await reads()).toBe(before);
+});
 it("withholds a laundry variance and rolls back its read audit when receipt permission changes after source capture",async()=>{
  const f=await varianceFixture();
  const original=originalPrototypeMethod(VarianceWorkflowRepository.prototype,"source");

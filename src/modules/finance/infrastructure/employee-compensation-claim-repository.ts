@@ -30,7 +30,12 @@ export class EmployeeCompensationClaimRepository{
     claim:{correction:null},submission:{withdrawal:null,OR:[{approval:null},{approval:{state:{not:"REJECTED"}}}]}},select:{id:true}});}
   create(input:Omit<Prisma.EmployeeCompensationSubmissionUncheckedCreateInput,"organizationId"|"claims"|"costs"|"approval"|"withdrawal">){return this.tx.employeeCompensationSubmission.create({data:{...input,organizationId:this.organizationId}});}
   createClaims(submissionId:string,personIds:readonly string[]){return this.tx.employeeCompensationClaim.createManyAndReturn({data:[...new Set(personIds)].sort().map(personId=>({organizationId:this.organizationId,submissionId,personId}))});}
-  createCosts(costs:readonly Omit<Prisma.EmployeeCompensationCostCreateManyInput,"organizationId">[]){return this.tx.employeeCompensationCost.createMany({data:costs.map(cost=>({...cost,organizationId:this.organizationId}))});}
+  async createCosts(costs:readonly Omit<Prisma.EmployeeCompensationCostCreateManyInput,"organizationId">[]){
+    return this.tx.employeeCompensationCost.createManyAndReturn({
+      data:costs.map(cost=>({...cost,organizationId:this.organizationId})),
+      select:{id:true,runLineId:true,submissionId:true,claimId:true,note:true,category:true,timezone:true}
+    });
+  }
   withdraw(submissionId:string,withdrawnBy:string,reason:string){return this.tx.employeeCompensationWithdrawal.create({data:{organizationId:this.organizationId,submissionId,withdrawnBy,reason}});}
   event(submissionId:string,type:"EmployeeCompensationSubmitted"|"EmployeeCompensationWithdrawn"){
     return this.tx.outboxEvent.create({data:{organizationId:this.organizationId,type,payload:{submissionId},idempotencyKey:`employee-compensation-submission:${submissionId}:${type}`}});
