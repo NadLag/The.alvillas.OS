@@ -30,3 +30,9 @@ onboarding workflow. The later explicit Onboarding stage consumes the actual
 conversion receipt; Go Live remains closed until its native release producer
 is implemented and qualified. Local implementation and tests do not establish
 legal, hosted provider, staging or production acceptance.
+
+An authorized read of conversion history, eligibility, or the Owner chooser
+rechecks the immutable conversion under the same lead lock used by admission.
+When a conversion commits during a read, the existing conflict response prompts
+a refresh and the stale read audit rolls back. The successful conversion and
+its original Lead, signed archive and Owner evidence remain available.

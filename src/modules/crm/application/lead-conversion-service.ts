@@ -120,8 +120,15 @@ export async function recoverLeadConversion(actor:AccountActorContext,raw:unknow
 }
 export async function readLeadConversion(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
  const input=readSchema.parse(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
-  const base=await leadContext(actor,tx,input.leadId),row=await new LeadConversionRepository(tx,actor.organizationId).byLead(input.leadId);
-  if(!row){await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_read",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,conversionId:null,ownerId:null},requestId:deps.requestId??randomUUID(),occurredAt:base.now});const fresh=await leadContext(actor,tx,input.leadId);if(fresh.stage?.id!==base.stage?.id||fresh.profile?.id!==base.profile?.id||(fresh.assignment?.id??null)!==(base.assignment?.id??null))throw new LeadConversionConflictError();return{conversion:null};}
+  const repository=new LeadConversionRepository(tx,actor.organizationId),base=await leadContext(actor,tx,input.leadId),row=await repository.byLead(input.leadId);
+  if(!row){
+   await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_read",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,conversionId:null,ownerId:null},requestId:deps.requestId??randomUUID(),occurredAt:base.now});
+   // Conversion leaves the signed stage intact. Check its source under the admission lock before returning absence.
+   await repository.lockLead(input.leadId);
+   const fresh=await leadContext(actor,tx,input.leadId);
+   if(fresh.stage?.id!==base.stage?.id||fresh.profile?.id!==base.profile?.id||(fresh.assignment?.id??null)!==(base.assignment?.id??null)||await repository.byLead(input.leadId))throw new LeadConversionConflictError();
+   return{conversion:null};
+  }
   await ownerRead(actor,tx,row.ownerId);const value=retained(row,deps.env);await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_read",resourceType:"lead",resourceId:row.leadId,after:{leadId:row.leadId,conversionId:row.id,ownerId:row.ownerId},requestId:deps.requestId??randomUUID(),occurredAt:base.now});const fresh=await readFence(actor,tx,row,base),reason=present({...actor.authContext,visibleDataClasses:new Set(["operational"]as const)},"view",{...fresh.resource,data:{reason:value.command.reason}},{reason:{dataClass:"personal",requiredPermission:"lead:view",mask:"omit"}},fresh.now).reason;
   return{conversion:receipt(row,false),originalOwner:present({...actor.authContext,visibleDataClasses:new Set(["personal"]as const)},"view",{...ownerResource(actor.organizationId,fresh.owner),data:value.originalOwner},{},fresh.now),reason};
  });
@@ -129,14 +136,22 @@ export async function readLeadConversion(actor:AccountActorContext,raw:unknown,d
 
 export async function readLeadConversionOptions(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
  const input=readSchema.parse(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
-  const base=await leadContext(actor,tx,input.leadId),existing=await new LeadConversionRepository(tx,actor.organizationId).byLead(input.leadId),modes:Array<"CREATE"|"LINK">=[];
+  const repository=new LeadConversionRepository(tx,actor.organizationId),base=await leadContext(actor,tx,input.leadId),existing=await repository.byLead(input.leadId),modes:Array<"CREATE"|"LINK">=[];
   if(existing)await ownerRead(actor,tx,existing.ownerId);
   if(!existing&&base.stage?.toStage==="SIGNED"){
    const configured=await settings(tx,actor.organizationId,base.now);
    await recheckAccountAuthorization(actor,tx,base.now,(["view","export","edit"]as const).map(action=>({action,resource:base.resource})),new LeadAccessError());
    for(const mode of configured.policy.modes){try{if(mode==="CREATE")await conversionAuthority(actor,tx,base,{leadId:input.leadId,profileRevisionId:base.profile?.id??null,signedStageId:base.stage.id,target:{mode}});else{const stored=await authContextForAccountInTransaction(tx,actor.organizationId,actor.actorId);if(![actor.authContext,stored].every(cap=>authorizeCollection(cap,"view","owner")&&authorizeCollection(cap,"edit","owner")))continue;}modes.push(mode);}catch(error){if(!(error instanceof LeadAccessError))throw error;}}
   }
-  await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_options_read",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,converted:!!existing},requestId:deps.requestId??randomUUID(),occurredAt:base.now});const fresh=await leadContext(actor,tx,input.leadId);if(fresh.profile?.id!==base.profile?.id||fresh.stage?.id!==base.stage?.id||(fresh.assignment?.id??null)!==(base.assignment?.id??null))throw new LeadConversionConflictError();if(existing)await ownerRead(actor,tx,existing.ownerId);else if(modes.length)await recheckAccountAuthorization(actor,tx,fresh.now,(["view","export","edit"]as const).map(action=>({action,resource:fresh.resource})),new LeadAccessError());
+  await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_options_read",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,converted:!!existing},requestId:deps.requestId??randomUUID(),occurredAt:base.now});
+  if(!existing)await repository.lockLead(input.leadId);
+  const fresh=await leadContext(actor,tx,input.leadId);
+  if(fresh.profile?.id!==base.profile?.id||fresh.stage?.id!==base.stage?.id||(fresh.assignment?.id??null)!==(base.assignment?.id??null))throw new LeadConversionConflictError();
+  if(existing)await ownerRead(actor,tx,existing.ownerId);
+  else{
+   if(modes.length)await recheckAccountAuthorization(actor,tx,fresh.now,(["view","export","edit"]as const).map(action=>({action,resource:fresh.resource})),new LeadAccessError());
+   if(await repository.byLead(input.leadId))throw new LeadConversionConflictError();
+  }
   return leadConversionOptionsSchema.parse({leadId:input.leadId,profileRevisionId:base.profile?.id??null,signedStageId:base.stage?.toStage==="SIGNED"?base.stage.id:null,modes,converted:!!existing});
  });
 }
@@ -147,16 +162,20 @@ export async function readLeadConversionChoices(actor:AccountActorContext,raw:un
  const input=choicesInput.parse(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
   // One current grant snapshot per read phase, following the Lead workspace.
   // Reload it after the audit; no authority is cached across that boundary.
-  const base=await leadSnapshot(actor,tx,input.leadId),stored=await authContextForAccountInTransaction(tx,actor.organizationId,actor.actorId);assertAccountAuthorization(actor,stored,base.now,(["view","export","edit"]as const).map(action=>({action,resource:base.resource})),new LeadAccessError());
-  const configured=await settings(tx,actor.organizationId,base.now);if(base.stage?.toStage!=="SIGNED"||!configured.policy.modes.includes("LINK")||await new LeadConversionRepository(tx,actor.organizationId).byLead(input.leadId))throw new LeadConversionConflictError();
+  const repository=new LeadConversionRepository(tx,actor.organizationId),base=await leadSnapshot(actor,tx,input.leadId),stored=await authContextForAccountInTransaction(tx,actor.organizationId,actor.actorId);assertAccountAuthorization(actor,stored,base.now,(["view","export","edit"]as const).map(action=>({action,resource:base.resource})),new LeadAccessError());
+  const configured=await settings(tx,actor.organizationId,base.now);if(base.stage?.toStage!=="SIGNED"||!configured.policy.modes.includes("LINK")||await repository.byLead(input.leadId))throw new LeadConversionConflictError();
   if(![actor.authContext,stored].every(cap=>authorizeCollection(cap,"view","owner")&&authorizeCollection(cap,"edit","owner")))throw new LeadAccessError();const cap=commandFingerprint({held:captureAuthorizationCap(actor.authContext),stored:captureAuthorizationCap(stored)}),filter=commandFingerprint({leadId:input.leadId,query:input.query,policy:configured.snapshot});
   let after:string|undefined,asOf=base.now;if(input.cursor){try{requireLeadPayloadKeys(deps.env??process.env,false);const cursor=choicesCursor.parse(JSON.parse(decryptSecret(input.cursor,deps.env)));if(cursor.organizationId!==actor.organizationId||cursor.actorId!==actor.actorId||cursor.leadId!==input.leadId||cursor.filter!==filter||cursor.cap!==cap||Date.parse(cursor.asOf)>base.now.getTime())throw new LeadConversionConflictError();after=cursor.beforeId;asOf=new Date(cursor.asOf);}catch{throw new LeadConversionConflictError();}}
   type Owner=Awaited<ReturnType<typeof nativeLeadOwnerChoices>>[number];const owners:Owner[]=[];let more=false,scanned:string|undefined;
   for(let round=0;round<20;round++){const candidates=await nativeLeadOwnerChoices(tx,actor.organizationId,input.query,after,asOf),batch=candidates.slice(0,50);for(const candidate of batch){scanned=candidate.id;try{assertAccountAuthorization(actor,stored,base.now,(["view","edit"]as const).map(action=>({action,resource:ownerResource(actor.organizationId,candidate)})),new LeadAccessError());}catch(error){if(error instanceof LeadAccessError)continue;throw error;}owners.push(candidate);if(owners.length===21)break;}if(owners.length===21){more=true;break;}if(candidates.length<=50){more=false;break;}after=batch[49].id;more=true;}
   const published=owners.slice(0,20),nextPointer=owners.length===21?published[19].id:more?scanned:undefined;
   await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_owner_choices_read",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,filterFingerprint:filter,ownerIds:published.map(owner=>owner.id),count:published.length},requestId:deps.requestId??randomUUID(),occurredAt:base.now});
-  const fresh=await leadSnapshot(actor,tx,input.leadId),current=await authContextForAccountInTransaction(tx,actor.organizationId,actor.actorId);assertAccountAuthorization(actor,current,fresh.now,(["view","export","edit"]as const).map(action=>({action,resource:fresh.resource})),new LeadAccessError());const rows=new Map((await nativeLeadOwnerIdentityRows(tx,actor.organizationId,published.map(owner=>owner.id))).map(owner=>[owner.id,owner]));if(commandFingerprint({held:captureAuthorizationCap(actor.authContext),stored:captureAuthorizationCap(current)})!==cap||fresh.profile?.id!==base.profile?.id||fresh.stage?.id!==base.stage?.id||(fresh.assignment?.id??null)!==(base.assignment?.id??null))throw new LeadConversionConflictError();
+  await repository.lockLead(input.leadId);
+  const fresh=await leadSnapshot(actor,tx,input.leadId),current=await authContextForAccountInTransaction(tx,actor.organizationId,actor.actorId);
+  assertAccountAuthorization(actor,current,fresh.now,(["view","export","edit"]as const).map(action=>({action,resource:fresh.resource})),new LeadAccessError());
+  if(commandFingerprint({held:captureAuthorizationCap(actor.authContext),stored:captureAuthorizationCap(current)})!==cap||fresh.profile?.id!==base.profile?.id||fresh.stage?.id!==base.stage?.id||(fresh.assignment?.id??null)!==(base.assignment?.id??null)||await repository.byLead(input.leadId))throw new LeadConversionConflictError();
   if(commandFingerprint((await settings(tx,actor.organizationId,fresh.now)).snapshot)!==commandFingerprint(configured.snapshot))throw new LeadConversionConflictError();
+  const rows=new Map((await nativeLeadOwnerIdentityRows(tx,actor.organizationId,published.map(owner=>owner.id))).map(owner=>[owner.id,owner]));
   for(const owner of published){const row=rows.get(owner.id);if(!row||commandFingerprint(row)!==commandFingerprint(owner))throw new LeadConversionConflictError();assertAccountAuthorization(actor,current,fresh.now,(["view","edit"]as const).map(action=>({action,resource:ownerResource(actor.organizationId,owner)})),new LeadAccessError());}
   let next:string|null=null;if(nextPointer){requireLeadPayloadKeys(deps.env??process.env,true);next=encryptSecret(JSON.stringify({protocol:"NATIVE_LEAD_OWNER_CHOICES_V1",organizationId:actor.organizationId,actorId:actor.actorId,leadId:input.leadId,filter,cap,beforeId:nextPointer,asOf:asOf.toISOString()}),deps.env);}
   return leadConversionChoicesSchema.parse({owners:published.map(owner=>present({...actor.authContext,visibleDataClasses:new Set(["personal"]as const)},"view",{...ownerResource(actor.organizationId,owner),data:{id:owner.id,displayName:owner.displayName,email:owner.email}},{},fresh.now)),next});

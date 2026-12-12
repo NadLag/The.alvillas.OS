@@ -13,7 +13,11 @@ const instantUtc=(value:string)=>value+(value.length===16?":00":"")+"Z";
 const pageSize=20;
 
 export function LeadAnalytics({locale,scope}:{locale:AppLocale;scope:string}){
- const t=useTranslations("LeadAnalytics"),shared=useTranslations("LeadWorkspace"),numbers=useMemo(()=>new Intl.NumberFormat(locale),[locale]),dates=useMemo(()=>new Intl.DateTimeFormat(locale,{dateStyle:"medium",timeStyle:"long",timeZone:"UTC"}),[locale]);
+ const t=useTranslations("LeadAnalytics"),shared=useTranslations("LeadWorkspace"),numbers=useMemo(()=>new Intl.NumberFormat(locale),[locale]);
+ const dates=useMemo(()=>new Intl.DateTimeFormat(locale,{
+  year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",second:"2-digit",
+  fractionalSecondDigits:3,timeZone:"UTC",timeZoneName:"short",
+ }),[locale]);
  const[options,setOptions]=useState<z.infer<typeof leadAnalyticsOptionsSchema>|null>(null),[report,setReport]=useState<LeadAnalyticsResult|null>(null),[state,setState]=useState<LeadBrowserState>("loading"),[busy,setBusy]=useState(false),[from,setFrom]=useState(""),[until,setUntil]=useState(""),[sourceKey,setSourceKey]=useState<string|undefined>(),[page,setPage]=useState(0);
  const alive=useRef(false),generation=useRef(0),busyRef=useRef(false),requests=useRef(new Set<AbortController>());
  const active=useCallback((own:number)=>alive.current&&generation.current===own,[]);
