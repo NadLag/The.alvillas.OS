@@ -93,6 +93,9 @@ if [[ -n "$projection_migration" ]]; then
 else
   node node_modules/prisma/build/index.js migrate deploy > "$evidence/migrations.log" 2>&1
 fi
+balance_scope=$(psql -XqAtw -c "SELECT position('organization_id = checked_organization_id' IN pg_get_functiondef('public.app_assert_financial_transaction_balanced()'::regprocedure)) > 0")
+test "$balance_scope" = t
+printf 'The tenant-and-journal predicate is active before fixture loading.\n' > "$evidence/journal-balance-scope.txt"
 mkdir -p .tmp
 node --input-type=module <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs';
