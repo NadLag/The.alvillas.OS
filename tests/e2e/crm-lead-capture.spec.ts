@@ -6,7 +6,7 @@ import {bootstrapOrganizationId} from "@/platform/identity/bootstrap";
 import {getWebsiteAssessmentForm} from "@/modules/crm/application/lead-capture-service";
 import {nativeLeadInput,nativeWebsiteAssessmentInput} from "../integration/support/lead-fixture";
 import {configuredCapturePolicy} from "./support/crm-fixtures";
-import {publicLeadFixtureOrganizationId} from "./support/crm-fixture-config";
+import {foreignLeadFixtureOrganizationId,publicLeadFixtureOrganizationId} from "./support/crm-fixture-config";
 import {e2eEmail,ensureE2EAdmin,completeE2EAdminMfa,waitForE2EAdminLoginWindow} from "./support/auth";
 
 const post=(page:Page,path:string,input:unknown)=>page.evaluate(async({path,input})=>{const response=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});return{status:response.status,cache:response.headers.get("cache-control"),body:await response.json() as unknown};},{path,input});
@@ -26,7 +26,9 @@ for(const locale of ["en","fr","ar"]as const){
       expect(saved.rows).toHaveLength(1);const row=saved.rows[0];expect(row.organizationId).toBe(publicLeadFixtureOrganizationId);expect(row.channel).toBe("WEBSITE");expect(row.locale).toBe(locale);expect(Buffer.from(row.encryptedPayload).includes(Buffer.from(input.fields.email!))).toBe(false);
       expect(saved.events.filter(event=>(event.payload as {leadId:string}).leadId===row.id)).toHaveLength(1);
       expect((await post(page,"/api/crm/leads/read",{leadId:row.id})).status).toBe(401);
-      expect(await post(page,"/api/public/assessment-requests",{...input,organizationId:bootstrapOrganizationId})).toMatchObject({status:400,body:{error:"validation"}});
+      expect(await post(page,"/api/public/assessment-requests",{...input,organizationId:foreignLeadFixtureOrganizationId})).toMatchObject({status:400,body:{error:"validation"}});
+      expect(foreignLeadFixtureOrganizationId).not.toBe(publicLeadFixtureOrganizationId);
+      expect(await withTenant(db,foreignLeadFixtureOrganizationId,tx=>tx.lead.count({where:{commandKey:input.idempotencyKey}}))).toBe(0);
       const audits=await withTenant(db,publicLeadFixtureOrganizationId,tx=>tx.auditLog.findMany({where:{resourceId:row.id,action:"crm.lead_captured"}}));expect(audits).toHaveLength(1);expect(audits[0].actorId).toBeNull();expect(JSON.stringify({first,audits})).not.toContain(input.fields.email);
     }finally{await db.$disconnect();}
   });
