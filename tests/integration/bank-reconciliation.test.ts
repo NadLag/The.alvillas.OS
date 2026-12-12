@@ -5,7 +5,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTenant } from "@/platform/db/tenant";
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { maskedValue } from "@/platform/authz/present";
-import { exportAuditHistoryCsv, listAuditHistory } from "@/modules/audit/application/audit-service";
+import { AuditExportRateLimitError, exportAuditHistoryCsv, listAuditHistory } from "@/modules/audit/application/audit-service";
+import { auditExportRateLimitKey } from "@/platform/rate-limit/export-policy";
 import { reviewBankReconciliation, matchBankStatement, recoverBankReconciliation, releaseBankReconciliation, readBankReconciliationWorkspace } from "@/modules/finance/application/bank-reconciliation-service";
 import { requestBankReconciliationCommand, recoverBankReconciliationCommand, bankReconciliationCommandStatus } from "@/modules/finance/application/bank-reconciliation-command";
 import { bankReconciliationSourcesSchema, bankReconciliationHistorySchema, bankReconciliationPostingsSchema } from "@/modules/finance/domain/bank-reconciliation-workspace";
@@ -51,6 +52,9 @@ describe("actual original bank reconciliation", () => {
     const reader = await withTenant(db, f.org, async tx => {
       const person = await tx.person.create({ data: { organizationId: f.org, displayName: "Reconciliation audit reader" } });
       const account = await tx.userAccount.create({ data: { organizationId: f.org, personId: person.id } });
+      await new ConfigRuleRepository(tx, f.org).createVersion({ key: auditExportRateLimitKey, scopeType: "organization",
+        effectiveFrom: new Date("2020-01-01"), createdBy: f.ctx.actorId, value: { requests: 7, window_seconds: 300 },
+        reason: "Allow exactly one original audit export for each of the seven authorization states in this fixture" });
       const makeRole = async (keys: string[]) => {
         const role = await tx.role.create({ data: { organizationId: f.org, key: `bank_reconciliation_audit_${randomUUID()}`, name: "Native reconciliation audit permission" } });
         const permissions = await tx.permission.findMany({ where: { organizationId: f.org, key: { in: keys } } });
@@ -113,6 +117,8 @@ describe("actual original bank reconciliation", () => {
     expect(csv).toContain(releaseReason);
     await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: grant.id }, data: { archivedAt: new Date() } }));
     await assertMasked(exporter, true);
+    await expect(exportCsv(exporter)).rejects.toBeInstanceOf(AuditExportRateLimitError);
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "audit.export.generated", actorId: reader.actorId } }))).toBe(7);
     expect(await originalMoney(f)).toEqual(original);
     expect(await withTenant(db, f.org, tx => tx.bankReconciliationEntry.count())).toBe(2);
   });
