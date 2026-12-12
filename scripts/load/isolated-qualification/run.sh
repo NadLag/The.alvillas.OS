@@ -80,10 +80,12 @@ projection_migration="${ALVILLAS_LOAD_PROJECTION_MIGRATION:-}"
 if [[ -n "$projection_migration" ]]; then
   test "$projection_migration" = "20261211191700_company_posting_daily_projection"
   test -f "prisma/migrations/$projection_migration/migration.sql"
+  projection_permissions=20261212000500_restrict_company_posting_day_runtime_writes
+  test -f "prisma/migrations/$projection_permissions/migration.sql"
   mkdir -p .tmp/held-migration-schema/migrations
   cp prisma/schema.prisma .tmp/held-migration-schema/schema.prisma
   for original_migration in prisma/migrations/*; do
-    if [[ "${original_migration##*/}" != "$projection_migration" ]]; then
+    if [[ "${original_migration##*/}" != "$projection_migration" && "${original_migration##*/}" != "$projection_permissions" ]]; then
       cp -a "$original_migration" .tmp/held-migration-schema/migrations/
     fi
   done
@@ -166,6 +168,18 @@ if [[ -n "$projection_migration" ]]; then
   test "$(cat "$evidence/projection-row-count.txt")" -gt 0
 fi
 psql -XqAtw -c 'ANALYZE'
+
+phase=native-service-ledger
+cp "$rehearsal/native-service-capacity.test.ts" "$rehearsal/native-service-capacity.config.ts" .tmp/
+node node_modules/vitest/vitest.mjs run --config .tmp/native-service-capacity.config.ts --maxWorkers 1 \
+  > "$evidence/native-service-ledger.txt" 2>&1
+psql -XqAtw --file "$rehearsal/service-history.sql" > "$evidence/service-history.json"
+node --input-type=module - "$evidence/service-history.json" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const report = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+assert.deepEqual(report, { servicePropertyMonths: 3, properties: 3, months: 3, creditedPeriods: 3 });
+NODE
 
 export ALVILLAS_LOAD_PROFILE="$profile" ALVILLAS_LOAD_THROUGH_ON=2026-11-30
 export ALVILLAS_LOAD_ORGANIZATION_ID=018f0a0b-0000-7000-9000-000000000001

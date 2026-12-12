@@ -11,15 +11,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: isolated-500-property-qualification-projection
+  group: isolated-500-property-qualification-with-services
   cancel-in-progress: false
 
 jobs:
   synthetic-capacity:
     runs-on: ubuntu-24.04
-    timeout-minutes: 340
+    timeout-minutes: 355
     env:
-      ALVILLAS_LOAD_EXPECTED_SHA: 7d7f954881fb986a0ef7e041c8e0a31fc5a0871d
+      ALVILLAS_LOAD_EXPECTED_SHA: 5a7bd9783c1ffc2e6b4def881b7aa53bcff6155e
       ALVILLAS_LOAD_PROJECTION_MIGRATION: 20261211191700_company_posting_daily_projection
     steps:
       - uses: actions/checkout@v4
