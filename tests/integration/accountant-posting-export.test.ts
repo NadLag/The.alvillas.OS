@@ -24,7 +24,7 @@ import { listAuditHistory } from "@/modules/audit/application/audit-service";
 import { maskedValue } from "@/platform/authz/present";
 import { actualGuestDepositFixture } from "./support/guest-deposit-fixture";
 import { provisionIntegrationRole } from "./support/database-role";
-import { actualBankReconciliationFixture } from "./support/bank-reconciliation-fixture";
+import { actualBankReconciliationFixture, actualBankReplacementSource } from "./support/bank-reconciliation-fixture";
 import { reviewBankReconciliation, matchBankStatement, releaseBankReconciliation } from "@/modules/finance/application/bank-reconciliation-service";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -69,6 +69,21 @@ const snapshot = (f: Pick<Fixture, "org">) => withTenant(db, f.org, tx => tx.$qu
   SELECT 'journal' AS kind,id::text,xmin::text,to_jsonb(t) AS body FROM financial_transaction t WHERE organization_id=${f.org}::uuid
   UNION ALL SELECT 'posting',id::text,xmin::text,to_jsonb(p) FROM posting p WHERE organization_id=${f.org}::uuid ORDER BY kind,id`);
 const admissionCount = (f: Fixture) => withTenant(db, f.org, async tx => (await tx.rateLimitBucket.findMany({ where: { keyHash: hashRateLimitKey("finance.accountant_exports:" + f.account.id) } })).reduce((sum, row) => sum + row.count, 0));
+
+async function bankExportFixture(amounts?: string[]) {
+  const f = await actualBankReconciliationFixture(db, admin, amounts);
+  await withTenant(db, f.org, async tx => {
+    await tx.organizationProfile.create({ data: { organizationId: f.org, brandName: "Actual bank accountant export", timezone: "UTC" } });
+    const keys = [...new Set(accountantExportAuthorityChecks(f.org).map(check => check.resource.type + ":" + check.action))];
+    const permissions = await tx.permission.findMany({ where: { key: { in: keys } } }); expect(permissions).toHaveLength(keys.length);
+    await tx.rolePermission.createMany({ data: permissions.map(permission => ({ organizationId: f.org, roleId: f.role.id, permissionId: permission.id })), skipDuplicates: true });
+    await new ConfigRuleRepository(tx, f.org).createVersion({ key: accountantExportPolicyKey, scopeType: "organization", effectiveFrom: new Date("2020-01-01"), createdBy: f.account.id,
+      value: { source: "ORIGINAL_POSTED_FINANCIAL_SOURCES", reports: ["BANK_RECONCILIATION"], formats: ["CSV", "EXCEL", "PDF"], classifications: {}, capacity: { CSV: 100, EXCEL: 100, PDF: 100 }, rate_limit: { requests: 20, window_seconds: 3600 } },
+      reason: "Explicit native bank report without inferred financial allocation" });
+  });
+  const ctx = { ...f.ctx, authContext: { ...await authContextForAccount(f.org, f.account.id, { db }), personId: f.person.id } };
+  return { ...f, ctx };
+}
 
 describe("native complete accountant posting exports", () => {
   it("retains historical bank bindings and their original expected legs after configuration changes before any bank statement import",async()=>{
@@ -192,6 +207,46 @@ describe("native complete accountant posting exports", () => {
     }, { db });
     expect(report.currency).toBe("MAD"); expect(report.rows).toHaveLength(4); expect(await snapshot(f)).toEqual(before);
   });
+  it("withholds stale accountant editor currencies and their success audit when the ledger currency catalog changes", async () => {
+    const f = await fixture(), before = await snapshot(f), original = auditWriter.writeAuditEvent;
+    const spy = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementation(async (tx, event) => {
+      const result = await original(tx, event);
+      if (event.action === "finance.accountant_export.editor_read") {
+        await withTenant(db, f.org, other => other.currency.create({ data: { code: "XTP", name: "Registered fixture currency", minorUnit: 2 } }));
+      }
+      return result;
+    });
+    try {
+      await expect(readAccountantExportEditor(f.ctx, { locale: "fr", currency: "MAD" }, { db })).rejects.toThrow(AccountantExportChangedError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.accountant_export.editor_read" } }))).toBe(0);
+    const refreshed = await readAccountantExportEditor(f.ctx, { locale: "fr", currency: "MAD" }, { db });
+    expect(refreshed.currencies).toContain("XTP");
+    expect(refreshed.currency).toBe("MAD");
+    expect(await snapshot(f)).toEqual(before);
+  });
+  it("withholds the stale accountant editor default after the organization base currency changes", async () => {
+    const f = await fixture(), before = await snapshot(f), original = auditWriter.writeAuditEvent;
+    await withTenant(db, f.org, tx => tx.currency.upsert({ where: { code: "EUR" }, update: {}, create: { code: "EUR", name: "Euro", minorUnit: 2 } }));
+    const spy = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementation(async (tx, event) => {
+      const result = await original(tx, event);
+      if (event.action === "finance.accountant_export.editor_read") {
+        await withTenant(db, f.org, other => other.organization.update({ where: { id: f.org }, data: { baseCurrency: "EUR" } }));
+      }
+      return result;
+    });
+    try {
+      await expect(readAccountantExportEditor(f.ctx, { locale: "fr" }, { db })).rejects.toThrow(AccountantExportChangedError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.accountant_export.editor_read" } }))).toBe(0);
+    expect((await readAccountantExportEditor(f.ctx, { locale: "fr" }, { db })).currency).toBe("EUR");
+    expect((await readAccountantExportEditor(f.ctx, { locale: "fr", currency: "MAD" }, { db })).currency).toBe("MAD");
+    expect(await snapshot(f)).toEqual(before);
+  });
   it("masks exported scope, metadata and reasons from a generic audit reader missing an independent source root", async () => {
     const f = await fixture(); await prepareAccountantExport(f.ctx, input, source => source, { db });
     expect((await listAuditHistory(f.ctx, { resourceType: "accountant_export" }, { db })).rows[0].after).toMatchObject({ rowCount: 4 });
@@ -228,17 +283,7 @@ describe("native complete accountant posting exports", () => {
     expect(await snapshot(f)).toEqual(before);
   });
   it("exports original bank facts, negative actual allocations, current release state and unchanged financial history", async () => {
-    const f = await actualBankReconciliationFixture(db, admin, ["-0.03"]);
-    await withTenant(db, f.org, async tx => {
-      await tx.organizationProfile.create({ data: { organizationId: f.org, brandName: "Actual bank accountant export", timezone: "UTC" } });
-      const keys = [...new Set(accountantExportAuthorityChecks(f.org).map(check => check.resource.type + ":" + check.action))];
-      const permissions = await tx.permission.findMany({ where: { key: { in: keys } } }); expect(permissions).toHaveLength(keys.length);
-      await tx.rolePermission.createMany({ data: permissions.map(permission => ({ organizationId: f.org, roleId: f.role.id, permissionId: permission.id })), skipDuplicates: true });
-      await new ConfigRuleRepository(tx, f.org).createVersion({ key: accountantExportPolicyKey, scopeType: "organization", effectiveFrom: new Date("2020-01-01"), createdBy: f.account.id,
-        value: { source: "ORIGINAL_POSTED_FINANCIAL_SOURCES", reports: ["BANK_RECONCILIATION"], formats: ["CSV", "EXCEL", "PDF"], classifications: {}, capacity: { CSV: 100, EXCEL: 100, PDF: 100 }, rate_limit: { requests: 20, window_seconds: 3600 } },
-        reason: "Explicit native bank report without inferred financial allocation" });
-    });
-    const actor = { ...f.ctx, authContext: { ...await authContextForAccount(f.org, f.account.id, { db }), personId: f.person.id } };
+    const f = await bankExportFixture(["-0.03"]), actor = f.ctx;
     const command = { action: "MATCH", accountId: f.banks.receipt.id, currency: "MAD", expected: [{ id: f.posting.id, amount: "0.07" }], actual: [{ id: f.lines[0].id, amount: "0.03" }],
       reason: "Actual original negative bank evidence", varianceAction: "Retain and review the original signed difference" };
     const review = await reviewBankReconciliation(actor, command, { db }), matched = await matchBankStatement(actor, { ...command, reviewFingerprint: review.reviewFingerprint, idempotencyKey: randomUUID() }, { db });
@@ -256,5 +301,44 @@ describe("native complete accountant posting exports", () => {
     expect(after.rows.find(row => row.cells.recordType?.value === "BANK_ACTUAL")?.cells.remaining?.value).toBe("0.03");
     expect(await snapshot(f)).toEqual(before);
     await expect(prepareAccountantExport(actor, { ...query, accountId: randomUUID() }, source => source, { db })).rejects.toThrow(AccountantExportAccessError);
+  });
+  it("exports only the selected currency from a retained bank correction family", async () => {
+    const f = await bankExportFixture();
+    const [original] = f.lines;
+    const command = { action: "MATCH", accountId: f.banks.receipt.id, currency: "MAD", expected: [{ id: f.posting.id, amount: "0.07" }],
+      actual: [{ id: original.id, amount: "0.07" }], reason: "Match the actual original MAD receipt", varianceAction: null };
+    const review = await reviewBankReconciliation(f.ctx, command, { db });
+    const matched = await matchBankStatement(f.ctx, { ...command, reviewFingerprint: review.reviewFingerprint, idempotencyKey: randomUUID() }, { db });
+    await admin.currency.upsert({ where: { code: "EUR" }, update: {}, create: { code: "EUR", name: "Euro", minorUnit: 2 } });
+    await withTenant(db, f.org, tx => new ConfigRuleRepository(tx, f.org).createVersion({ key: "finance.bank_statements", scopeType: "organization",
+      effectiveFrom: new Date("2021-01-01"), createdBy: f.account.id, value: { ...f.policy, accounts: f.policy.accounts.map(account => ({ ...account, currency: "EUR" })) },
+      reason: "Retain the original account binding and configure EUR for later statements" }));
+    const replacementId = "linked-eur-" + randomUUID();
+    const replacement = actualBankReplacementSource(replacementId, original.externalId!, "0.13").replace("<CURDEF>MAD</CURDEF>", "<CURDEF>EUR</CURDEF>");
+    expect(await f.admit(replacement, "OFX")).toMatchObject({ state: "IMPORTED", newRows: 1 });
+    const retained = await withTenant(db, f.org, tx => tx.bankStatementLine.findFirstOrThrow({ where: { externalId: replacementId } }));
+    expect(retained).toMatchObject({ currency: "EUR", correctsExternalId: original.externalId, bankIdentityHash: original.bankIdentityHash });
+    const statements = () => withTenant(db, f.org, tx => tx.$queryRaw`
+      SELECT 'line' AS kind,id::text,xmin::text,to_jsonb(l) AS body FROM bank_statement_line l WHERE organization_id=${f.org}::uuid
+      UNION ALL SELECT 'match',id::text,xmin::text,to_jsonb(e) FROM bank_reconciliation_entry e WHERE organization_id=${f.org}::uuid
+      UNION ALL SELECT 'allocation',id::text,xmin::text,to_jsonb(a) FROM bank_reconciliation_allocation a WHERE organization_id=${f.org}::uuid ORDER BY kind,id`);
+    const before = await snapshot(f), bankBefore = await statements();
+    const dates = [f.receiptInput.receivedAt.slice(0, 10), "2026-11-03"].sort();
+    const query = { ...input, kind: "BANK_RECONCILIATION", accountId: f.banks.receipt.id, fromOn: dates[0], toOn: dates[1] };
+    const mad = await prepareAccountantExport(f.ctx, query, source => source, { db });
+    const eur = await prepareAccountantExport(f.ctx, { ...query, currency: "EUR" }, source => source, { db });
+    expect(mad.rows.every(row => row.cells.currency?.value === "MAD")).toBe(true);
+    expect(mad.rows.filter(row => row.cells.recordType?.value === "BANK_ACTUAL").map(row => row.cells)).toMatchObject([
+      { sourceId: { value: original.id }, amount: { kind: "MONEY", value: "0.07" }, state: { value: "SUPERSEDED" } }
+    ]);
+    expect(mad.rows.find(row => row.cells.recordType?.value === "BANK_MATCH")?.cells).toMatchObject({ sourceId: { value: matched.id }, state: { value: "SOURCE_CHANGED" } });
+    expect(mad.rows.find(row => row.cells.recordType?.value === "BANK_ACTUAL_ALLOCATION")?.cells).toMatchObject({ statementLineId: { value: original.id }, amount: { value: "0.07" } });
+    expect(eur.rows).toHaveLength(1);
+    expect(eur.rows[0].cells).toMatchObject({ recordType: { value: "BANK_ACTUAL" }, sourceId: { value: retained.id },
+      currency: { value: "EUR" }, amount: { value: "0.13" }, state: { value: "AMBIGUOUS" } });
+    expect(JSON.stringify(mad.rows)).not.toContain(retained.id);
+    expect(JSON.stringify(eur.rows)).not.toContain(original.id);
+    expect(await snapshot(f)).toEqual(before);
+    expect(await statements()).toEqual(bankBefore);
   });
 });

@@ -3,6 +3,7 @@ import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransactionRunner, type TenantTransaction } from "@/platform/db/tenant";
 import { captureAuthorizationCap, restoreAuthorizationCap } from "@/platform/authz/authorization-cap";
 import { authContextForAccountInTransaction } from "@/platform/authz/account-context";
+import { bankStatementAccountResources } from "@/platform/authz/bank-statement-resource";
 import { authorizeUnconditionalSource } from "@/platform/authz/organization-authority";
 import { present, catalogFieldPolicy } from "@/platform/authz/present";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
@@ -16,7 +17,8 @@ import { recheckFinanceAuthorization, type FinanceActorContext } from "./finance
 
 type Deps = { db?: TenantTransactionRunner; requestId?: string };
 type Check = Parameters<typeof recheckFinanceAuthorization>[3][number];
-const accountChecks = (ctx: FinanceActorContext, id: string): Check[] => ["bank_statement", "financial_transaction"].map(type => ({ action: "view", resource: { type, organizationId: ctx.organizationId, id, financialRecordId: id, dataClass: "financial" }, unconditional: true }));
+const accountChecks = (ctx: FinanceActorContext, id: string): Check[] =>
+  bankStatementAccountResources(ctx.organizationId, id).map(resource => ({ action: "view", resource, unconditional: true }));
 async function configuration(ctx: FinanceActorContext, tx: TenantTransaction) {
   const row = await new ConfigRuleRepository(tx, ctx.organizationId).resolve({ key: bankStatementPolicyKey, scopes: [{ scopeType: "organization", scopeId: null }], asOf: await new FinanceRepository(tx, ctx.organizationId).clock() });
   if (!row) return null;

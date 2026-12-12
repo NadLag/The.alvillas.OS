@@ -203,12 +203,13 @@ export async function readOwnerStatement<T>(
   assertAllowed(ctx, "owner_statement", propertyId);
   const selection = statementPeriodSelectionSchema.parse(periodInput);
   const meta = await auditMeta(deps);
+  const database = db(deps);
 
-  return withTenant(db(deps), ctx.organizationId, async (tx) => {
+  const { presented, calendarPolicyId, occurredAt, result } = await withTenant(database, ctx.organizationId, async (tx) => {
     const repository = new OwnerPortalRepository(tx, ctx.organizationId);
     const access = await repository.findOwnerPropertyAccess(ctx.actorId, propertyId, true);
 
-    if (!access) {
+    if (!access || !ctx.ownerIds.includes(access.ownerId)) {
       throw new OwnerPortalNotFoundError();
     }
 
@@ -237,8 +238,17 @@ export async function readOwnerStatement<T>(
     });
     const presented = { ...presentOwnerStatement(ownerPresentationContext(ctx), statement), timezone: configured.timezone,
       fromOn: parsedPeriod.from, toOn: parsedPeriod.to, currencies: configured.currencies };
-    const hash = statementHash(presented);
+    return { presented, calendarPolicyId: configured.policyId, occurredAt: configured.now, result: await read(presented, tx) };
+  }, { isolationLevel: "RepeatableRead" });
+  const hash = statementHash(presented);
 
+  return withTenant(database, ctx.organizationId, async (tx) => {
+    const repository = new OwnerPortalRepository(tx, ctx.organizationId);
+    async function requireCurrentEntitlement() {
+      if (!await repository.findOwnerPropertyAccess(ctx.actorId, propertyId, true, presented.ownerId)) throw new OwnerPortalNotFoundError();
+    }
+
+    await requireCurrentEntitlement();
     await writeAuditEvent(tx, {
       organizationId: ctx.organizationId,
       actorId: ctx.actorId,
@@ -250,15 +260,15 @@ export async function readOwnerStatement<T>(
       after: toAuditJson({
         statementHash: hash,
         statementHashVersion: 2,
-        ownerId: access.ownerId,
+        ownerId: presented.ownerId,
         propertyId,
-        periodStart: periodStart.toISOString(),
-        periodEnd: periodEnd.toISOString(),
-        timezone: configured.timezone,
-        calendarPolicyId: configured.policyId,
-        fromOn: parsedPeriod.from,
-        toOn: parsedPeriod.to,
-        currency,
+        periodStart: presented.periodStart.toISOString(),
+        periodEnd: presented.periodEnd.toISOString(),
+        timezone: presented.timezone,
+        calendarPolicyId,
+        fromOn: presented.fromOn,
+        toOn: presented.toOn,
+        currency: presented.currency,
         openingBalance: presented.openingBalance.toJSON(),
         periodCreditTotal: presented.periodCreditTotal.toJSON(),
         periodDebitTotal: presented.periodDebitTotal.toJSON(),
@@ -267,9 +277,10 @@ export async function readOwnerStatement<T>(
       }),
       reason: "Viewed the authorized original owner statement",
       requestId: meta.requestId,
-      occurredAt: configured.now
+      occurredAt
     });
 
-    return await read(presented, tx);
-  }, { isolationLevel: "RepeatableRead" });
+    await requireCurrentEntitlement();
+    return result;
+  }, { isolationLevel: "ReadCommitted" });
 }

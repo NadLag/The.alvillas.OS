@@ -117,6 +117,23 @@ describe("derived owner ledger on real PostgreSQL",()=>{
     const f=await fixture(),{ctx}=await reader(f);await journal(f,"2026-03-08T07:00:00Z","15",{propertyId:f.properties[2].id});
     const result=await getOwnerLedger(ctx,{ownerId:f.owner.id,propertyId:f.properties[2].id,...day},{db});expect(result.closingBalance).toBe("15.00");expect(result.properties).toContainEqual({id:f.properties[2].id,name:f.properties[2].name});
   });
+  it("finds historical owner statements from a currently authorized property",async()=>{
+    const f=await fixture(),property=f.properties[2],{ctx}=await reader(f,"property",property.id);
+    const id=await journal(f,"2026-03-08T07:00:00Z","12.34",{propertyId:property.id});
+    await journal(f,"2026-03-08T07:00:00Z","99.99");
+    const financialFacts=()=>withTenant(db,f.org,tx=>tx.financialTransaction.findUniqueOrThrow({where:{id},include:{postings:true}}));
+    const before=await financialFacts();
+    const statement=await getOwnerLedger(ctx,{ownerId:f.owner.id,propertyId:property.id,...day},{db});
+    expect(statement).toMatchObject({closingBalance:"12.34",rowCount:"1",canViewAllProperties:false});
+    await expect(getOwnerLedger(ctx,{ownerId:f.owner.id,...day},{db})).rejects.toBeInstanceOf(OwnerLedgerAccessError);
+    const historical={id:f.owner.id,name:f.owner.displayName,propertyId:property.id,propertyName:property.name};
+    expect(await listOwnerLedgerChoices(ctx,{query:f.owner.displayName},{db})).toEqual({owners:[historical],next:undefined});
+    const index=await listOwnerLedgerChoices(ctx,{}, {db});
+    expect(index.owners).toHaveLength(2);
+    expect(index.owners).toEqual(expect.arrayContaining([historical,{id:f.otherOwner.id,name:f.otherOwner.displayName,propertyId:property.id,propertyName:property.name}]));
+    expect(JSON.stringify(index)).not.toContain(f.properties[0].name);
+    expect(await financialFacts()).toEqual(before);
+  });
   it("finds the authorized owner beyond 500 denied predecessors without publishing their names",async()=>{
     const f=await fixture(),{ctx}=await reader(f);await withTenant(db,f.org,tx=>tx.owner.createMany({data:Array.from({length:500},()=>({id:`00000000-${randomUUID().slice(9)}`,organizationId:f.org,displayName:"Restricted unrelated owner metadata"}))}));
     const result=await listOwnerLedgerChoices(ctx,{}, {db});expect(result.owners).toEqual([{id:f.owner.id,name:f.owner.displayName}]);expect(result.next).toBeUndefined();expect(JSON.stringify(result)).not.toContain("Restricted unrelated owner metadata");

@@ -30,10 +30,11 @@ export class OwnerPortalRepository extends LedgerCalendarRepository {
   async findOwnerPropertyAccess(
     userAccountId: string,
     propertyId: string,
-    financialOnly = false
+    financialOnly = false,
+    ownerId?: string
   ) {
     const rows = await ownerPropertyAccessRows(this.tx, this.organizationId, userAccountId, propertyId, financialOnly);
-    return rows.find((row) => row.propertyId === propertyId) ?? null;
+    return rows.find((row) => row.propertyId === propertyId && (ownerId === undefined || row.ownerId === ownerId)) ?? null;
   }
 
 

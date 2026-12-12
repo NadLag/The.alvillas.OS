@@ -43,17 +43,20 @@ export async function captureAccountantBankSource(tx: TenantTransaction, organiz
   const families = new Map<string, BankSourceFact>();
   for (const ids of batches(seeds.map(row => row.id))) for (const fact of await native.families(ids)) families.set(fact.id, fact);
   if (expected.length + families.size > maxRows) throw new AccountantExportCapacityError();
-  const lines = await repository.lines([...families.keys()]);
-  if (lines.length !== families.size || lines.some(line => !byAccount.has(line.ledgerAccountId) || line.currency !== input.currency)) throw new AccountantExportSourceError();
-  const history = await repository.history({ accountIds, currency: input.currency, postingIds: expected.map(row => row.id), lineIds: lines.map(row => row.id), maxRows: maxRows - expected.length - lines.length });
-  if (expected.length + lines.length + history.length > maxRows) throw new AccountantExportCapacityError();
+  // Keep the complete family for state and source verification and select its financial rows by native currency.
+  const familyFacts = [...families.values()];
+  const selectedLineIds = familyFacts.filter(fact => fact.currency === input.currency).map(fact => fact.id);
+  const lines = await repository.lines(selectedLineIds);
+  if (lines.length !== selectedLineIds.length || lines.some(line => !byAccount.has(line.ledgerAccountId) || line.currency !== input.currency)) throw new AccountantExportSourceError();
+  const history = await repository.history({ accountIds, currency: input.currency, postingIds: expected.map(row => row.id), lineIds: lines.map(row => row.id), maxRows: maxRows - expected.length - families.size });
+  if (expected.length + families.size + history.length > maxRows) throw new AccountantExportCapacityError();
   const matches = history.filter(row => row.kind === "MATCH").map(row => matchSchema.parse(row.data)), byMatch = new Map(matches.map(row => [row.id, row]));
   const states = new Map<string, string>();
   for (const ids of batches(matches.map(row => row.id))) for (const [id, state] of await native.states(ids)) states.set(id, state);
   const allocations = new Map<string, string>();
   for (const ids of batches(expected.map(row => row.id))) for (const [id, amount] of await native.allocated(ids, [])) allocations.set(id, amount);
   for (const ids of batches(lines.map(row => row.id))) for (const [id, amount] of await native.allocated([], ids)) allocations.set(id, amount);
-  const familyStates = bankStatementSourceStates([...families.values()]);
+  const familyStates = bankStatementSourceStates(familyFacts);
   const rows: AccountantExportNativeSnapshot["rows"] = [];
   const append = (identity: string, accountId: string, values: Record<string, string | null>) => {
     const account = byAccount.get(accountId); if (!account) throw new AccountantExportSourceError();
@@ -97,5 +100,5 @@ export async function captureAccountantBankSource(tx: TenantTransaction, organiz
       append("evidence:" + record.identity, evidence.accountId, { recordType: "BANK_REMOVAL_EVIDENCE", sourceId: evidence.lineId, statementLineId: evidence.lineId, reconciliationId: evidence.entryId, state });
     }
   }
-  return { columns, rows, fingerprint: commandFingerprint({ rule, accounts, expected, lines, history, states: [...states].sort(), allocations: [...allocations].sort(), families: [...families.values()].sort((a, b) => a.id.localeCompare(b.id)) }) };
+  return { columns, rows, fingerprint: commandFingerprint({ rule, accounts, expected, lines, history, states: [...states].sort(), allocations: [...allocations].sort(), families: familyFacts.sort((a, b) => a.id.localeCompare(b.id)) }) };
 }

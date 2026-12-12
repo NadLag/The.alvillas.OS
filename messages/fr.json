@@ -3325,6 +3325,42 @@
     "loadError": "Impossible de charger les groupes de transactions",
     "retryHelp": "Actualisez pour réessayer."
   },
+  "TaxHookLookup": {
+    "title": "Consultation des règles fiscales",
+    "guidance": "Consultez les taux et montants configurés à une date d’effet. Votre comptable confirme le traitement fiscal applicable.",
+    "context": "Contexte",
+    "property": "Propriété",
+    "service": "Service",
+    "transaction": "Transaction",
+    "company": "Société (sans propriété)",
+    "serviceKey": "Clé du service configuré",
+    "transactionType": "Type de transaction configuré",
+    "asOf": "Date et heure d’effet (UTC)",
+    "lookup": "Consulter les règles fiscales",
+    "loading": "Consultation des règles fiscales…",
+    "policyVersion": "Politique source",
+    "sourceVersion": "Version {version, number}",
+    "effectiveFrom": "Date de début d’effet (UTC)",
+    "effectiveTo": "Date de fin d’effet (UTC)",
+    "noEnd": "Sans date de fin",
+    "taxKey": "Clé fiscale",
+    "amount": "Montant configuré",
+    "rate": "Taux configuré",
+    "rateUnset": "En attente de configuration",
+    "states": {
+      "MATCHED": "Une configuration correspond à ce contexte.",
+      "NO_MATCH": "La politique en vigueur ne contient aucune règle pour ce contexte.",
+      "NO_POLICY": "Aucune politique fiscale n’était en vigueur à cette date.",
+      "DEFERRED": "Aucun critère de consultation n’est configuré dans la politique en vigueur. Consultez votre comptable."
+    },
+    "errors": {
+      "validation": "Vérifiez la date, la propriété et la clé configurée.",
+      "forbidden": "Vos autorisations actuelles ne permettent pas cette consultation.",
+      "offline": "Reconnectez-vous pour consulter les règles fiscales.",
+      "configuration_unavailable": "La politique fiscale doit être revue dans Configuration.",
+      "unavailable": "La consultation a échoué. Réessayez."
+    }
+  },
   "AccountingPeriods": {
     "timezoneData": "Ce calendrier comptable doit être vérifié avant la clôture d’une nouvelle période. Contactez votre administrateur.",
     "eyebrow": "Finance",
@@ -3342,6 +3378,8 @@
     "missingPolicy": "Définissez le fuseau comptable et la durée de réouverture dans Configuration avant de clôturer un mois.",
     "close": "Clôturer le mois",
     "reopen": "Rouvrir pour correction",
+    "retryReopen": "Réessayer la même réouverture",
+    "reopenUncertain": "La réouverture n’a pas pu être confirmée. Réessayez avec le motif et la durée d’origine.",
     "month": "Mois",
     "duration": "Durée de réouverture (secondes)",
     "durationLimit": "Jusqu’à {seconds, number} secondes. L’échéance est fixée à l’acceptation de la demande.",

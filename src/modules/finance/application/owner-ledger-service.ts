@@ -12,6 +12,7 @@ import type { FinanceActorContext } from "./finance-access";
 
 type Deps={db?:TenantTransactionRunner;requestId?:string};
 type Property={id:string;name:string;cityId:string|null;regionId:string|null};
+type OwnerLedgerChoice={id:string;name:string;propertyId?:string;propertyName?:string};
 export class OwnerLedgerAccessError extends Error{}
 export class OwnerLedgerConfigurationError extends Error{}
 function resource(ctx:FinanceActorContext,ownerId:string,property?:Property):Resource{return{type:"owner_statement",organizationId:ctx.organizationId,ownerId,
@@ -39,11 +40,26 @@ export async function listOwnerLedgerChoices(ctx:FinanceActorContext,raw:unknown
   const input=ownerLedgerChoiceFilters.parse(raw);
   return withTenant(deps.db??prisma,ctx.organizationId,async tx=>{
     const current=await authority(ctx,tx),now=await new FinanceRepository(tx,ctx.organizationId).clock(),repository=new OwnerLedgerRepository(tx,ctx.organizationId);
-    const choices:Array<{id:string;name:string;propertyId?:string;propertyName?:string}>=[];let cursor=input.after;
-    while(choices.length<51){const batch=await repository.owners({query:input.query,after:cursor});if(!batch.length)break;
+    const choices:OwnerLedgerChoice[]=[];let cursor=input.after;
+    while(choices.length<51){
+      const batch=await repository.owners({query:input.query,after:cursor});if(!batch.length)break;
+      const rows=new Map<string,OwnerLedgerChoice>(),historicalOwners=new Map<string,string>();
       for(const owner of batch){
-        if(allowed(ctx,current,resource(ctx,owner.id),now))choices.push({id:owner.id,name:owner.displayName});
-        else{const property=owner.propertyOwners.map(row=>row.property).sort((a,b)=>a.id.localeCompare(b.id)).find(property=>allowed(ctx,current,resource(ctx,owner.id,property),now));if(property)choices.push({id:owner.id,name:owner.displayName,propertyId:property.id,propertyName:property.name})}
+        if(allowed(ctx,current,resource(ctx,owner.id),now)){
+          rows.set(owner.id,{id:owner.id,name:owner.displayName});
+          continue;
+        }
+        const property=owner.propertyOwners.map(row=>row.property).sort((a,b)=>a.id.localeCompare(b.id)).find(property=>allowed(ctx,current,resource(ctx,owner.id,property),now));
+        if(property)rows.set(owner.id,{id:owner.id,name:owner.displayName,propertyId:property.id,propertyName:property.name});
+        else historicalOwners.set(owner.id,owner.displayName);
+      }
+      for(const property of await repository.historicalProperties([...historicalOwners.keys()])){
+        const name=historicalOwners.get(property.ownerId);
+        if(name===undefined||rows.has(property.ownerId)||!allowed(ctx,current,resource(ctx,property.ownerId,property),now))continue;
+        rows.set(property.ownerId,{id:property.ownerId,name,propertyId:property.id,propertyName:property.name});
+      }
+      for(const owner of batch){
+        const choice=rows.get(owner.id);if(choice)choices.push(choice);
         if(choices.length===51)break;
       }
       if(batch.length<100)break;cursor=batch.at(-1)!.id;
