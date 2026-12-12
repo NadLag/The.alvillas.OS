@@ -524,27 +524,14 @@ export async function validateAuthSession(input: {
   sessionVersion: number;
 }): Promise<AuthSessionValidation> {
   return withTenant(prisma as unknown as TenantTransactionRunner, input.organizationId, async (tx) => {
-    const account = await new IdentityRepository(tx, input.organizationId).findSessionSecurityAccount(input.userAccountId);
+    const repository = new IdentityRepository(tx, input.organizationId);
+    const account = await repository.findSessionSecurityAccount(input.userAccountId);
 
     if (!account || account.sessionVersion !== input.sessionVersion) {
       return { valid: false };
     }
 
-    const updated = await tx.authSession.updateMany({
-      where: {
-        id: input.sessionId,
-        organizationId: input.organizationId,
-        userAccountId: input.userAccountId,
-        sessionVersion: input.sessionVersion,
-        revokedAt: null,
-        expiresAt: { gt: new Date() }
-      },
-      data: {
-        lastSeenAt: new Date()
-      }
-    });
-
-    return updated.count === 1
+    return (await repository.validateActiveSession(input, new Date()))
       ? { valid: true, preferredLocale: safeLocale(account.person.preferredLocale), securitySetupRequired: securityEnrollment(account).setupRequired }
       : { valid: false };
   }).catch((error: unknown) => {
