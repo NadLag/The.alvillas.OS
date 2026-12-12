@@ -53,7 +53,8 @@ export async function readTaxHooks(context: FinanceActorContext, raw: unknown, d
       })) throw new TaxHookChangedError();
     }
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.tax_hooks.read", resourceType: "tax_policy_hook",
-      resourceId: source?.id ?? ctx.actorId, after: { key: "finance.tax", policyRuleId: source?.id ?? null, policyVersion: source?.version ?? null,
+      resourceId: source?.id ?? ctx.actorId, propertyScopeId: target.propertyId,
+      after: { key: "finance.tax", policyRuleId: source?.id ?? null, policyVersion: source?.version ?? null,
         context: target, status: result.status, matchedRules: result.rules.length }, requestId: deps.requestId ?? randomUUID(), occurredAt: await new FinanceRepository(tx, ctx.organizationId).clock() });
     if ((await resolve(ctx, target, tx)).fingerprint !== selected.fingerprint) throw new TaxHookChangedError();
     await authority(ctx, tx); return result;
