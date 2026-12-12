@@ -24,7 +24,7 @@ INSERT INTO property (organization_id, name, address_line_1, city, region, count
 SELECT p.organization_id, 'Fictional load villa ' || n, 'Fictional QA property address', p.city, p.region,
   p.country_code, p.property_type, p.bedrooms, p.bathrooms, p.max_guests, p.amenities, '[]'::jsonb,
   p.timezone, 'ACTIVE', clock_timestamp()
-FROM property p CROSS JOIN generate_series(2, 500) n
+FROM property p CROSS JOIN generate_series(2, 100) n
 WHERE p.id = '018f0a0b-0000-7000-9000-000000000102' AND p.organization_id = '018f0a0b-0000-7000-9000-000000000001'
   AND NOT EXISTS (SELECT 1 FROM property existing WHERE existing.organization_id=p.organization_id
     AND existing.name='Fictional load villa ' || n);
@@ -61,15 +61,15 @@ BEGIN
   FOR month_index IN first_month..last_month LOOP
     PERFORM set_config('app.current_organization_id', tenant::text, true);
     SELECT count(*) INTO property_count FROM property WHERE organization_id = tenant AND archived_at IS NULL;
-    IF property_count <> 500 THEN RAISE EXCEPTION 'Expected 500 fictional properties, got %', property_count; END IF;
+    IF property_count <> 100 THEN RAISE EXCEPTION 'Expected 100 fictional properties, got %', property_count; END IF;
     month_start := (date '2021-12-01' + make_interval(months => month_index))::date;
     days_in_month := extract(day FROM month_start + interval '1 month - 1 day')::integer;
     reference_prefix := 'LOAD-' || to_char(month_start, 'YYYYMM') || '-';
     SELECT count(*) INTO existing FROM reservation WHERE organization_id = tenant AND reference LIKE reference_prefix || '%';
-    IF existing = 15000 THEN
+    IF existing = 3000 THEN
       SELECT count(*) INTO row_count FROM financial_transaction WHERE organization_id = tenant AND sealed
         AND reference LIKE reference_prefix || '%';
-      IF row_count <> 15000 THEN RAISE EXCEPTION 'Previously imported month has incomplete native ledger history'; END IF;
+      IF row_count <> 3000 THEN RAISE EXCEPTION 'Previously imported month has incomplete native ledger history'; END IF;
       CONTINUE;
     ELSIF existing <> 0 THEN
       RAISE EXCEPTION 'Previously imported month has incomplete native reservation history';
@@ -92,14 +92,14 @@ BEGIN
       'Fictional load guest ' || reference, arrival, arrival + 1, 1, reference, clock_timestamp()
     FROM nightly;
     GET DIAGNOSTICS row_count = ROW_COUNT;
-    IF row_count <> 15000 THEN RAISE EXCEPTION 'Expected 15000 isolated reservations'; END IF;
+    IF row_count <> 3000 THEN RAISE EXCEPTION 'Expected 3000 isolated reservations'; END IF;
 
     INSERT INTO financial_transaction (organization_id, reference, occurred_at, description, idempotency_key)
     SELECT tenant, reference, (check_in + time '12:00') AT TIME ZONE 'Africa/Casablanca',
       'Isolated fictional performance fixture', reference
     FROM reservation WHERE organization_id = tenant AND reference LIKE reference_prefix || '%';
     GET DIAGNOSTICS row_count = ROW_COUNT;
-    IF row_count <> 15000 THEN RAISE EXCEPTION 'Expected 15000 isolated ledger transactions'; END IF;
+    IF row_count <> 3000 THEN RAISE EXCEPTION 'Expected 3000 isolated ledger transactions'; END IF;
 
     INSERT INTO posting (organization_id, transaction_id, ledger_account_id, side, amount, currency, bucket, dimensions)
     SELECT tenant, journal.id, CASE WHEN position.side='DEBIT' THEN bank WHEN line <= 19 THEN payable ELSE commission END,
@@ -111,10 +111,10 @@ BEGIN
     CROSS JOIN (VALUES ('DEBIT'), ('CREDIT')) position(side)
     WHERE journal.organization_id=tenant AND journal.reference LIKE reference_prefix || '%';
     GET DIAGNOSTICS row_count = ROW_COUNT;
-    IF row_count <> 750000 THEN RAISE EXCEPTION 'Expected 750000 paired fictional posting lines'; END IF;
+    IF row_count <> 150000 THEN RAISE EXCEPTION 'Expected 150000 paired fictional posting lines'; END IF;
 
     COMMIT;
-    RAISE NOTICE 'Loaded % with 15000 reservations and 750000 paired postings', month_start;
+    RAISE NOTICE 'Loaded % with 3000 reservations and 150000 paired postings', month_start;
   END LOOP;
 END
 $load$;

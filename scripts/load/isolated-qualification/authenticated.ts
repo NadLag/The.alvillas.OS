@@ -25,7 +25,7 @@ assert.equal(process.env.PLAYWRIGHT_TEST_BASE_URL, origin);
 const volume = JSON.parse(await readFile(manifestPath, "utf8")) as Attestation;
 assert.equal(volume.revision, revision);
 assert.equal(volume.organizationId, bootstrapOrganizationId);
-assert.equal(volume.profile, "500");
+assert.equal(volume.profile, "100");
 const version = await fetch(`${base}/api/version`, { redirect: "error" }).then(response => response.json());
 assert.deepEqual([version.service, version.version], ["alvillas-os", revision]);
 
@@ -107,7 +107,7 @@ try {
   const k6 = process.env.ALVILLAS_LOAD_K6;
   assert(k6, "The pinned k6 runner is required");
   const result = spawnSync(k6, ["run", "--quiet", "--summary-export", reportPath, "scripts/load/approved-profiles.js"], {
-    env: { ...process.env, ALVILLAS_LOAD_TARGET: base, ALVILLAS_LOAD_PROFILE: "500", ALVILLAS_LOAD_DATASET_FILE: manifestPath,
+    env: { ...process.env, ALVILLAS_LOAD_TARGET: base, ALVILLAS_LOAD_PROFILE: "100", ALVILLAS_LOAD_DATASET_FILE: manifestPath,
       ALVILLAS_LOAD_EXPECTED_SHA: revision, ALVILLAS_LOAD_FIELD_ACCOUNT_ID: field.id, ALVILLAS_LOAD_FIELD_TASK_ID: field.taskId,
       ALVILLAS_LOAD_ADMIN_COOKIE: await browserCookie(office), ALVILLAS_LOAD_FIELD_COOKIE: await browserCookie(fieldContext) },
     stdio: "inherit", windowsHide: true

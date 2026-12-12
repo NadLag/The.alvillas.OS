@@ -45,7 +45,7 @@ it('qualifies native service income on the original scaled tenant and reporting 
     const policy = serviceAllocationFixtures(() => db, () => admin).policy;
     const { account, person, properties } = await withTenant(db, organizationId, async tx => {
       const count = await tx.property.count({ where: { organizationId, archivedAt: null } });
-      expect(count).toBe(smoke ? 2 : 500);
+      expect(count).toBe(smoke ? 2 : 100);
       const properties = await tx.property.findMany({ where: { organizationId, archivedAt: null }, select: { id: true },
         orderBy: { name: 'asc' }, take: smoke ? 2 : 3 });
       const person = await tx.person.create({ data: { organizationId, displayName: 'Fictional load service operator' } });

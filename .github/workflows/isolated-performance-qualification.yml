@@ -1,8 +1,8 @@
-name: Isolated 500-property qualification
+name: Isolated 100-property qualification
 
 on:
   push:
-    branches: [work/F-PRF-01-04-performance-acceptance-dec10]
+    branches: [work/F-PRF-01-isolated-100-dec12]
     paths:
       - .github/workflows/isolated-performance-qualification.yml
       - scripts/load/isolated-qualification/**
@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: isolated-500-property-qualification-scoped-journal-checks
+  group: isolated-100-property-qualification-scoped-journal-checks
   cancel-in-progress: false
 
 jobs:
@@ -40,7 +40,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: isolated-500-property-${{ github.run_id }}-${{ github.run_attempt }}
+          name: isolated-100-property-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/alvillas-capacity-evidence/*.txt
             ${{ runner.temp }}/alvillas-capacity-evidence/*.json

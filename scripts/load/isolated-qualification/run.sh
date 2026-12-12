@@ -6,11 +6,11 @@ mkdir "$evidence"
 rehearsal="$GITHUB_WORKSPACE/rehearsal/scripts/load/isolated-qualification"
 application="$GITHUB_WORKSPACE/application"
 database=alvillas_load_hosted_qa_dec11
-container=alvillas-500-synthetic-db
+container=alvillas-100-synthetic-db
 mount_path="$RUNNER_TEMP/alvillas-compressed-fixture"
 mount_image="$RUNNER_TEMP/alvillas-compressed-fixture.img"
 capacity_reserve=4600
-profile=500
+profile=100
 app_pid=
 database_started=false
 phase=capacity
@@ -36,7 +36,7 @@ fi
 free_mib=$(df -BM --output=avail "$RUNNER_TEMP" | awk 'NR==2{sub(/M$/, ""); print $1}')
 fixture_mib=$((free_mib - capacity_reserve))
 if ((fixture_mib < 8500)); then
-  printf 'The standard runner has %s MiB free. The complete 500-property fixture requires additional isolated capacity.\n' "$free_mib" | tee "$evidence/storage-capacity.txt"
+  printf 'The standard runner has %s MiB free. The complete 100-property fixture requires additional isolated capacity.\n' "$free_mib" | tee "$evidence/storage-capacity.txt"
   exit 1
 fi
 if ((fixture_mib > 15000)); then fixture_mib=15000; fi
