@@ -19,6 +19,7 @@ import { evaluateConfiguredApproval, planConfiguredPayout } from "../domain/conf
 import { OwnerPayoutRepository, type OwnerPayoutRecord } from "../infrastructure/owner-payout-repository";
 import { ExpenseRepository } from "../infrastructure/expense-repository";
 import { expenseRevenueWindow } from "./expense-submission-policy";
+import { resolvePropertyApprovalRouting } from "./finance-config-service";
 import { recheckFinanceAuthorization, type FinanceActorContext } from "./finance-access";
 
 export class OwnerPayoutPolicyUnavailableError extends Error {}
@@ -115,10 +116,19 @@ export async function prepareOwnerPayoutPolicy(ctx: FinanceActorContext, row: Ow
     revenueEvidence = { ...window, period: approvalConfig.revenue_period, amount:periodRevenue.toJSON() };
   }
   const approval = evaluateConfiguredApproval(approvalConfig,{category:"owner_payout",amount,periodRevenue,evaluation});
+  const requiredSteps = approval.requiredSteps.flatMap(step => step === "manager_owner" ? ["manager", "owner"] : [step]);
+  const approvalScope = approvalRule.config_rule_scope_type ?? approvalRule.scopeType;
+  const routingRule = (approvalScope === "agreement" || approvalScope === "reservation_snapshot") &&
+    requiredSteps.some(kind => !approvalConfig.routing?.[kind as "manager" | "owner" | "finance"])
+    ? await resolvePropertyApprovalRouting(new ConfigRuleRepository(tx, ctx.organizationId), row.propertyId, now) : null;
+  const inheritedRouting = routingRule ? approvalThresholdsConfigSchema.parse(routingRule.value).routing : undefined;
   const stages: Array<{kind:string;ownerId:string;amount:string;currency:string;routing:Prisma.InputJsonObject;recipients:string[]}> = [];
   const notifications = new NotificationRepository(tx,ctx.organizationId);
-  for (const kind of approval.requiredSteps.flatMap(step => step === "manager_owner" ? ["manager","owner"] : [step])) {
-    const routing = notificationRoutingSchema.parse(approvalConfig.routing?.[kind as "manager"|"owner"|"finance"]);
+  for (const kind of requiredSteps) {
+    const step = kind as "manager" | "owner" | "finance";
+    const configured = approvalConfig.routing?.[step] ?? inheritedRouting?.[step];
+    if (!configured) throw new OwnerPayoutPolicyUnavailableError("Payout approval routing is unavailable");
+    const routing = notificationRoutingSchema.parse(configured);
     await notifications.validateRoutingReferences(routing,row.propertyId);
     const recipients = await notifications.approvers(routing,{...target,status:"PENDING_APPROVAL"});
     if (!recipients.length) throw new OwnerPayoutPolicyUnavailableError("Configured payout approval has no authorized recipient");
@@ -130,5 +140,6 @@ export async function prepareOwnerPayoutPolicy(ctx: FinanceActorContext, row: Ow
   return { stages, eligibleAt:payout.eligibleOn, methodSnapshotHash, snapshot:json({schemaVersion:1,payoutId:row.id,sourceVersion:row.version,
     ownerId:row.ownerId,propertyId:row.propertyId,reservationId:row.reservationId,fundingAccountId:row.fundingAccountId,payoutMethodId:row.payoutMethodId,
     amount:amount.toJSON(),expectedSettlementAt:row.expectedSettlementAt,methodSnapshotHash,submittedBy:ctx.actorId,submittedAt:now,timezone:row.property.timezone,ownershipSnapshotId,bookingCompletion,
-    payout,approval,stages,payoutRule,approvalRule,configReferences:references,revenueEvidence,availableBalance:capacity.balance.toJSON(),committedAmount:capacity.committed.toJSON()}) };
+    payout,approval,stages,payoutRule,approvalRule,...(routingRule ? { approvalRoutingRule: { ...configRuleSnapshotMetadata(routingRule), routing: inheritedRouting } } : {}),
+    configReferences:references,revenueEvidence,availableBalance:capacity.balance.toJSON(),committedAmount:capacity.committed.toJSON()}) };
 }

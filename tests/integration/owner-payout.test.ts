@@ -481,6 +481,45 @@ describe("native owner payout persistence on real PostgreSQL", () => {
     expect(await closing(f)).toBe("10000.00");expect(await closing(f,true)).toBe("777.77");
   });
 
+  async function requireOwnerApproval(f: Fixture) {
+    return withTenant(db, f.org, async tx => {
+      const agreement = await tx.managementAgreement.create({ data: { organizationId: f.org, propertyId: f.property.id,
+        reference: "Owner payout requiring independent approval", status: "ACTIVE", effectiveFrom: new Date("2020-02-01") } });
+      return new ConfigRuleRepository(tx, f.org).createVersion({ key: "finance.approval_thresholds", scopeType: "agreement", scopeId: agreement.id,
+        effectiveFrom: new Date("2020-02-01"), value: { thresholds: [{ key: "owner_approval", amount: "100.00", currency: "MAD", requires_approval_from: ["owner"] }] },
+        reason: "Apply the original agreement threshold separately from routing" });
+    });
+  }
+
+  it("retains the draft and all funds when the agreement requires an owner but no owner route is configured", async () => {
+    const f = await fixture(), ctx = await submissionPolicy(f);
+    await requireOwnerApproval(f);
+    const draft = await createOwnerPayout(ctx, { ...f.input, amount: "500.25" }, { db });
+    const read = () => withTenant(db, f.org, tx => tx.ownerPayout.findUniqueOrThrow({ where: { id: draft.id } }));
+    const original = await read();
+    expect(original.state).toBe("DRAFT");
+    await expect(submitOwnerPayout(ctx, { id: draft.id, expectedVersion: 1, reason: "An approval cannot be skipped without a destination" }, { db }))
+      .rejects.toBeInstanceOf(OwnerPayoutPolicyUnavailableError);
+    expect(await read()).toEqual(original);
+    expect(await closing(f)).toBe("10000.00");
+  });
+
+  it("routes agreement payout approval to the independently configured property approver", async () => {
+    const f = await fixture(), owner = await reviewer(f);
+    const ctx = await submissionPolicy(f, { payout: { cadence: "OTA_SPLIT_EXPECTED_SETTLEMENT", hold_days: 0 },
+      approval: { thresholds: [], routing: { owner: { people: [owner.person.id], roles: [], assigned: false, channels: ["in_app"] } } } });
+    const agreementRule = await requireOwnerApproval(f);
+    const draft = await createOwnerPayout(ctx, { ...f.input, amount: "500.25", expectedSettlementAt: "2020-03-01T09:00:00.000Z" }, { db });
+    const submitted = await submitOwnerPayout(ctx, { id: draft.id, expectedVersion: 1, reason: "Request the required owner approval for this payout" }, { db });
+    expect(submitted.state).toBe("PENDING_APPROVAL");
+    const approval = await getApproval(owner.actor, submitted.approvalId!, { db });
+    await decideApproval(owner.actor, { id: submitted.approvalId!, stageId: approval.stageId, decision: "APPROVED", reason: "The scoped owner verified the requested transfer" }, { db });
+    const stored = await withTenant(db, f.org, tx => tx.ownerPayout.findUniqueOrThrow({ where: { id: draft.id } }));
+    expect(stored.state).toBe("APPROVED");
+    expect(stored.transactionId).toBeNull();
+    expect(stored.policySnapshot).toMatchObject({ approvalRule: { config_rule_id: agreementRule.id }, approvalRoutingRule: { config_rule_scope_type: "property", config_rule_scope_id: f.property.id } });
+  });
+
   it("records concurrent payment retries once and reverses exact postings without changing original journals or owner balances",async()=>{
     const p=await readyForPayment("2020-01-01T09:00:00Z",true);
     const readOwnerPayouts = (ownerId: string) => withTenant(db, p.f.org, tx => new OwnerPayoutReadRepository(tx, p.f.org).rows({
