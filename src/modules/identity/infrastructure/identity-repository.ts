@@ -388,6 +388,32 @@ export class IdentityRepository {
     });
   }
 
+  async validateActiveSession(input: { sessionId: string; userAccountId: string; sessionVersion: number }, now: Date) {
+    const where = {
+      id: input.sessionId,
+      organizationId: this.organizationId,
+      userAccountId: input.userAccountId,
+      sessionVersion: input.sessionVersion,
+      revokedAt: null,
+      expiresAt: { gt: now }
+    };
+    const session = await this.tx.authSession.findFirst({ where, select: { lastSeenAt: true } });
+    if (!session) return false;
+
+    // Refresh device activity periodically so recent session checks can use a read.
+    const activityCutoff = new Date(now.getTime() - 30_000);
+    if (session.lastSeenAt >= activityCutoff) return true;
+
+    const updated = await this.tx.authSession.updateMany({
+      where: { ...where, lastSeenAt: { lt: activityCutoff } },
+      data: { lastSeenAt: now }
+    });
+    if (updated.count === 1) return true;
+
+    // Another request may have refreshed the same timestamp. Recheck its current validity.
+    return (await this.tx.authSession.count({ where: { ...where, expiresAt: { gt: new Date() } } })) === 1;
+  }
+
   async confirmTotpCredential(id: string, userAccountId: string, now: Date) {
     const confirmed = await this.tx.authCredential.count({ where: {
       organizationId: this.organizationId, userAccountId, type: "TOTP", revokedAt: null, expiresAt: null
