@@ -27,8 +27,8 @@ export async function assertCompanyLedgerAccess(ctx: FinanceActorContext, deps: 
 }
 
 export async function getCompanyLedger(ctx: FinanceActorContext, raw: unknown = {}, deps: Deps = {}) {
-  const input = companyLedgerFilters.parse(raw), db = deps.db ?? prisma;
-  const ledger = await withTenant(db, ctx.organizationId, async tx => {
+  const input = companyLedgerFilters.parse(raw);
+  return withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const now = await authority(ctx, tx), repository = new CompanyLedgerRepository(tx, ctx.organizationId);
     const settings = await repository.settings(), policy = input.timezone ? null : await new AccountingPeriodRepository(tx, ctx.organizationId).policy(now);
     const timezone = input.timezone ?? policy?.value.timezone ?? settings.timezone, currency = input.currency ?? settings.baseCurrency;
@@ -42,16 +42,9 @@ export async function getCompanyLedger(ctx: FinanceActorContext, raw: unknown = 
     if (page.lines.some(line => line.currency !== currency)) throw new CompanyLedgerConfigurationError();
     const data = { ...totals, lines: page.lines.slice(0, 50) };
     const visible = present({ ...ctx.authContext, visibleDataClasses: new Set() }, "view", { ...target(ctx.organizationId), data }, catalogFieldPolicy<typeof data>("company_ledger"), now) as typeof data;
+    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.company_ledger.viewed", resourceType: "company_ledger", resourceId: ctx.organizationId,
+      after: { fromOn, toOn, currency, timezone, rowCount: visible.lines.length }, reason: "Viewed the derived ALVILLAS company ledger",
+      requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: now });
     return { ...visible, fromOn, toOn, currency, timezone, currencies: settings.currencies, snapshotAt: now.toISOString(), next: page.lines.length > 50 ? page.lines[49].id : undefined };
   }, { isolationLevel: "RepeatableRead" });
-
-  return withTenant(db, ctx.organizationId, async tx => {
-    const now = await authority(ctx, tx);
-    const { fromOn, toOn, currency, timezone } = ledger;
-    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.company_ledger.viewed", resourceType: "company_ledger", resourceId: ctx.organizationId,
-      after: { fromOn, toOn, currency, timezone, rowCount: ledger.lines.length }, reason: "Viewed the derived ALVILLAS company ledger",
-      requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: now });
-    await authority(ctx, tx);
-    return ledger;
-  }, { isolationLevel: "ReadCommitted" });
 }

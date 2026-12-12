@@ -3378,8 +3378,6 @@
     "missingPolicy": "Définissez le fuseau comptable et la durée de réouverture dans Configuration avant de clôturer un mois.",
     "close": "Clôturer le mois",
     "reopen": "Rouvrir pour correction",
-    "retryReopen": "Réessayer la même réouverture",
-    "reopenUncertain": "La réouverture n’a pas pu être confirmée. Réessayez avec le motif et la durée d’origine.",
     "month": "Mois",
     "duration": "Durée de réouverture (secondes)",
     "durationLimit": "Jusqu’à {seconds, number} secondes. L’échéance est fixée à l’acceptation de la demande.",

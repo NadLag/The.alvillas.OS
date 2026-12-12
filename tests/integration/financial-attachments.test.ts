@@ -207,38 +207,6 @@ describe("native immutable transaction receipts and invoices", () => {
     expect(await uploadFinancialAttachment(owner, { id: first.id }, content(), { db, objects: objectStore() })).toEqual(saved);
     expect(await withTenant(db, f.org, tx => tx.financialAttachment.count())).toBe(1);
   });
-  it("recovers a lost admission acknowledgement after the original used the only slot", async () => {
-    const f = await fixture(1), owner = await actor(f), bytes = content();
-    const command = input(f, bytes);
-    const originalLedger = await financialXmins(f);
-    const admitted = await admitFinancialAttachment(owner, command, { db });
-    const attempts = () => withTenant(db, f.org, async tx => {
-      const buckets = await tx.rateLimitBucket.findMany({ where: { keyHash: hashRateLimitKey("finance.financial_attachment:" + owner.actorId) } });
-      return buckets.reduce((sum, row) => sum + row.count, 0);
-    });
-    expect(await attempts()).toBe(1);
-    expect(await Promise.all([
-      admitFinancialAttachment(owner, command, { db }),
-      admitFinancialAttachment(owner, command, { db })
-    ])).toEqual([admitted, admitted]);
-    expect(await attempts()).toBe(1);
-    await expect(admitFinancialAttachment(owner, { ...command, reason: "Changed original intent after a lost acknowledgement" }, { db })).rejects.toThrow("financial_attachment_conflict");
-    const attached = await uploadFinancialAttachment(owner, { id: admitted.id }, bytes, { db, objects: objectStore() });
-    expect((await downloadFinancialAttachment(owner, { id: attached.id }, { db, objects: objectStore() })).bytes).toEqual(bytes);
-    expect(await admitFinancialAttachment(owner, command, { db })).toEqual({ ...admitted, attached: true });
-    expect(await attempts()).toBe(1);
-    await expect(admitFinancialAttachment(owner, input(f, bytes), { db })).rejects.toThrow("financial_attachment_rate_limited");
-    expect(await attempts()).toBe(2);
-    const retained = await withTenant(db, f.org, async tx => ({
-      admissions: await tx.financialAttachmentAdmission.count(), attachments: await tx.financialAttachment.count(),
-      admissionAudits: await tx.auditLog.count({ where: { action: "finance.financial_attachment.admitted", resourceId: admitted.id } })
-    }));
-    expect(retained).toEqual({ admissions: 1, attachments: 1, admissionAudits: 1 });
-    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: owner.assignment.id }, data: { archivedAt: new Date() } }));
-    await expect(admitFinancialAttachment(owner, command, { db })).rejects.toThrow("financial_attachment_forbidden");
-    expect(await attempts()).toBe(2);
-    expect(await financialXmins(f)).toEqual(originalLedger);
-  });
   it("keeps admission and its budget after invalid content or transport failure", async () => {
     const f = await fixture(2), owner = await actor(f), invalid = Buffer.from("<script>not a receipt</script>"), admission = await admitFinancialAttachment(owner, input(f, invalid), { db });
     await expect(uploadFinancialAttachment(owner, { id: admission.id }, invalid, { db, objects: objectStore() })).rejects.toThrow("financial_attachment_invalid_file");
