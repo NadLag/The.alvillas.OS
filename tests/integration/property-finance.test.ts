@@ -466,6 +466,8 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    expect(await financial(f)).toEqual(originals);
    expect(await withTenant(db, randomUUID(), tx => tx.companyPostingDay.count({ where: { organizationId: f.org } }))).toBe(0);
    await expect(withTenant(db, f.org, tx => tx.companyPostingDay.updateMany({ where: { organizationId: f.org },
+     data: { amount: "0.00" } }))).rejects.toThrow(/permission denied/u);
+   await expect(withTenant(admin, f.org, tx => tx.companyPostingDay.updateMany({ where: { organizationId: f.org },
      data: { amount: "0.00" } }))).rejects.toThrow(/maintained from sealed journals/u);
  });
 
