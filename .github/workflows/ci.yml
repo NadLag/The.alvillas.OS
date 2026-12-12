@@ -288,7 +288,20 @@ jobs:
       - run: npm run build
         env:
           ALVILLAS_CI_BUILD_TYPECHECK: application
-      - run: npx playwright install --with-deps chromium
+      - name: Install Chromium with signed Ubuntu dependencies
+        run: |
+          set -euo pipefail
+          # Playwright refreshes every configured APT feed, including unrelated
+          # vendor feeds on hosted runners. Scope just this step to Ubuntu.
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          config=$(sudo mktemp /etc/apt/apt.conf.d/99alvillasXXXXXX)
+          trap 'sudo rm -f -- "$config"' EXIT
+          sudo tee "$config" >/dev/null <<'APT'
+          Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";
+          Dir::Etc::sourceparts "-";
+          APT::Update::Error-Mode "any";
+          APT
+          npx playwright install --with-deps chromium
       - name: Configure isolated browser push signing
         run: |
           node --input-type=module <<'NODE'
