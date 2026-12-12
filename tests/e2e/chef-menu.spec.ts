@@ -56,6 +56,47 @@ for(const locale of["en","fr","ar"]as const)test("Canonical chef menu authoring 
    expect(await native.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
    await native.page.screenshot({path:info.outputPath("native-chef-offline-"+locale+".png"),fullPage:true});
   } finally {await native.context.setOffline(false); await native.close();}
+  const assigned = await fieldBrowser(info);
+  const originalAssignment = await withTenant(db, f.organizationId, async tx => {
+   const where = { id: f.taskId, organizationId: f.organizationId };
+   const original = await tx.operationTask.findFirstOrThrow({ where, select: { assignedToUserAccountId: true, assignedToPersonId: true } });
+   await tx.operationTask.update({ where, data: { assignedToUserAccountId: account.id, assignedToPersonId: account.personId } });
+   return original;
+  });
+  try {
+   await assigned.context.addCookies(await page.context().cookies());
+   await assigned.page.goto(`/${locale}/app/field/${f.taskId}`);
+   const onlineRecipe = assigned.page.getByTestId("chef-task-recipe");
+   const openRecipe = onlineRecipe.getByRole("button", { name: c.readRecipe, exact: true });
+   await expect(openRecipe).toBeEnabled();
+   const [response] = await Promise.all([
+    assigned.page.waitForResponse(reply => new URL(reply.url()).pathname === "/api/services/orders/chefTask" &&
+     reply.request().method() === "POST"),
+    openRecipe.click(),
+   ]);
+   expect(response.status()).toBe(200);
+   expect(response.headers()["cache-control"]).toContain("no-store");
+   await expect(onlineRecipe).toContainText(f.menu.preparation[locale]);
+   await expect(onlineRecipe).not.toContainText(nextPreparation[locale]);
+   await expect(onlineRecipe.getByTestId("chef-order-requirements")).toContainText(formatNumber(locale, "0.200002", { maximumFractionDigits: 6 }));
+   expect((await new AxeBuilder({ page: assigned.page }).include('[data-testid="chef-task-recipe"]').analyze()).violations).toEqual([]);
+   expect(await assigned.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+   await expect.poll(async () => z.array(z.object({ task: fieldWorkSnapshotSchema })).parse(await storedFieldData(assigned.page, "jobs"))
+    .find(row => row.task.id === f.taskId)?.task.chefRecipe?.menu.preparation).toEqual(f.menu.preparation);
+   await expect.poll(() => assigned.page.evaluate(() => Boolean(navigator.serviceWorker.controller))).toBe(true);
+   await assigned.context.setOffline(true);
+   await assigned.page.reload();
+   await expect(assigned.page).toHaveURL(new RegExp(`/${locale}/offline/field\\?task=${f.taskId}$`, "u"));
+   const offlineRecipe = assigned.page.getByTestId("field-chef-recipe");
+   await expect(offlineRecipe).toContainText(f.menu.preparation[locale]);
+   await expect(offlineRecipe.getByTestId("chef-order-requirements")).toContainText(formatNumber(locale, "0.200002", { maximumFractionDigits: 6 }));
+  } finally {
+   try { await assigned.close(); } finally {
+    await withTenant(db, f.organizationId, tx => tx.operationTask.update({
+     where: { id: f.taskId, organizationId: f.organizationId }, data: originalAssignment,
+    }));
+   }
+  }
   await page.bringToFront();await page.reload();received=orders("chefTask");await panel.getByRole("button",{name:c.readRecipe,exact:true}).click();expect((await received).status()).toBe(200);
   await withTenant(db,f.organizationId,tx=>tx.roleAssignment.updateMany({where:{organizationId:f.organizationId,userAccountId:account.id,id:{notIn:[f.taskViewGrantId,f.emptyGrantId]}},data:{archivedAt:new Date()}}));received=orders("chefTask");await panel.getByRole("button",{name:c.refreshRecipe,exact:true}).click();expect((await received).status()).toBe(200);await expect(panel).toContainText(f.menu.preparation[locale]);await withTenant(db,f.organizationId,tx=>tx.roleAssignment.update({where:{id:f.taskViewGrantId},data:{archivedAt:new Date()}}));received=orders("chefTask");await panel.getByRole("button",{name:c.refreshRecipe,exact:true}).click();expect((await received).status()).toBe(403);await expect(panel.locator("article")).toHaveCount(0);await expect(panel).toContainText(o.states.forbidden);expect(await privateNativeLeadBrowserStorage(page)).not.toContain(reason);expect(await nativeLeadBrowserFinancial(db)).toEqual(before);expect(errors).toEqual([]);
  }finally{await db.$disconnect();}
