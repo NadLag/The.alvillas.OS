@@ -1,5 +1,6 @@
 import {TransferTask} from "@/modules/services/ui/transfer-task";
 import {GroceryTask} from "@/modules/services/ui/grocery-task";
+import { ChefTaskRecipe } from "@/modules/services/ui/chef-task-recipe";
 import { OperationEvidencePanel } from "@/modules/reservations/ui/operation-evidence-panel";
 import { FieldPwa } from "@/platform/offline/field-pwa";
 import { FieldLanguage } from "@/platform/offline/field-language";
@@ -85,6 +86,7 @@ export default async function FieldTaskPage({
       <p data-testid="field-task-due">{cache("dueDate", { date: formatDate(appLocale, task.dueDate, { timeZone: "UTC" }), timezone: task.propertyTimezone })}</p>
       <FieldLanguage locale={appLocale} path={`/app/field/${task.id}`} />
       <TransferTask locale={appLocale} taskId={task.id} scope={`${ctx.organizationId}.${ctx.actorId}`}/><GroceryTask locale={appLocale} taskId={task.id} scope={`${ctx.organizationId}.${ctx.actorId}`}/><FieldPwa organizationId={ctx.organizationId} userId={ctx.actorId} />
+      {task.type === "CHEF" ? <ChefTaskRecipe locale={appLocale} taskId={task.id} scope={`${ctx.organizationId}.${ctx.actorId}`} /> : null}
       <FieldTaskCompletionForm
         checklistItems={task.checklistItems.map((item) => ({
           id: item.id,
