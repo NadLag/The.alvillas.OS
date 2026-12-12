@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import Dexie from "dexie";
+import Dexie, { liveQuery } from "dexie";
 import { createHash, randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FieldQueue, syncFieldQueue } from "@/platform/offline/field-queue";
@@ -7,6 +7,7 @@ import { fieldUploadChunkBytes, type FieldUploadManifest } from "@/modules/reser
 import { fieldIdentity, type FieldCacheState, type FieldCachedJob, type FieldDraft, type FieldQueueEntry, type FieldQueueScope } from "@/platform/offline/field-queue-store";
 import { refreshFieldCache } from "@/platform/offline/field-pull";
 import { resolveFieldScope } from "@/platform/offline/field-session";
+import { fieldQueueAge } from "@/platform/offline/field-queue-age";
 import { prepareQueuedPhoto } from "@/platform/offline/field-photo-sync";
 import { syncPushInputSchema } from "@/modules/reservations/domain/sync-protocol";
 import type { FieldWorkSnapshot } from "@/modules/reservations/domain/field-pull";
@@ -260,6 +261,63 @@ describe("field work cache", () => {
     await draft(queue, scope, task.id, [], "Late autosave"); expect(await queue.readDraft(scope, task.id)).toBeUndefined();
   });
 
+  it("opens Field status and recovers cash without materializing unrelated cached jobs", async () => {
+    const queue = await setup(), tasks = Array.from({ length: 500 }, job), supervisor = job();
+    await publish(queue, scope, 0, tasks, [], "assigned", stamp);
+    const state = await queue.prepareCache(scope, "supervised");
+    await queue.publishCache(scope, state, [supervisor], [], "supervised", stamp, "supervised");
+    const reads: string[] = [];
+    for (const table of [queue.jobs, queue.proxyJobs]) table.hook("reading", row => {
+      if (row) reads.push(row.task.id);
+      return row;
+    });
+    await queue.restoreSubmittedCash(scope);
+    expect((await queue.readCacheState(scope))?.cursor).toBe("assigned");
+    expect(await queue.readCacheSummary(scope, "assigned")).toMatchObject({ count: 500, state: { cursor: "assigned" } });
+    expect(await queue.readCacheSummary(scope, "supervised")).toMatchObject({ count: 1, state: { cursor: "supervised" } });
+    expect(await queue.readQueueAgeSnapshot(scope)).toEqual({ entries: [], tasks: [] });
+    expect(reads).toEqual([]);
+
+    for (const task of [tasks[27], tasks[27], tasks[418]]) {
+      await queue.store(scope, { client_op_id: randomUUID(), type: "field_task.complete",
+        payload: { taskId: task.id, checklistItemIds: [task.checklistItems[0].id] } });
+    }
+    reads.length = 0;
+    const snapshot = await queue.readQueueAgeSnapshot(scope);
+    expect(snapshot.entries).toHaveLength(3);
+    expect(snapshot.tasks).toEqual([tasks[27], tasks[418]]);
+    expect(reads).toEqual([tasks[27].id, tasks[418].id]);
+  });
+
+  it("tracks policy changes and job removal while preserving the original queued policy as fallback", async () => {
+    const queue = await setup(), policy = { configRuleId: randomUUID(), configVersion: 1, queueWarningAfterMinutes: 1 };
+    const task = { ...job(), devicePolicy: policy };
+    await publish(queue, scope, 0, [task], [], "first", stamp);
+    const now = Date.parse(stamp) + 65_000;
+    let count: number | undefined, warnings: number | undefined;
+    const cache = liveQuery(() => queue.readCacheSummary(scope, "assigned")).subscribe(value => { count = value.count; });
+    const age = liveQuery(() => queue.readQueueAgeSnapshot(scope)).subscribe(({ entries, tasks }) => {
+      warnings = fieldQueueAge(scope, entries, tasks, now).count;
+    });
+    try {
+      await vi.waitFor(() => expect([count, warnings]).toEqual([1, 0]));
+      const entry = await queue.store(scope, { client_op_id: randomUUID(), client_created_at: stamp, type: "field_task.complete",
+        payload: { taskId: task.id, checklistItemIds: [task.checklistItems[0].id] } });
+      await vi.waitFor(() => expect(warnings).toBe(1));
+      await publish(queue, scope, 1, [{ ...task, devicePolicy: null }], [], "disabled", stamp);
+      await vi.waitFor(() => expect(warnings).toBe(0));
+      await publish(queue, scope, 2, [], [task.id], "removed", stamp);
+      await vi.waitFor(() => expect([count, warnings]).toEqual([0, 1]));
+      const supervised = await queue.prepareCache(scope, "supervised");
+      await queue.publishCache(scope, supervised, [{ ...task, devicePolicy: null }], [], "supervised", stamp, "supervised");
+      await vi.waitFor(() => expect(warnings).toBe(0));
+      expect(await queue.entries(scope)).toEqual([entry]);
+    } finally {
+      cache.unsubscribe();
+      age.unsubscribe();
+    }
+  });
+
   it("wipes cached jobs and drafts on account change or logout and ignores stale-account wipes", async () => {
     const queue = await setup(), task = job(), other = { organizationId: randomUUID(), userId: randomUUID() };
     const second = job();
@@ -270,6 +328,11 @@ describe("field work cache", () => {
     const fresh = job(); await publish(queue, other, 0, [fresh], [], "cursor", stamp); await queue.wipe(scope);
     expect(await queue.cachedJobs(other)).toEqual([fresh]); await expect(queue.readCache(scope)).rejects.toThrow("FIELD_SESSION_CHANGED");
     await expect(queue.readCache(scope, "assigned", task.id)).rejects.toThrow("FIELD_SESSION_CHANGED");
+    for (const stale of [scope, { ...other, userId: scope.userId }, { ...other, organizationId: scope.organizationId }]) {
+      await expect(queue.readCacheState(stale)).rejects.toThrow("FIELD_SESSION_CHANGED");
+      await expect(queue.readCacheSummary(stale, "supervised")).rejects.toThrow("FIELD_SESSION_CHANGED");
+      await expect(queue.readQueueAgeSnapshot(stale)).rejects.toThrow("FIELD_SESSION_CHANGED");
+    }
     await queue.wipe(); expect(await queue.jobs.count()).toBe(0); expect(await queue.metadata.count()).toBe(0);
   });
 

@@ -412,6 +412,38 @@ export class FieldQueueStore extends Dexie {
     return (await this.readCache(scope, audience)).tasks;
   }
 
+  async readCacheState(scope: FieldQueueScope, audience: FieldCacheAudience = "assigned") {
+    return this.transaction("r", [this.metadata, this.cacheState], async () => {
+      if ((await this.metadata.get("identity"))?.value !== fieldIdentity(scope)) throw new Error("FIELD_SESSION_CHANGED");
+      return this.cacheState.get(fieldCacheIdentity(scope, audience));
+    });
+  }
+
+  async readCacheSummary(scope: FieldQueueScope, audience: FieldCacheAudience) {
+    const jobs = audience === "supervised" ? this.proxyJobs : this.jobs;
+    return this.transaction("r", [this.metadata, jobs, this.cacheState], async () => {
+      const state = await this.readCacheState(scope, audience);
+      const count = await jobs.where("[organizationId+userId]").equals([scope.organizationId, scope.userId]).count();
+      return { state, count };
+    });
+  }
+
+  async readQueueAgeSnapshot(scope: FieldQueueScope) {
+    return this.transaction("r", [this.metadata, this.operations, this.jobs, this.proxyJobs], async () => {
+      const identity = fieldIdentity(scope);
+      if ((await this.metadata.get("identity"))?.value !== identity) throw new Error("FIELD_SESSION_CHANGED");
+      const entries = await this.entries(scope);
+      const keys = [...new Set(entries.filter(entry => !entry.resolvedByClientOpId)
+        .map(entry => `${identity}:${entry.operation.payload.taskId}`))];
+      if (!keys.length) return { entries, tasks: [] };
+
+      // Preserve the existing assigned-then-supervised lookup order and policy fallback.
+      const [assigned, supervised] = await Promise.all([this.jobs.bulkGet(keys), this.proxyJobs.bulkGet(keys)]);
+      const tasks = [...assigned, ...supervised].flatMap(row => row ? [row.task] : []);
+      return { entries, tasks };
+    });
+  }
+
   async readCache(scope: FieldQueueScope, audience: FieldCacheAudience = "assigned", taskId?: string): Promise<{ tasks: FieldWorkSnapshot[]; state?: FieldCacheState }> {
     const jobs = audience === "supervised" ? this.proxyJobs : this.jobs;
     return this.transaction("r", [this.metadata, jobs, this.cacheState], async () => {
