@@ -79,7 +79,7 @@ export function TaxHookLookup({ locale, properties }: { locale: AppLocale; prope
     setSubmission(result.success ? { body: JSON.stringify(result.data), sequence: ++sequence.current } : null);
   }
 
-  return <section className="resource-form" data-testid="tax-hook-lookup">
+  return <section className="resource-form config-tax-lookup" data-testid="tax-hook-lookup">
     <h2>{t("title")}</h2>
     <p>{t("guidance")}</p>
     <form className="audit-filter-form" method="post" onSubmit={submit} onChange={() => { setSubmission(null); setInvalid(false); }}>
