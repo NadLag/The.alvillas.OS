@@ -97,7 +97,12 @@ export function BankStatementWorkspace({ locale, scope }: { locale: AppLocale; s
     {["uncertain", "recoveryUnavailable", "pending"].includes(command.state) ? <button className="secondary-button" type="button" data-testid="bank-recover" onClick={() => { void command.recover(); }}>{t("recover")}</button> : null}
     {command.state === "uncertain" ? <button className="secondary-button" type="button" onClick={() => { void command.send(); }}>{t("retryOriginal")}</button> : null}
     {command.state === "succeeded" ? <button className="secondary-button" type="button" data-testid="bank-command-next" onClick={() => { setSelected(null); command.startNew(); }}>{t("newImport")}</button> : null}
-  </section><section className="resource-form"><h2>{t("accounts")}</h2>{accounts.error ? <p role="alert">{t(accounts.error)}</p> : accounts.pending ? <SkeletonBlock rows={3}/> : <><ul data-testid="bank-accounts">{accounts.data?.items.map(account => <li key={account.id}><button className="secondary-button" type="button" disabled={!["ready", "succeeded"].includes(command.state)} data-testid="bank-account-open" onClick={() => { fileRef.current = null; setSelected(null); setAccountId(account.id); }}><span dir="auto">{account.name} · {account.lastFour} · {account.currency}</span></button></li>)}</ul>{!accounts.data?.items.length ? <p>{t("noAccounts")}</p> : null}</>}</section>
+  </section><section className="resource-form"><h2>{t("accounts")}</h2>{accounts.error ? <p role="alert">{t(accounts.error)}</p> : accounts.pending ? <SkeletonBlock rows={3}/> : <><ul data-testid="bank-accounts">{accounts.data?.items.map(account => <li key={account.id}><button className="secondary-button" type="button" disabled={!["ready", "succeeded"].includes(command.state)} aria-pressed={accountId === account.id} data-testid="bank-account-open" onClick={() => {
+      if (accountId === account.id) return;
+      fileRef.current = null;
+      setSelected(null);
+      setAccountId(account.id);
+    }}><span dir="auto">{account.name} · {account.lastFour} · {account.currency}</span></button></li>)}</ul>{!accounts.data?.items.length ? <p>{t("noAccounts")}</p> : null}</>}</section>
     {active ? <><History key={active.id} accountId={active.id} locale={locale} revision={revision} selected={selected} onSelect={setSelected} onInvalidate={invalidate}/>{active.canImport && command.state !== "succeeded" ? <Upload key={active.id + ":" + revision + ":" + (resume ? "resume" : "new")} account={active} locale={locale} resume={resume} state={command.state} fileRef={fileRef} send={command.send} onInvalidate={invalidate}/> : null}</> : null}
   </div>;
 }

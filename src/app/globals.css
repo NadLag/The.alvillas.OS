@@ -1699,14 +1699,21 @@
 
 .config-admin-grid > *,
 .config-admin-grid .field,
-.config-preview .field {
+.config-preview .field,
+.config-tax-lookup,
+.config-tax-lookup :is(.audit-filter-form, .field) {
   min-inline-size: 0;
 }
 
 .config-admin-grid :is(input, select, textarea),
-.config-preview :is(input, select, textarea) {
+.config-preview :is(input, select, textarea),
+.config-tax-lookup :is(input, select) {
   min-inline-size: 0;
   max-inline-size: 100%;
+}
+
+.config-tax-lookup .field {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .config-rule-list {

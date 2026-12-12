@@ -125,7 +125,8 @@ export async function commandVarianceWorkflow(context: FinanceActorContext, raw:
     }
     await repository.lockSource(input.intent.source);
     const source = await inspect(ctx, input.intent.source, tx, deps, input.intent.operation), now = await source.finance.clock();
-    const eligible = input.intent.operation !== "ASSIGN" || input.intent.assignedTo === null || Boolean(await repository.eligibleAssignee(input.intent.assignedTo));
+    const assigneeId = input.intent.operation === "ASSIGN" ? input.intent.assignedTo : null;
+    const eligible = assigneeId === null || Boolean(await repository.eligibleAssignee(assigneeId));
     const decision = decideVarianceWorkflow({ command: input.intent, source: source.facts, latest: workflowState(source.latest), actorId: ctx.actorId, now, assigneeEligible: eligible });
     const after = decision.after, provider = input.intent.source.provider;
     const row = await repository.create({ organizationId: ctx.organizationId, provider, sourceId: input.intent.source.id,
@@ -143,7 +144,11 @@ export async function commandVarianceWorkflow(context: FinanceActorContext, raw:
         resolvedBy: after.resolvedBy, resolvedAt: after.resolvedAt }, reason: after.reason, requestId: deps.requestId ?? randomUUID(), occurredAt: now });
     if (decision.operation !== "ASSIGN") await new OutboxRepository(tx, ctx.organizationId).append(
       decision.operation === "RESOLVE" ? "VarianceResolved" : "VarianceOpened", { varianceWorkflowEventId: row.id }, `variance-workflow:${row.id}`, now);
-    await repository.flushGuards(); await source.recheck(); return receipt(row, false);
+    await repository.flushGuards();
+    // Keep the selected account and person eligible through the audited commit.
+    if (assigneeId && !await repository.eligibleAssignee(assigneeId, "LOCK")) throw new VarianceWorkflowConflictError();
+    await source.recheck();
+    return receipt(row, false);
   }, { timeout: 120000 });
 }
 

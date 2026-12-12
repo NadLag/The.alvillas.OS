@@ -105,7 +105,11 @@ export async function readAccountantExportEditor(contextInput: FinanceActorConte
       arabicPdfAvailable: hasArabicPdfRenderer() });
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.accountant_export.editor_read", resourceType: "accountant_export", resourceId: current.rule.id,
       after: { choice: input.choice ?? null, count: result.choices.length, currency, policyId: current.rule.id }, requestId: deps.requestId ?? randomUUID(), occurredAt: current.now });
-    if ((await context(ctx, tx, input.currency ?? "")).identity !== current.identity) throw new AccountantExportChangedError();
+    const latest = await context(ctx, tx, input.currency ?? "");
+    if (latest.identity !== current.identity || (input.currency ?? latest.settings.baseCurrency) !== currency ||
+        commandFingerprint(latest.settings.currencies) !== commandFingerprint(current.settings.currencies)) {
+      throw new AccountantExportChangedError();
+    }
     await authority(ctx, tx); return result;
   });
 }

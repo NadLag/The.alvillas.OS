@@ -4,6 +4,8 @@ import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { withTenant, type TenantTransaction } from "@/platform/db/tenant";
 import { authContextForAccount } from "@/platform/authz/account-context";
+import { maskedValue } from "@/platform/authz/present";
+import { exportAuditHistoryCsv, listAuditHistory } from "@/modules/audit/application/audit-service";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { bankStatementPolicySchema } from "@/platform/config/bank-statement-policy";
 import { reviewBankStatement, importBankStatement, recoverBankStatement } from "@/modules/finance/application/bank-statement-import";
@@ -86,6 +88,74 @@ const counts = (f: Fixture) => withTenant(db, f.org, async tx => ({ admissions: 
 const convertedSource = (rate = "10.250000") => new TextEncoder().encode(`<OFX><BANKMSGSRSV1><STMTTRNRS><STATUS><CODE>0</CODE></STATUS><STMTRS><CURDEF>MAD</CURDEF><BANKACCTFROM><BANKID>actual-bank</BANKID><ACCTID>actual-account-1234</ACCTID><ACCTTYPE>CHECKING</ACCTTYPE></BANKACCTFROM><BANKTRANLIST><DTSTART>20261103</DTSTART><DTEND>20261103</DTEND><STMTTRN><TRNTYPE>CREDIT</TRNTYPE><DTPOSTED>20261103</DTPOSTED><TRNAMT>0.07</TRNAMT><FITID>converted-original</FITID><NAME>Actual bank-converted receipt</NAME><ORIGCURRENCY><CURSYM>EUR</CURSYM><CURRATE>${rate}</CURRATE></ORIGCURRENCY></STMTTRN></BANKTRANLIST><LEDGERBAL><BALAMT>0.07</BALAMT><DTASOF>20261103</DTASOF></LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`);
 
 describe("actual immutable bank statement admission", () => {
+  it("masks original bank import evidence without current view and export grants on the actual account", async () => {
+    const f = await fixture(), input = await command(f), imported = await importBankStatement(f.ctx, input, f.bytes, f.deps);
+    await recoverBankStatement(f.ctx, { idempotencyKey: input.idempotencyKey }, f.deps);
+    await readBankStatementWorkspace(f.ctx, { operation: "LIST", accountId: f.banks.receipt.id }, f.deps);
+    await readBankStatementWorkspace(f.ctx, { operation: "DETAIL", importId: imported.importId }, f.deps);
+    const filters = { resourceType: "bank_statement", action: "finance.bank_statement." };
+    const scopes = await withTenant(db, f.org, async tx => {
+      const createRole = async (keys: string[]) => {
+        const role = await tx.role.create({ data: { organizationId: f.org, key: `native_bank_audit_${randomUUID()}`, name: "Native bank audit test grant" } });
+        const permissions = await tx.permission.findMany({ where: { organizationId: f.org, key: { in: keys } } });
+        expect(permissions).toHaveLength(keys.length);
+        await tx.rolePermission.createMany({ data: permissions.map(permission => ({ organizationId: f.org, roleId: role.id, permissionId: permission.id })) });
+        return role;
+      };
+      const auditRole = await createRole(["audit_log:view", "audit_log:export"]);
+      const bankRole = await createRole(["bank_statement:view", "bank_statement:export", "financial_transaction:view"]);
+      const createReader = async (accountId?: string) => {
+        const person = await tx.person.create({ data: { organizationId: f.org, displayName: "Actual bank audit reader" } });
+        const account = await tx.userAccount.create({ data: { organizationId: f.org, personId: person.id } });
+        const reader = { organizationId: f.org, actorId: account.id, personId: person.id };
+        const assignment = { organizationId: f.org, userAccountId: account.id, personId: person.id };
+        await tx.roleAssignment.create({ data: { ...assignment, roleId: auditRole.id, scopeType: "organization" } });
+        const bankGrant = accountId
+          ? await tx.roleAssignment.create({ data: { ...assignment, roleId: bankRole.id, scopeType: "financial_record", scopeId: accountId } })
+          : null;
+        return { ...reader, bankGrant };
+      };
+      return { bankRole, auditOnly: await createReader(), otherAccount: await createReader(f.banks.refund.id), originalAccount: await createReader(f.banks.receipt.id) };
+    });
+    const context = async (reader: typeof scopes.auditOnly) =>
+      ({ ...reader, authContext: { ...await authContextForAccount(f.org, reader.actorId, { db }), personId: reader.personId } });
+    const read = async (ctx: Awaited<ReturnType<typeof context>>) => (await listAuditHistory(ctx, filters, { db })).rows;
+    const exportCsv = (ctx: Awaited<ReturnType<typeof context>>) => exportAuditHistoryCsv(ctx, filters, { db });
+    const expectMasked = (rows: Awaited<ReturnType<typeof read>>) => {
+      expect(rows).toHaveLength(6);
+      expect(rows.every(row => row.before === maskedValue && row.after === maskedValue && row.reason === maskedValue)).toBe(true);
+    };
+    for (const reader of [scopes.auditOnly, scopes.otherAccount]) {
+      const ctx = await context(reader);
+      expectMasked(await read(ctx));
+      const csv = await exportCsv(ctx);
+      expect(csv).toContain("finance.bank_statement.imported");
+      expect(csv).not.toContain(input.reason);
+      expect(csv).not.toContain(input.fileSha256);
+    }
+    const viewOnly = await context(scopes.originalAccount);
+    const originalRows = await read(viewOnly);
+    expect(originalRows).toHaveLength(6);
+    expect(originalRows.every(row => row.after !== maskedValue && row.reason !== maskedValue)).toBe(true);
+    expect(originalRows.find(row => row.action === "finance.bank_statement.imported")).toMatchObject({
+      resourceId: imported.importId, reason: input.reason, after: { fileSha256: input.fileSha256, rowCount: 2 }
+    });
+    expect(await exportCsv(viewOnly)).not.toContain(input.fileSha256);
+    await withTenant(db, f.org, async tx => {
+      const permission = await tx.permission.findFirstOrThrow({ where: { organizationId: f.org, key: "financial_transaction:export" } });
+      await tx.rolePermission.create({ data: { organizationId: f.org, roleId: scopes.bankRole.id, permissionId: permission.id } });
+    });
+    expect(await exportCsv(viewOnly)).not.toContain(input.fileSha256);
+    const exporter = await context(scopes.originalAccount), allowedCsv = await exportCsv(exporter);
+    expect(allowedCsv).toContain(input.fileSha256);
+    expect(allowedCsv).toContain(input.reason);
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({
+      where: { id: scopes.originalAccount.bankGrant!.id }, data: { archivedAt: new Date() }
+    }));
+    expectMasked(await read(exporter));
+    expect(await exportCsv(exporter)).not.toContain(input.fileSha256);
+    expect(await counts(f)).toEqual({ admissions: 1, imports: 1, lines: 2, evidence: 2 });
+  });
   it.each([false, true])("keeps retained source currencies selectable after the current bank currency changes (empty statement: %s)", async empty => {
     const f = await fixture(), bytes = empty ? new TextEncoder().encode("Date;ID;Reference;Description;Amount;Currency\n") : f.bytes,
       imported = await importBankStatement(f.ctx, await command(f, bytes), bytes, f.deps),

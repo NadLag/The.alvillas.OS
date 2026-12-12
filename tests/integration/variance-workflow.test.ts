@@ -204,6 +204,45 @@ describe("native attributed variance workflow", () => {
     expect(await snapshot(f)).toEqual(before); expect(await withTenant(db, f.org, tx => tx.varianceWorkflowEvent.count())).toBe(0);
     expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { resourceType: "variance_workflow_event" } }))).toBe(0);
   });
+  it.each(["ACCOUNT_DEACTIVATED", "PERSON_ARCHIVED"] as const)("rejects a variance assignment whose recipient becomes unavailable during the audited write (%s)", async change => {
+    const f = await fixture(), before = await snapshot(f);
+    await commandVarianceWorkflow(f.ctx, { intent: f.intent, idempotencyKey: randomUUID() }, f.deps);
+    const current = await readVarianceWorkflow(f.ctx, { source: f.source }, f.deps);
+    const assignee = await withTenant(db, f.org, async tx => {
+      const person = await tx.person.create({ data: { organizationId: f.org, displayName: "Actual reassignment recipient" } });
+      return tx.userAccount.create({ data: { organizationId: f.org, personId: person.id, status: "ACTIVE" } });
+    });
+    const request = { intent: { ...f.intent, version: current.version, sourceFingerprint: current.sourceFingerprint, assignedTo: assignee.id },
+      idempotencyKey: randomUUID() };
+    const write = auditWriter.writeAuditEvent;
+    let unavailable = false;
+    const spy = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementation(async (tx, event) => {
+      const result = await write(tx, event);
+      if (event.organizationId === f.org && event.resourceType === "variance_workflow_event") {
+        await withTenant(db, f.org, async identity => {
+          const [clock] = await identity.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`;
+          if (change === "ACCOUNT_DEACTIVATED") {
+            await identity.userAccount.update({ where: { id: assignee.id }, data: { status: "DEACTIVATED", deactivatedAt: clock.now } });
+          } else {
+            await identity.person.update({ where: { id: assignee.personId }, data: { archivedAt: clock.now } });
+          }
+        });
+        unavailable = true;
+      }
+      return result;
+    });
+    try {
+      await expect(commandVarianceWorkflow(f.ctx, request, f.deps)).rejects.toBeInstanceOf(VarianceWorkflowConflictError);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(unavailable).toBe(true);
+    expect(await readVarianceWorkflow(f.ctx, { source: f.source }, f.deps)).toMatchObject({ version: "1", assignedTo: f.account.id, reason: f.intent.reason });
+    expect(await recoverVarianceWorkflow(f.ctx, { source: f.source, idempotencyKey: request.idempotencyKey }, f.deps)).toEqual({ receipt: null });
+    expect(await withTenant(db, f.org, tx => tx.varianceWorkflowEvent.count())).toBe(1);
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { resourceType: "variance_workflow_event" } }))).toBe(1);
+    expect(await snapshot(f)).toEqual(before);
+  });
   it("rechecks independently ended stored authority after the last audit and rolls back all workflow effects", async () => {
     const f = await fixture(), before = await snapshot(f), original = auditWriter.writeAuditEvent; let ended = false;
     const spy = vi.spyOn(auditWriter, "writeAuditEvent").mockImplementation(async (tx, event) => {

@@ -3325,6 +3325,42 @@
     "loadError": "Transaction groups could not be loaded",
     "retryHelp": "Refresh to try again."
   },
+  "TaxHookLookup": {
+    "title": "Tax policy lookup",
+    "guidance": "Review the rates and amounts configured for an effective date. Your accountant confirms any tax treatment.",
+    "context": "Context",
+    "property": "Property",
+    "service": "Service",
+    "transaction": "Transaction",
+    "company": "Company (no property)",
+    "serviceKey": "Configured service key",
+    "transactionType": "Configured transaction type",
+    "asOf": "Effective date and time (UTC)",
+    "lookup": "Look up tax rules",
+    "loading": "Looking up tax rules…",
+    "policyVersion": "Source policy",
+    "sourceVersion": "Version {version, number}",
+    "effectiveFrom": "Effective from (UTC)",
+    "effectiveTo": "Effective until (UTC)",
+    "noEnd": "No end date",
+    "taxKey": "Tax key",
+    "amount": "Configured amount",
+    "rate": "Configured rate",
+    "rateUnset": "Awaiting configuration",
+    "states": {
+      "MATCHED": "Matching configuration found.",
+      "NO_MATCH": "The effective policy has no rules for this context.",
+      "NO_POLICY": "No tax policy was effective at this time.",
+      "DEFERRED": "The effective policy has no configured review criteria. Check with your accountant."
+    },
+    "errors": {
+      "validation": "Check the date, property and configured key.",
+      "forbidden": "Your current permissions do not allow this lookup.",
+      "offline": "Reconnect to look up tax rules.",
+      "configuration_unavailable": "The tax policy needs review in Configuration.",
+      "unavailable": "The lookup could not be completed. Try again."
+    }
+  },
   "AccountingPeriods": {
     "timezoneData": "This accounting calendar needs verification before a new period can be closed. Contact your administrator.",
     "eyebrow": "Finance",
@@ -5113,6 +5149,7 @@
     "movementDetails": "Movement details",
     "receiptGuidance": "Record money actually received for this booking. Choose the account that holds it.",
     "refundGuidance": "Return funds from this original receipt. The amount cannot exceed the funds still held.",
+    "refundLimit": "You can refund up to {amount}.",
     "review": "Review movement",
     "reviewTitle": "Review before recording",
     "confirmation": "Confirmation",
