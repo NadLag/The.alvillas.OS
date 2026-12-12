@@ -6,6 +6,8 @@ import { withTenant } from "@/platform/db/tenant";
 import { hashPassword } from "@/platform/auth/password";
 import { Money } from "@/platform/money/money";
 import { LedgerCalendarRepository } from "@/platform/ledger/ledger-calendar-repository";
+import { buildOwnerStatement } from "@/platform/ledger/owner-statement";
+import { OwnerStatementRepository } from "@/platform/ledger/owner-statement-repository";
 import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import type { FinancePostingDraft } from "@/modules/finance/domain/reservation-revenue";
@@ -54,11 +56,22 @@ for (const locale of ["en", "fr", "ar"] as const) test(`original owner statement
             { ledgerAccountId: claim.id, amount, side: row.side, bucket, dimensions }
           ] });
       }
-      return { account, property, bank, reserve, unsettled, timezone: configured.timezone };
+      return { account, owner, property, bank, reserve, unsettled, range, timezone: configured.timezone };
     });
     const facts = () => withTenant(db, org, tx => tx.$queryRaw<Array<{ kind: string; xmin: string; body: string }>>`
       SELECT 'journal' AS kind,xmin::text,to_jsonb(t)::text AS body FROM financial_transaction t WHERE organization_id=${org}::uuid
       UNION ALL SELECT 'posting',xmin::text,to_jsonb(p)::text FROM posting p WHERE organization_id=${org}::uuid ORDER BY kind,body`), original = await facts();
+    const period = { periodStart: f.range.startsAt, periodEnd: f.range.endsAt };
+    const internalCustody = (currency: "EUR" | "MAD") => withTenant(db, org, async tx => {
+      const postings = await new OwnerStatementRepository(tx, org).listOwnerLedgerPostings({
+        ownerId: f.owner.id, propertyId: f.property.id, periodEnd: period.periodEnd, currency
+      });
+      const statement = buildOwnerStatement({ ...period, organizationId: org, ownerId: f.owner.id,
+        ownerName: f.owner.displayName, propertyId: f.property.id, propertyName: f.property.name, currency, postings });
+      return Object.fromEntries(statement.heldBreakdown.map(row => [row.locationName, row.amount.toJSON().amount]));
+    });
+    expect(await internalCustody("EUR")).toEqual({ [f.bank.name]: "9007199254740992.99", [f.reserve.name]: "0.05" });
+    expect(await internalCustody("MAD")).toEqual({ [f.bank.name]: "0.03", UNALLOCATED: "0.04" });
     await page.goto("/en/login"); await page.getByTestId("login-email").fill(email); await page.getByTestId("login-password").fill(password);
     await page.getByTestId("login-submit").click(); await expect(page).toHaveURL(/\/en\/app/u);
     await page.goto(`/${locale}/app/owner-portal/properties/${f.property.id}`);
@@ -74,10 +87,13 @@ for (const locale of ["en", "fr", "ar"] as const) test(`original owner statement
     await expect(page.getByTestId("owner-statement-closing")).toHaveAttribute("data-amount", "9007199254740993.04");
     await expect(page.getByTestId("owner-statement-line")).toHaveCount(2);
     await expect(page.getByTestId("owner-statement-line").first()).toContainText(formatDate(locale, new Date("2026-11-02T12:00:00Z"), { timeZone: "UTC" }));
-    await expect(page.getByTestId("owner-held-location").filter({ hasText: f.bank.name }).locator("dd")).toHaveAttribute("data-amount", "9007199254740992.99");
-    await expect(page.getByTestId("owner-held-location").filter({ hasText: f.reserve.name }).locator("dd")).toHaveAttribute("data-amount", "0.05");
-    await expect(page.getByText(f.bank.code, { exact: true })).toHaveCount(0);
-    await expect(page.getByText(f.reserve.code, { exact: true })).toHaveCount(0);
+    const expectPrivateCustody = async () => {
+      for (const account of [f.bank, f.reserve, f.unsettled]) {
+        await expect(page.getByText(account.name, { exact: true })).toHaveCount(0);
+        await expect(page.getByText(account.code, { exact: true })).toHaveCount(0);
+      }
+    };
+    await expectPrivateCustody();
     await expect(page.getByTestId("owner-statement-filters")).toContainText(labels.OwnerPortal.currency);
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
@@ -90,10 +106,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`original owner statement
     await page.getByTestId("owner-statement-currency").selectOption("MAD"); await page.getByTestId("owner-statement-apply").click();
     await expect(page.getByTestId("owner-statement-closing")).toHaveAttribute("data-amount", "0.07");
     await expect(page.getByTestId("owner-statement-line")).toHaveCount(1);
-    await expect(page.getByTestId("owner-held-location").filter({ hasText: f.bank.name }).locator("dd")).toHaveAttribute("data-amount", "0.03");
-    await expect(page.getByTestId("owner-held-location").filter({ hasText: ({ en, fr, ar })[nextLocale].OwnerPortal.unallocated }).locator("dd")).toHaveAttribute("data-amount", "0.04");
-    await expect(page.getByText(f.unsettled.code, { exact: true })).toHaveCount(0);
-    await expect(page.getByText(f.unsettled.name, { exact: true })).toHaveCount(0);
+    await expectPrivateCustody();
     await page.goto(`/${nextLocale}/app/owner-portal/properties/${f.property.id}?from=2026-11-03&to=2026-11-02&currency=EUR`);
     await expect(page.getByTestId("owner-statement-page").getByRole("alert")).toContainText(({ en, fr, ar })[nextLocale].OwnerPortal.invalidPeriod);
     await expect(page.getByTestId("owner-statement-from")).toHaveValue(calendarDateAt(new Date(), f.timezone).slice(0, 7) + "-01");
