@@ -13,16 +13,18 @@ capacity_reserve=4600
 profile=500
 mode="$1"
 [[ "$mode" == generate || "$mode" == extend || "$mode" == qualify ]]
-test "$ALVILLAS_LOAD_EXPECTED_SHA" = "89355795ddc4bf51523903ccc06f50b4b94fadcd"
+test "$ALVILLAS_LOAD_EXPECTED_SHA" = "324f2f202c57af7475cf012939d9b35f1f029bbd"
 test "$ALVILLAS_LOAD_PROJECTION_MIGRATION" = "20261211191700_company_posting_daily_projection"
 checkpoint="$RUNNER_TEMP/alvillas-demo"
 
+observer_pid=
 app_pid=
 database_started=false
 phase=capacity
 
 cleanup() {
-  if [[ -n "$app_pid" ]]; then kill "$app_pid" 2>/dev/null || true; fi
+  if [[ -n "$observer_pid" ]]; then kill "$observer_pid" 2>/dev/null || true; fi
+  if [[ -n "$app_pid" ]]; then kill "$app_pid" 2>/dev/null || true; wait "$app_pid" || true; fi
   if [[ "$database_started" == true ]]; then docker rm --force "$container" >/dev/null; fi
   if mountpoint -q "$mount_path"; then
     sudo btrfs filesystem usage "$mount_path" > "$evidence/storage-final.txt"
@@ -59,9 +61,15 @@ if ((fixture_mib < 8500)); then
 fi
 if ((fixture_mib > 15000)); then fixture_mib=15000; fi
 mkdir "$mount_path"
-fallocate -l "${fixture_mib}M" "$mount_image"
-mkfs.btrfs -q "$mount_image"
-sudo mount -o loop,compress-force=zstd:3,noatime "$mount_image" "$mount_path"
+if [[ "$mode" == qualify ]] && ((free_mib >= 49000)); then
+  # Use the runner's native disk when it fits the entire uncompressed database.
+  printf 'Native storage\n' > "$evidence/storage-mode.txt"
+else
+  printf 'Compressed storage\n' > "$evidence/storage-mode.txt"
+  fallocate -l "${fixture_mib}M" "$mount_image"
+  mkfs.btrfs -q "$mount_image"
+  sudo mount -o loop,compress-force=zstd:3,noatime "$mount_image" "$mount_path"
+fi
 sudo mkdir "$mount_path/postgres"
 sudo chown "$USER" "$mount_path/postgres"
 PGPASSWORD=$(openssl rand -hex 24)
@@ -76,6 +84,7 @@ docker run --rm --detach --name "$container" --network host \
   --env "POSTGRES_PASSWORD=$PGPASSWORD" --env "POSTGRES_DB=$database" \
   --mount "type=bind,src=$mount_path/postgres,dst=/var/lib/postgresql/data" \
   --shm-size 1g postgres:17-alpine -p "$PGPORT" -c listen_addresses=127.0.0.1 \
+  -c shared_preload_libraries=pg_stat_statements -c maintenance_work_mem=192MB \
   -c max_wal_size=512MB -c shared_buffers=512MB -c checkpoint_timeout=10min >/dev/null
 database_started=true
 for attempt in $(seq 1 45); do
@@ -130,7 +139,9 @@ else
   [[ "$ALVILLAS_FIXTURE_SHA" =~ ^[a-f0-9]{64}$ ]]
   printf '%s  %s\n' "$ALVILLAS_FIXTURE_SHA" "$checkpoint/demo.dump" | sha256sum --check --strict
   restore_demo "$database" < "$checkpoint/demo.dump"
-  psql -XqAtw --file "$rehearsal/checkpoint.sql" > "$evidence/restored-trigger-count.txt"
+  restored_sql="$rehearsal/checkpoint.sql"
+  if [[ "$mode" == qualify ]]; then restored_sql="$rehearsal/checkpoint-full.sql"; fi
+  psql -XqAtw --file "$restored_sql" > "$evidence/restored-trigger-count.txt"
   cmp "$checkpoint/initial-trigger-count.txt" "$evidence/restored-trigger-count.txt"
   cp "$checkpoint/history-progress.txt" "$evidence/history-progress.txt"
   mkdir -p .tmp
@@ -206,7 +217,7 @@ fi
 git diff --exit-code -- next.config.mjs
 cp .next/BUILD_ID "$evidence/build-id.txt"
 
-  begin=30
+  begin=60
   end=59
 fi
 
@@ -284,18 +295,28 @@ finally { await db.$disconnect(); }
 NODE
 runtime="postgresql://alvillas_ops_tests:alvillas_ops_tests@127.0.0.1:55550/$database?schema=public"
 DATABASE_URL="$runtime" DIRECT_DATABASE_URL="$runtime" NODE_ENV=production \
-  node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 55515 > "$evidence/runtime.log" 2>&1 &
+  node "$rehearsal/serve.cjs" "$evidence/worker-counts.json" > "$evidence/runtime.log" 2>&1 &
 app_pid=$!
 for attempt in $(seq 1 30); do
-  if curl --fail --silent http://127.0.0.1:55515/api/version > "$evidence/running-application.json"; then break; fi
+  if test -s "$evidence/worker-counts.json" && curl --fail --silent http://127.0.0.1:55515/api/version > "$evidence/running-application.json"; then break; fi
   sleep 2
 done
 node -e 'if (require(process.argv[1]).version !== process.env.ALVILLAS_LOAD_EXPECTED_SHA) process.exit(1)' "$evidence/running-application.json"
 cp "$rehearsal/authenticated.ts" .tmp/hosted-load-authenticated.ts
+test -s "$evidence/worker-counts.json"
+psql -XqAtw -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION pg_stat_statements; SELECT pg_stat_statements_reset()' >/dev/null
+python3 "$rehearsal/cpu.py" &
+observer_pid=$!
 workload_status=0
 node --import tsx .tmp/hosted-load-authenticated.ts "$evidence/volume.attestation.json" "$evidence/authenticated-summary.json" | tee "$evidence/authenticated.log" || workload_status=$?
 
 # Measure only after the timed application workload so EXPLAIN cannot warm its cache.
+phase=workload-diagnostics
+kill "$observer_pid" 2>/dev/null || true
+wait "$observer_pid" || true
+observer_pid=
+psql -XqAtw --file "$rehearsal/statement-costs.sql" > "$evidence/statement-costs.json"
+df -h "$RUNNER_TEMP" > "$evidence/storage-after.txt"
 phase=report-plans
 python3 "$rehearsal/report-plans.py" > "$evidence/company-posting-plans.json"
 if ((workload_status)); then

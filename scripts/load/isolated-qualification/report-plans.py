@@ -24,11 +24,11 @@ sql = extract(pathlib.Path(path).read_text(encoding='utf-8'))
 tenant = "018f0a0b-0000-7000-9000-000000000001"
 assert os.environ["PGHOST"] == "127.0.0.1" and os.environ["PGPORT"] == "55550"
 assert os.environ["PGDATABASE"] == "alvillas_load_hosted_qa_dec11"
-assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "89355795ddc4bf51523903ccc06f50b4b94fadcd"
+assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "324f2f202c57af7475cf012939d9b35f1f029bbd"
 assert 'company_posting_day' in sql and 'bounds AS NOT MATERIALIZED' in sql
 types=','.join(['','uuid','timestamptz','timestamptz','text'][i] for i in parameters)
 args=','.join(['',f"'{tenant}'","'2026-10-31 23:00:00+00'","'2026-11-30 23:00:00+00'","'MAD'"][i] for i in parameters)
-def explain(mode):
+def explain(mode, relation="company_posting_day"):
     command = f"""
     BEGIN READ ONLY;
     SET LOCAL ROLE alvillas_ops_tests;
@@ -49,10 +49,31 @@ def explain(mode):
         for child in node.get('Plans', []):
             yield from nodes(child)
     tree=list(nodes(root))
-    assert any(node.get("Relation Name")=="company_posting_day" for node in tree)
+    assert any(node.get("Relation Name")==relation for node in tree)
     return {"mode":mode,"executionMs":data["Execution Time"],"planningMs":data["Planning Time"],"rows":root["Actual Rows"],"nodes":tree}
 
 custom=explain("custom")
 generic=explain("generic")
 assert custom["rows"] == generic["rows"] and custom["rows"] > 0
 print(json.dumps({"application":os.environ["ALVILLAS_LOAD_EXPECTED_SHA"],"querySha256":hashlib.sha256(sql.encode()).hexdigest(),"plans":[custom,generic]}))
+
+
+def nights(text):
+    source = text.split("  protected nights(",1)[1].split("Prisma.sql`",1)[1].split("`);",1)[0]
+    query = re.sub(r'\$\{propertyId \? .*? : Prisma.sql`(.+?)`\}',r'\1',source)
+    query = re.sub(r'\$\{scope\?\.(ownerId|bookingSource) \? .*?: Prisma.empty\}',"",query,flags=re.S)
+    assert re.findall(r'\$\{([^}]+)\}',query)==['fromOn','toOn']+['this.organizationId']*3
+    for i, name in enumerate(['fromOn','toOn']+['this.organizationId']*3,1):
+        query=query.replace("${"+name+"}", "$"+str(i), 1)
+    assert "${" not in query and "`" not in query and ";" not in query
+    return query
+
+sql = nights(pathlib.Path(path).read_text(encoding='utf-8'))
+types='text,text,uuid,uuid,uuid'
+args="'2026-11-01','2026-11-30',"+','.join([f"'{tenant}'"]*3)
+custom=explain("custom","reservation")
+generic=explain("generic","reservation")
+assert custom["rows"] == generic["rows"] == 500
+destination = pathlib.Path(os.environ["RUNNER_TEMP"])/'alvillas-capacity-evidence'/'portfolio-night-plans.json'
+with destination.open("x") as output:
+    json.dump({"application":os.environ["ALVILLAS_LOAD_EXPECTED_SHA"],"querySha256":hashlib.sha256(sql.encode()).hexdigest(),"plans":[custom,generic]},output)
