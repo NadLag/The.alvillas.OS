@@ -27,6 +27,8 @@ export async function OwnerLedgerFunds({ value, locale, periodPath, currency, ti
         <div><dt>{ledger("allocated")}</dt><dd data-testid="owner-funds-allocated" className="money-value" dir="auto">{money(value.allocated)}</dd></div>
         <div><dt>{ledger("charges")}</dt><dd data-testid="owner-funds-charges" className="money-value" dir="auto">{money(value.charges)}</dd></div>
         <div><dt>{t("transferred")}</dt><dd data-testid="owner-funds-paid" className="money-value" dir="auto">{money(value.payments)}</dd></div>
+        <div><dt>{t("direct")}</dt><dd data-testid="owner-funds-direct">{value.direct === null ? t("directUnavailable") : money(value.direct)}</dd></div>
+        {value.unverified !== null && <div><dt>{t("rails.PLATFORM_PENDING")}</dt><dd>{money(value.unverified)}</dd></div>}
         <div><dt>{ledger("held")}</dt><dd data-testid="owner-funds-custody">
           {value.heldFieldCash === null ? ledger("custodyUnknown") : <bdi className="money-value">{money(value.heldFieldCash)}</bdi>}
         </dd></div>

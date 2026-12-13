@@ -1,4 +1,23 @@
 {
+  "DirectPayoutReceipt": {
+    "review": "Vérifier le paiement direct de la plateforme",
+    "pending": "Vérification du paiement et du reçu…",
+    "invalid": "Vérifiez la référence, le montant et la devise.",
+    "unavailable": "Vérification indisponible. Vérifiez vos droits, le versement et le dernier reçu avant de réessayer.",
+    "OPEN": "Aucun paiement direct confirmé pour ce versement.",
+    "VERIFIED": "Paiement direct confirmé pour ce versement.",
+    "WITHDRAWN": "Confirmation retirée. Le versement initial reste au grand livre.",
+    "REPLACED": "Le reçu vérifié a été remplacé. Vérifiez la version actuelle.",
+    "download": "Téléchargez ce reçu, vérifiez son contenu puis relancez la vérification.",
+    "verify": "Confirmer le paiement direct",
+    "withdraw": "Retirer la confirmation",
+    "instructions": "Utilisez le reçu de la plateforme pour un seul paiement. Cette vérification classe un versement existant.",
+    "reference": "Référence de paiement sur le reçu",
+    "amount": "Montant reçu",
+    "currency": "Code devise",
+    "confirmed": "J’ai vérifié la réservation et confirmé que la plateforme a payé ce propriétaire directement.",
+    "reason": "Pourquoi retirez-vous la confirmation ?"
+  },
   "ShareholderPrincipal": {
     "title": "Principal des comptes courants d’associés",
     "bankStatements": "Relevés bancaires",
@@ -1813,6 +1832,8 @@
         "BOOKING_RECEIPT": "Encaissements de réservation",
         "APPLIED_GUEST_PAYMENT": "Paiements voyageurs affectés",
         "SERVICE_CASH": "Paiements de services encaissés",
+        "DIRECT_PLATFORM": "Paiement direct vérifié de la plateforme",
+        "PLATFORM_PENDING": "Paiement de la plateforme en attente de justificatif",
         "ALVILLAS_PAYOUT": "Virement ALVILLAS"
       }
     },

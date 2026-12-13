@@ -1,4 +1,23 @@
 {
+  "DirectPayoutReceipt": {
+    "review": "Review direct platform payment",
+    "pending": "Checking the payment and receipt…",
+    "invalid": "Check the reference, amount and currency.",
+    "unavailable": "Review unavailable. Check your access, the payout and the latest receipt before retrying.",
+    "OPEN": "No direct payment has been confirmed for this payout.",
+    "VERIFIED": "Direct payment confirmed for this payout.",
+    "WITHDRAWN": "Confirmation withdrawn. The original payout remains in the ledger.",
+    "REPLACED": "The verified receipt was replaced. Review the current version.",
+    "download": "Download this receipt, check its contents, then reopen the review.",
+    "verify": "Confirm direct payment",
+    "withdraw": "Withdraw confirmation",
+    "instructions": "Use the platform receipt for a single payment. This review only classifies an existing payout.",
+    "reference": "Payment reference on the receipt",
+    "amount": "Amount received",
+    "currency": "Currency code",
+    "confirmed": "I checked the reservation and confirmed that the platform paid this owner directly.",
+    "reason": "Why are you withdrawing confirmation?"
+  },
   "ShareholderPrincipal": {
     "title": "Shareholder principal",
     "bankStatements": "Bank statements",
@@ -1813,6 +1832,8 @@
         "BOOKING_RECEIPT": "Booking receipts",
         "APPLIED_GUEST_PAYMENT": "Applied guest payments",
         "SERVICE_CASH": "Collected service payments",
+        "DIRECT_PLATFORM": "Verified direct platform payment",
+        "PLATFORM_PENDING": "Platform payment awaiting evidence",
         "ALVILLAS_PAYOUT": "ALVILLAS transfer"
       }
     },

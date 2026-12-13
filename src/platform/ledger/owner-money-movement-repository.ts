@@ -1,7 +1,8 @@
 import { Prisma } from "@prisma/client";
 import type { TenantTransaction } from "@/platform/db/tenant";
+import { latestDirectPayoutEvidence } from "./direct-payout-repository";
 
-export type OwnerMoneyRail = "BOOKING_RECEIPT" | "APPLIED_GUEST_PAYMENT" | "SERVICE_CASH" | "ALVILLAS_PAYOUT";
+export type OwnerMoneyRail = "BOOKING_RECEIPT" | "APPLIED_GUEST_PAYMENT" | "SERVICE_CASH" | "ALVILLAS_PAYOUT" | "DIRECT_PLATFORM" | "PLATFORM_PENDING";
 export type OwnerMoneyLocation = "BANK" | "CASH" | "FIELD_CASH" | "WALLET" | "CHANNEL_CLEARING" | "OTHER";
 type Row = { id: string; reference: string; occurredAt: Date; amount: string; rail: OwnerMoneyRail;
   reversal: boolean; location: OwnerMoneyLocation | null; reservationReference: string | null; serviceTitle: unknown };
@@ -29,15 +30,27 @@ export class OwnerMoneyMovementRepository {
           AND p.bucket IN ('OWNER_REVENUE','OWNER_SERVICES','PAYOUT')
       ), classified AS (
         SELECT p.*, CASE
-          WHEN p.bucket='PAYOUT' AND p.dimensions->>'source'='OWNER_PAYOUT' AND EXISTS (
-            SELECT 1 FROM posting peer JOIN ledger_account account ON account.organization_id=peer.organization_id AND account.id=peer.ledger_account_id
+          WHEN p.bucket='PAYOUT' AND p.dimensions->>'source'='OWNER_PAYOUT' THEN (
+            SELECT CASE WHEN account.code !~ '^OTA_CLEARING($|_)' THEN 'ALVILLAS_PAYOUT'
+              WHEN EXISTS (
+                SELECT 1 FROM owner_payout paid
+                CROSS JOIN LATERAL (${latestDirectPayoutEvidence(this.organizationId, Prisma.sql`paid.transaction_id`)}) proof
+                WHERE paid.organization_id=peer.organization_id AND paid.transaction_id=p.original_id
+                  AND paid.id::text=p.dimensions->>'payout_id' AND paid.owner_id=${input.ownerId}::uuid
+                  AND paid.property_id=${input.propertyId}::uuid AND paid.reservation_id::text=p.dimensions->>'reservation_id'
+                  AND paid.funding_account_id=account.id AND paid.currency=peer.currency AND paid.amount=peer.amount
+                  AND paid.policy_snapshot#>>'{payout,cadence}'='OTA_SPLIT_EXPECTED_SETTLEMENT'
+                  AND proof.current AND proof.after->>'state'='VERIFIED' AND proof.after->>'payoutId'=paid.id::text
+                  AND proof.after->>'methodSnapshotHash'=paid.method_snapshot_hash
+              ) THEN 'DIRECT_PLATFORM' ELSE 'PLATFORM_PENDING' END
+            FROM posting peer JOIN ledger_account account ON account.organization_id=peer.organization_id AND account.id=peer.ledger_account_id
             WHERE peer.organization_id=${this.organizationId}::uuid AND peer.transaction_id=p.original_id
               AND peer.bucket='PAYOUT_PAYMENT' AND peer.side='CREDIT' AND account.account_type='ASSET_LOCATION'
               AND peer.currency=${input.currency} AND peer.amount=p.amount
               AND peer.dimensions->>'payout_id'=p.dimensions->>'payout_id'
               AND peer.dimensions->>'owner_id'=p.dimensions->>'owner_id'
               AND peer.dimensions->>'property_id'=p.dimensions->>'property_id'
-          ) THEN 'ALVILLAS_PAYOUT'
+          )
           WHEN p.bucket='OWNER_REVENUE' AND p.dimensions->>'posting_kind'='owner_accommodation_revenue' AND EXISTS (
             SELECT 1 FROM posting peer JOIN ledger_account account ON account.organization_id=peer.organization_id AND account.id=peer.ledger_account_id
             WHERE peer.organization_id=${this.organizationId}::uuid AND peer.transaction_id=p.original_id
@@ -64,8 +77,8 @@ export class OwnerMoneyMovementRepository {
           ) THEN 'SERVICE_CASH'
         END AS rail FROM owner_posting p
       ), eligible AS (
-        SELECT line.*, CASE WHEN (line.rail='ALVILLAS_PAYOUT' AND line.side='DEBIT') OR
-          (line.rail<>'ALVILLAS_PAYOUT' AND line.side='CREDIT') THEN line.amount ELSE -line.amount END AS signed_amount
+        SELECT line.*, CASE WHEN (line.bucket='PAYOUT' AND line.side='DEBIT') OR
+          (line.bucket<>'PAYOUT' AND line.side='CREDIT') THEN line.amount ELSE -line.amount END AS signed_amount
         FROM classified line WHERE line.rail IS NOT NULL
       ), rail_total AS (
         SELECT rail, sum(signed_amount)::text AS amount, max(occurred_at) AS latest
@@ -121,7 +134,7 @@ export class OwnerMoneyMovementRepository {
                 AND peer.dimensions->>'property_id'=${input.propertyId}::text AND (
                   (line.rail='BOOKING_RECEIPT' AND peer.side='DEBIT' AND peer.dimensions->>'posting_kind'='accommodation_revenue_received'
                     AND peer.dimensions->>'reservation_id'=line.dimensions->>'reservation_id') OR
-                  (line.rail='ALVILLAS_PAYOUT' AND peer.side='CREDIT' AND peer.bucket='PAYOUT_PAYMENT' AND peer.amount=line.amount
+                  (line.bucket='PAYOUT' AND peer.side='CREDIT' AND peer.bucket='PAYOUT_PAYMENT' AND peer.amount=line.amount
                     AND peer.dimensions->>'payout_id'=line.dimensions->>'payout_id' AND peer.dimensions->>'owner_id'=${input.ownerId}::text)
                 )
               UNION ALL
