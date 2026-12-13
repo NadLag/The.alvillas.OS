@@ -201,38 +201,39 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
   }
 
   protected nights(fromOn: string, toOn: string, propertyId?: string, scope?: { ownerId?: string; bookingSource?: string }) {
+    // Keep dates as scalar columns on the scoped properties. Both lateral aggregates can
+    // then use the tenant/property/date indexes without scanning the full reservation history.
     return this.tx.$queryRaw<PortfolioNights[]>(Prisma.sql`
-      WITH properties AS (
-        SELECT id, name, daterange(${fromOn}::date, ${toOn}::date + 1, '[)') AS period
-        FROM property WHERE organization_id = ${this.organizationId}::uuid
+      WITH properties AS MATERIALIZED (
+        SELECT id, name, bounds.starts, bounds.ends, daterange(bounds.starts, bounds.ends, '[)') AS period
+        FROM property CROSS JOIN (SELECT ${fromOn}::date AS starts, ${toOn}::date + 1 AS ends) bounds
+        WHERE organization_id = ${this.organizationId}::uuid
         ${propertyId ? Prisma.sql`AND id = ${propertyId}::uuid` : Prisma.sql`AND archived_at IS NULL AND status = 'ACTIVE'`}
         ${scope?.ownerId ? Prisma.sql`AND EXISTS (SELECT 1 FROM property_owner owner
           WHERE owner.organization_id=property.organization_id AND owner.property_id=property.id
             AND owner.owner_id=${scope.ownerId}::uuid AND owner.archived_at IS NULL)` : Prisma.empty}
-      ), reservation_nights AS (
-        SELECT r.property_id, range_agg(daterange(r.check_in, r.check_out, '[)') * p.period) AS nights,
-          sum(upper(daterange(r.check_in, r.check_out, '[)') * p.period)
-            - lower(daterange(r.check_in, r.check_out, '[)') * p.period)) AS original_nights
-        FROM reservation r JOIN properties p ON p.id = r.property_id
-        WHERE r.organization_id = ${this.organizationId}::uuid AND r.archived_at IS NULL
-          AND r.status IN ('CHECKED_IN','STAYING','CHECKED_OUT','FINANCIAL_RECONCILIATION','CLOSED')
-          ${scope?.bookingSource ? Prisma.sql`AND r.source=${scope.bookingSource}` : Prisma.empty}
-          AND r.check_in < upper(p.period) AND r.check_out > lower(p.period)
-        GROUP BY r.property_id
-      ), blocked_nights AS (
-        SELECT b.property_id, range_agg(daterange(b.check_in, b.check_out, '[)') * p.period) AS nights
-        FROM calendar_block b JOIN properties p ON p.id = b.property_id
-        WHERE b.organization_id = ${this.organizationId}::uuid AND b.status = 'ACTIVE' AND b.archived_at IS NULL
-          AND b.check_in < upper(p.period) AND b.check_out > lower(p.period)
-        GROUP BY b.property_id
       )
       SELECT p.id AS "propertyId", p.name AS "propertyName",
         ((upper(p.period) - lower(p.period)) - blocked.total)::text AS available,
         occupied.total::text AS occupied, blocked.total::text AS blocked,
         (coalesce(r.original_nights,0) - occupied.total + overlap.total)::text AS conflicts
       FROM properties p
-      LEFT JOIN reservation_nights r ON r.property_id = p.id
-      LEFT JOIN blocked_nights b ON b.property_id = p.id
+      CROSS JOIN LATERAL (
+        SELECT range_agg(daterange(r.check_in, r.check_out, '[)') * p.period) AS nights,
+          sum(upper(daterange(r.check_in, r.check_out, '[)') * p.period)
+            - lower(daterange(r.check_in, r.check_out, '[)') * p.period)) AS original_nights
+        FROM reservation r
+        WHERE r.property_id = p.id AND r.organization_id = ${this.organizationId}::uuid AND r.archived_at IS NULL
+          AND r.status IN ('CHECKED_IN','STAYING','CHECKED_OUT','FINANCIAL_RECONCILIATION','CLOSED')
+          ${scope?.bookingSource ? Prisma.sql`AND r.source=${scope.bookingSource}` : Prisma.empty}
+          AND r.check_in < p.ends AND r.check_out > p.starts
+      ) r
+      CROSS JOIN LATERAL (
+        SELECT range_agg(daterange(b.check_in, b.check_out, '[)') * p.period) AS nights
+        FROM calendar_block b
+        WHERE b.property_id = p.id AND b.organization_id = ${this.organizationId}::uuid AND b.status = 'ACTIVE' AND b.archived_at IS NULL
+          AND b.check_in < p.ends AND b.check_out > p.starts
+      ) b
       CROSS JOIN LATERAL (SELECT coalesce(sum(upper(night) - lower(night)),0) AS total FROM unnest(b.nights) AS night) blocked
       CROSS JOIN LATERAL (SELECT coalesce(sum(upper(night) - lower(night)),0) AS total FROM unnest(r.nights) AS night) occupied
       CROSS JOIN LATERAL (SELECT coalesce(sum(upper(night) - lower(night)),0) AS total FROM unnest(r.nights * b.nights) AS night) overlap

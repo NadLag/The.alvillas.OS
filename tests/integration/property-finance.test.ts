@@ -22,7 +22,7 @@ import { performanceReportFile } from "@/modules/finance/application/performance
 import { Money } from "@/platform/money/money";
 import {randomUUID} from "node:crypto";
 import {execFileSync} from "node:child_process";
-import {PrismaClient} from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
 import {withTenant,type TenantTransaction} from "@/platform/db/tenant";
 import {authContextForAccount} from "@/platform/authz/account-context";
@@ -78,6 +78,57 @@ async function grantPerformanceReports(f: Fixture) {
 }
 
 describe("actual property-attributed finance and immutable mortgage history",()=>{
+ it("bounds both calendar scans per property in one tenant query, preserving overlaps, empty periods and source filters", async () => {
+   const f = await fixture();
+   const foreign = await fixture();
+   const propertyId = f.property.id, from = "2026-03-08", to = "2026-03-11";
+   await withTenant(db, f.org, async tx => {
+     await tx.property.update({ where: { id: propertyId }, data: { status: "ACTIVE" } });
+     await tx.property.createMany({ data: Array.from({ length: 499 }, (_, i) => ({
+       organizationId: f.org, name: "Unoccupied villa " + i, addressLine1: "Calendar comparison", city: "Marrakech",
+       status: "ACTIVE", propertyType: "VILLA", bedrooms: 1, bathrooms: 1, maxGuests: 2, amenities: [], photoUrls: []
+     })) });
+     const day = (n: number) => new Date(Date.UTC(2026, 2, n));
+     const stay = (source: string, start: number, end: number, status = "CLOSED") => ({
+       organizationId: f.org, propertyId, reference: randomUUID(), source, status, guestName: "Calendar guest",
+       checkIn: day(start), checkOut: day(end), nights: end - start, idempotencyKey: randomUUID()
+     });
+     await tx.reservation.createMany({ data: [
+       stay("DIRECT", 7, 10), stay("AIRBNB", 9, 13), stay("DIRECT", 5, 8), stay("DIRECT", 12, 13),
+       stay("DIRECT", 8, 12, "CANCELLED"), { ...stay("DIRECT", 8, 12), archivedAt: day(13) }
+     ] });
+     await tx.calendarBlock.createMany({ data: [[10, 11], [11, 14], [6, 8]].map(([start, end]) => ({
+       organizationId: f.org, propertyId, kind: "MAINTENANCE", source: "MANUAL",
+       checkIn: day(start), checkOut: day(end), idempotencyKey: randomUUID()
+     })) });
+   });
+   await withTenant(db, f.org, async tx => {
+     const statements: Prisma.Sql[] = [];
+     const observed = new Proxy(tx, { get(target, key): unknown {
+       if (key !== "$queryRaw") return Reflect.get(target, key);
+       return (query: Prisma.Sql) => { statements.push(query); return target.$queryRaw(query); };
+     } });
+     const repository = new PerformanceReportRepository(observed, f.org);
+     const portfolio = await repository.portfolioNights(from, to);
+     expect(portfolio).toHaveLength(500);
+     expect(statements).toHaveLength(1);
+     const sql = statements[0].text.replace(/\s+/gu, " ");
+     for (const alias of ["r", "b"]) {
+       expect(sql).toContain(alias + ".property_id = p.id");
+       expect(sql).toContain(alias + ".check_in < p.ends AND " + alias + ".check_out > p.starts");
+     }
+     const occupied = { propertyId, propertyName: f.property.name, available: "2", occupied: "4", blocked: "2", conflicts: "3" };
+     expect(portfolio.find(item => item.propertyId === propertyId)).toEqual(occupied);
+     expect(portfolio.filter(item => item.available === "4" && item.blocked === "0" &&
+       item.occupied === "0" && item.conflicts === "0")).toHaveLength(499);
+     expect(await repository.propertyNights(propertyId, from, to)).toEqual(occupied);
+     const owner = await tx.propertyOwner.findFirstOrThrow({ where: { organizationId: f.org, propertyId } });
+     expect(await repository.portfolioNights(from, to, { propertyId: null, ownerId: owner.ownerId, bookingSource: "DIRECT" }))
+       .toEqual([{ ...occupied, occupied: "2", conflicts: "0" }]);
+     expect(await repository.portfolioNights(from, to, { propertyId: foreign.property.id })).toEqual([]);
+     expect(await repository.portfolioNights(from, to, { propertyId, ownerId: randomUUID() })).toEqual([]);
+   });
+ });
  it("derives property performance from exact sealed postings and original stay dates", async () => {
    const f = await fixture();
    const ctx = await grantPerformanceReports(f);
