@@ -13,11 +13,10 @@ import {
 import { ownerPortalActorContextFromSession } from "@/modules/owner-portal/application/owner-portal-access";
 import {
   getOwnerStatement,
-  getOwnerPropertyCondition,
-  OwnerPortalAuthorizationError,
-  OwnerPortalNotFoundError
+  getOwnerPropertyCondition
 } from "@/modules/owner-portal/application/owner-portal-service";
 import { auth } from "@/platform/auth/session";
+import { handleStatementError, StatementUnavailable } from "./statement-unavailable";
 
 export const dynamic = "force-dynamic";
 
@@ -65,21 +64,11 @@ export default async function OwnerStatementPage({
 
   const parsedPeriod = periodFromSearch(rawSearchParams), period = parsedPeriod.success ? parsedPeriod.data : {};
   const t = await getTranslations("OwnerPortal");
-  let statement: Awaited<ReturnType<typeof getOwnerStatement>>;
-  let condition: Awaited<ReturnType<typeof getOwnerPropertyCondition>>;
-
-  try {
-    [statement, condition] = await Promise.all([getOwnerStatement(ctx, propertyId, period), getOwnerPropertyCondition(ctx, propertyId)]);
-  } catch (error) {
-    if (
-      error instanceof OwnerPortalAuthorizationError ||
-      error instanceof OwnerPortalNotFoundError
-    ) {
-      notFound();
-    }
-
-    throw error;
-  }
+  const result = await Promise.all([
+    getOwnerStatement(ctx, propertyId, period), getOwnerPropertyCondition(ctx, propertyId)
+  ]).catch(handleStatementError);
+  if (!result) return <StatementUnavailable locale={appLocale} propertyId={propertyId} />;
+  const [statement, condition] = result;
 
   const statementPath = `/${appLocale}/app/owner-portal/properties/${propertyId}`;
   const periodSearch = new URLSearchParams({ from: statement.fromOn, to: statement.toOn, currency: statement.currency }).toString();

@@ -1902,6 +1902,8 @@
     "statementLines": "Statement lines",
     "lineCount": "{count, plural, one {# line} other {# lines}}",
     "emptyStatement": "No ledger postings were found for this period.",
+    "statementUnavailable": "Statement unavailable",
+    "statementDatesUnavailable": "We can’t confirm the statement dates. Please contact your property manager.",
     "heldByAlvillas": "Money held by ALVILLAS",
     "remainingPayable": "Remaining payable",
     "bucketSummary": "Bucket summary",

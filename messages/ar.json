@@ -1902,6 +1902,8 @@
     "statementLines": "بنود كشف الحساب",
     "lineCount": "{count, plural, zero {لا توجد بنود} one {بند واحد} two {بندان} few {# بنود} many {# بندًا} other {# بند}}",
     "emptyStatement": "لا توجد قيود محاسبية في هذه الفترة.",
+    "statementUnavailable": "كشف الحساب غير متاح",
+    "statementDatesUnavailable": "تعذّر تأكيد تواريخ كشف الحساب. يُرجى التواصل مع مدير العقار.",
     "heldByAlvillas": "الأموال المحتفظ بها لدى ALVILLAS",
     "remainingPayable": "المبلغ المتبقي للدفع",
     "bucketSummary": "الملخص حسب الفئة",

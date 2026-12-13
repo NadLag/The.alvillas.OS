@@ -7,7 +7,7 @@ import { safeLocale } from "@/i18n/routing";
 import { auth } from "@/platform/auth/session";
 import { ownerPortalActorContextFromSession } from "@/modules/owner-portal/application/owner-portal-access";
 import { activitySelection, getOwnerFinancialActivity } from "@/modules/owner-portal/application/owner-financial-activity";
-import { OwnerPortalAuthorizationError, OwnerPortalNotFoundError } from "@/modules/owner-portal/application/owner-portal-service";
+import { handleStatementError, StatementUnavailable } from "../statement-unavailable";
 
 export default async function OwnerActivityPage({ params, searchParams }: {
   params: Promise<{ locale: string; propertyId: string }>;
@@ -21,10 +21,8 @@ export default async function OwnerActivityPage({ params, searchParams }: {
     getTranslations("OwnerPortal.activity"), getTranslations("OwnerPortal")]);
   const filters = activitySelection.safeParse({ ...query, bucket: query.bucket || undefined });
   if (!actor || !filters.success) notFound();
-  const value = await getOwnerFinancialActivity(actor, propertyId, filters.data).catch((error: unknown) => {
-    if (error instanceof OwnerPortalNotFoundError || error instanceof OwnerPortalAuthorizationError) notFound();
-    throw error;
-  });
+  const value = await getOwnerFinancialActivity(actor, propertyId, filters.data).catch(handleStatementError);
+  if (!value) return <StatementUnavailable locale={locale} propertyId={propertyId} />;
   const property = `/${locale}/app/owner-portal/properties/${propertyId}`;
   const path = property + "/activity";
   const period = { from: value.from, to: value.to, currency: value.currency, ...(filters.data.bucket ? { bucket: filters.data.bucket } : {}) };

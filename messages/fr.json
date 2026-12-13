@@ -1902,6 +1902,8 @@
     "statementLines": "Lignes du releve",
     "lineCount": "{count, plural, one {# ligne} other {# lignes}}",
     "emptyStatement": "Aucune ecriture ledger pour cette periode.",
+    "statementUnavailable": "Relevé indisponible",
+    "statementDatesUnavailable": "Nous ne pouvons pas confirmer les dates du relevé. Veuillez contacter votre gestionnaire.",
     "heldByAlvillas": "Argent detenu par ALVILLAS",
     "remainingPayable": "Reste payable",
     "bucketSummary": "Resume par rubrique",

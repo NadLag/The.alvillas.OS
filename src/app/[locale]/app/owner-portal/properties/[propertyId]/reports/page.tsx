@@ -8,7 +8,7 @@ import { safeLocale } from "@/i18n/routing";
 import { auth } from "@/platform/auth/session";
 import { ownerPortalActorContextFromSession } from "@/modules/owner-portal/application/owner-portal-access";
 import { getOwnerFinancialReport } from "@/modules/owner-portal/application/owner-financial-report";
-import { OwnerPortalAuthorizationError, OwnerPortalNotFoundError } from "@/modules/owner-portal/application/owner-portal-service";
+import { handleStatementError, StatementUnavailable } from "../statement-unavailable";
 
 export default async function OwnerReportsPage({ params, searchParams }: {
   params: Promise<{ locale: string; propertyId: string }>; searchParams: Promise<{ year?: string; currency?: string }>;
@@ -21,10 +21,8 @@ export default async function OwnerReportsPage({ params, searchParams }: {
   const input = z.object({ year: z.string().regex(/^[1-9]\d{3}$/u), currency: z.string().regex(/^[A-Z]{3}$/u).optional() })
     .safeParse({ year: query.year ?? String(new Date().getUTCFullYear()), currency: query.currency });
   if (!actor || !input.success) notFound();
-  const report = await getOwnerFinancialReport(actor, propertyId, input.data.year, input.data.currency).catch((error: unknown) => {
-    if (error instanceof OwnerPortalNotFoundError || error instanceof OwnerPortalAuthorizationError) notFound();
-    throw error;
-  });
+  const report = await getOwnerFinancialReport(actor, propertyId, input.data.year, input.data.currency).catch(handleStatementError);
+  if (!report) return <StatementUnavailable locale={locale} propertyId={propertyId} />;
   const path = `/${locale}/app/owner-portal/properties/${propertyId}`;
   const month = new Intl.DateTimeFormat(locale, { year: "numeric", month: "long", timeZone: "UTC" });
   const yearPeriod = new URLSearchParams({ from: report.from, to: report.to, currency: report.currency }).toString();
