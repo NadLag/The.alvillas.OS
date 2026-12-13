@@ -475,10 +475,8 @@ export const propertyOwnershipShareInputSchema = z.object({
   isPrimary: z.coerce.boolean().default(false)
 });
 
-export const propertyOwnershipInputSchema = z
+export const propertySharesSchema = z
   .object({
-    propertyId: z.string().uuid(),
-    reason: z.string().trim().min(6).max(500),
     shares: z.array(propertyOwnershipShareInputSchema).min(1).max(20)
   })
   .superRefine((value, ctx) => {
@@ -516,6 +514,10 @@ export const propertyOwnershipInputSchema = z
     }
   });
 
+export const propertyOwnershipInputSchema = propertySharesSchema.safeExtend({
+  propertyId: z.string().uuid(),
+  reason: z.string().trim().min(6).max(500)
+});
 export type PropertyOwnershipInput = z.infer<typeof propertyOwnershipInputSchema>;
 
 export const propertyLifecycleTransitionInputSchema = z.object({
