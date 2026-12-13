@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 import { hashPassword } from "@/platform/auth/password";
 import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
+import { ensureStatementCalendar } from "./statement-calendar";
 
 function ledgerCode(prefix: string): string {
   return `${prefix}_${randomUUID().replace(/-/gu, "").slice(0, 18)}`.toUpperCase();
@@ -25,6 +26,7 @@ export async function ensureReservationRevenuePostingSetup(input: {
 
   try {
     return await prisma.$transaction(async (tx) => {
+      await ensureStatementCalendar(tx);
       const owner = await tx.owner.findUniqueOrThrow({
         where: {
           organizationId_email: {
