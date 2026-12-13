@@ -1,3 +1,4 @@
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { e2eEmail, ensureE2EAdmin, completeE2EAdminMfa, waitForE2EAdminLoginWindow } from "./support/auth";
 import { setPropertyCity } from "./support/property-form";
@@ -11,6 +12,62 @@ const hasDatabase = Boolean(process.env.DATABASE_URL);
 test.describe("owners and properties journey", () => {
   test.skip(!hasDatabase, "DATABASE_URL is required for core E2E");
   test.describe.configure({ mode: "serial" });
+
+  test("registers additional owner payout destinations without exposing instructions in EN, FR and AR", async ({page}, testInfo) => {
+    const login = e2eEmail("payout-destination-" + Date.now(), testInfo.project.name);
+    await ensureE2EAdmin(login, adminPassword);
+    await page.goto("/en/login");
+    await waitForE2EAdminLoginWindow(page, login);
+    await page.getByTestId("login-email").fill(login);
+    await page.getByTestId("login-password").fill(adminPassword);
+    await page.getByTestId("login-submit").click();
+    await completeE2EAdminMfa(page, login);
+    await expect(page).toHaveURL(/\/en\/app/u);
+    await page.goto("/en/app/owners");
+    const name = "Original owner " + Date.now();
+    await page.getByTestId("owner-display-name").fill(name);
+    await page.getByTestId("owner-payout-label").fill("Original default");
+    await page.getByTestId("owner-payout-account-holder").fill(name);
+    await page.getByTestId("owner-payout-details").fill("Initial synthetic instructions 6397");
+    await page.getByTestId("owner-submit").click();
+    const methods = page.getByTestId("owner-payout-methods");
+    await expect(methods).toContainText("**** 6397");
+    const path = new URL(page.url()).pathname.replace(/^\/en/u, "");
+    await page.setViewportSize({width:360, height:844});
+    let count = 1;
+    for (const [locale, copy] of Object.entries({en, fr, ar})) {
+      await page.goto("/" + locale + path);
+      const panel = page.getByTestId("owner-add-destination");
+      await panel.locator("summary").click();
+      const form = page.getByTestId("owner-destination-form");
+      await expect(form).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("dir",locale === "ar" ? "rtl" : "ltr");
+      await expect(form.locator("option:checked")).toHaveText(copy.Core.owners.destination.types.BANK_TRANSFER);
+      const label = "Verified destination " + locale;
+      const instructions = "Fictional bank " + locale + " 7403";
+      await form.locator('[name="payoutLabel"]').fill(label);
+      await form.locator('[name="payoutAccountHolderName"]').fill(name);
+      await form.locator('[name="payoutCurrency"]').fill("MAD");
+      await form.locator('[name="payoutCountryCode"]').fill("MA");
+      await form.locator('[name="payoutDetails"]').fill(instructions);
+      expect(await form.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+      const violations = (await new AxeBuilder({page}).include('[data-testid="owner-destination-form"]').analyze()).violations;
+      expect(violations.map(v => v.id)).toEqual([]);
+      await form.getByRole("button").click();
+      await expect(methods.locator("dt")).toHaveCount(count);
+      await form.getByRole("checkbox").check();
+      await form.getByRole("button").click();
+      await expect(methods.locator("dt")).toHaveCount(++count);
+      await expect(methods).toContainText(label);
+      await expect(methods).toContainText("**** 7403");
+      await expect(methods.locator("dt").first()).toContainText(copy.Core.owners.defaultPayout);
+      await expect(form.locator('[name="payoutDetails"]')).toHaveValue("");
+      await page.reload();
+      await expect(methods.locator("dt")).toHaveCount(count);
+      await expect(methods).toContainText("**** 6397");
+      expect(await page.content()).not.toContain(instructions);
+    }
+  });
 
   test("creates an owner, creates a property, and opens both detail screens", async ({
     page

@@ -9,6 +9,7 @@ import {
   amendManagementAgreementAction,
   createManagementAgreementAction,
   createOwnerAction,
+  registerOwnerPayoutMethodAction,
   createPropertyAction,
   transitionPropertyLifecycleAction,
   updatePropertyHouseRulesAction,
@@ -19,6 +20,7 @@ import {
 } from "@/modules/core/application/core-actions";
 import {
   bookingChannelStatusSchema,
+  payoutMethodTypeSchema,
   bookingChannelSyncModeSchema,
   propertyOnboardingHeadlineMaxLength,
   propertyLifecycleStatuses,
@@ -376,6 +378,69 @@ function CadenceSelect({
 
 function otherServicesText(profile: PropertyOperatingProfileSummary): string {
   return profile.otherServices.join(", ");
+}
+
+type DestinationLabels = FormLabels & Pick<OwnerLabels, "payoutLabel" | "payoutMethodType" |
+  "payoutAccountHolderName" | "payoutCountryCode" | "payoutCurrency" | "payoutDetails"> & {
+    types: Record<(typeof payoutMethodTypeSchema.options)[number], string>;
+    add: string;
+    hint: string;
+    verified: string;
+    saved: string;
+  };
+
+export function OwnerDestinationForm({locale, ownerId, commandId, labels}:
+  LocalizedFormProps<DestinationLabels> & {ownerId: string; commandId: string}) {
+  const [state, formAction, pending] = useActionState(
+    registerOwnerPayoutMethodAction.bind(null, locale, ownerId, commandId), {status: "idle"}
+  );
+  const message = messageForState(state, labels);
+  return (
+    <details className="subsection-block" data-testid="owner-add-destination">
+      <summary>{labels.add}</summary>
+      <form action={formAction} className="resource-form" autoComplete="off" data-testid="owner-destination-form">
+        <p className="field-hint">{labels.hint}</p>
+        <div className="form-grid two">
+          <label className="field">
+            <span>{labels.payoutLabel}</span>
+            <input name="payoutLabel" maxLength={120} required />
+          </label>
+          <label className="field">
+            <span>{labels.payoutMethodType}</span>
+            <select name="payoutMethodType" required>
+              {payoutMethodTypeSchema.options.map(type => <option key={type} value={type}>{labels.types[type]}</option>)}
+            </select>
+          </label>
+        </div>
+        <label className="field">
+          <span>{labels.payoutAccountHolderName}</span>
+          <input name="payoutAccountHolderName" maxLength={160} required />
+        </label>
+        <div className="form-grid two">
+          <label className="field">
+            <span>{labels.payoutCurrency}</span>
+            <input name="payoutCurrency" dir="ltr" required maxLength={3} pattern="[a-zA-Z]{3}" />
+          </label>
+          <label className="field">
+            <span>{labels.payoutCountryCode}</span>
+            <input name="payoutCountryCode" dir="ltr" required maxLength={2} pattern="[a-zA-Z]{2}" />
+          </label>
+        </div>
+        <label className="field">
+          <span>{labels.payoutDetails}</span>
+          <textarea name="payoutDetails" rows={3} dir="auto" spellCheck={false} required maxLength={2000} />
+        </label>
+        <div className="check-row">
+          <label><input name="verifiedDestination" type="checkbox" required /><span>{labels.verified}</span></label>
+        </div>
+        {message && <p className="form-error" role="alert">{message}</p>}
+        {state.status === "success" && !pending && <p role="status">{labels.saved}</p>}
+        <button className="primary-button" type="submit" disabled={pending}>
+          {pending ? labels.saving : labels.add}
+        </button>
+      </form>
+    </details>
+  );
 }
 
 export function OwnerCreateForm({ locale, labels }: LocalizedFormProps<OwnerLabels>) {

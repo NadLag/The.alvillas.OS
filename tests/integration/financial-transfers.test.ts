@@ -11,6 +11,7 @@ import { financialTransferPostings } from "@/modules/finance/domain/financial-tr
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
 import { Money } from "@/platform/money/money";
+import { getWalletCounts,recordWalletCount,correctWalletCount,WalletCountAccessError,WalletCountConflictError } from "@/modules/finance/application/wallet-count-service";
 
 const url=process.env.TEST_DATABASE_URL;let admin:PrismaClient,db:PrismaClient;
 async function fixture(scopedWallet=false){
@@ -46,6 +47,75 @@ describe("native financial transfers on real PostgreSQL",()=>{
     admin=new PrismaClient({datasourceUrl:url});await provisionIntegrationRole(admin,"alvillas_ops_tests");const scoped=new URL(url);scoped.username="alvillas_ops_tests";scoped.password="alvillas_ops_tests";db=new PrismaClient({datasourceUrl:scoped.toString()});
   });
   afterAll(async()=>{await db?.$disconnect();await admin?.$disconnect()});
+
+  async function reviewedWallet(){
+    const f=await fixture(),before=await actor(f);
+    const query={accountId:f.wallet.id,currency:"MAD"};
+    await expect(getWalletCounts(before,query,{db})).rejects.toBeInstanceOf(WalletCountAccessError);
+    const reviewer=await withTenant(db,f.org,async tx=>{
+      const permissions=await tx.permission.findMany({where:{organizationId:f.org,key:{in:["wallet:approve","wallet:reconcile"]}}});
+      expect(permissions).toHaveLength(2);
+      await tx.rolePermission.createMany({data:permissions.map(p=>({organizationId:f.org,roleId:f.role.id,permissionId:p.id}))});
+      const person=await tx.person.create({data:{organizationId:f.org,displayName:"Wallet independent reviewer"}});
+      const user=await tx.userAccount.create({data:{organizationId:f.org,personId:person.id}});
+      await tx.roleAssignment.create({data:{organizationId:f.org,roleId:f.role.id,userAccountId:user.id,personId:person.id,scopeType:"organization",validFrom:new Date("2020-01-01")}});
+      return {actorId:user.id,personId:person.id};
+    });
+    const first=await actor(f);
+    // Resolve the reviewer's grants after the transaction that assigned them.
+    const second={organizationId:f.org,actorId:reviewer.actorId,authContext:{...await authContextForAccount(f.org,reviewer.actorId,{db}),personId:reviewer.personId}};
+    await expect(getWalletCounts(before,query,{db})).rejects.toBeInstanceOf(WalletCountAccessError);
+    const report=()=>getWalletCounts(first,query,{db});
+    const count=async(actual:string)=>({...query,review:(await report()).review,actual,reason:"Cash counted with the original worksheet",
+      varianceAction:"Trace movement against the location receipt",commandId:randomUUID()});
+    const correction=(countId:string)=>({...query,countId,commandId:randomUUID(),counterpartId:f.bank.id,
+      purpose:"Omitted bank movement",reason:"Verified the original signed location receipt"});
+    return {f,first,second,report,count,correction,query};
+  }
+  it("links one authorized correction to the latest count and preserves the original after reversal",async()=>{
+    const {f,first,second,report,count,correction}=await reviewedWallet();
+    await postFinancialTransfer(first,f.input,{db});
+    const original=await count("1499.93");
+    const counts=await Promise.all([recordWalletCount(first,original,{db}),recordWalletCount(first,original,{db})]);
+    expect(counts.map(c=>c.idempotent).sort()).toEqual([false,true]);
+    expect(counts[0].id).toBe(counts[1].id);
+    await expect(recordWalletCount(first,{...original,actual:"1499.94"},{db})).rejects.toBeInstanceOf(WalletCountConflictError);
+    expect(await report()).toMatchObject({balance:"1500.00",rows:[{status:"open",actual:"1499.93",variance:"-0.07",mayCorrect:false}]});
+    const input=correction(counts[0].id);
+    await expect(correctWalletCount(first,input,{db})).rejects.toBeInstanceOf(WalletCountAccessError);
+    const results=await Promise.all([correctWalletCount(second,input,{db}),correctWalletCount(second,input,{db})]);
+    expect(results.map(c=>c.idempotent).sort()).toEqual([false,true]);
+    expect(results[0].id).toBe(results[1].id);
+    expect(await report()).toMatchObject({balance:"1499.93",rows:[{status:"corrected",expected:"1500.00",variance:"-0.07"}]});
+    await expect(correctWalletCount(second,{...input,commandId:randomUUID()},{db})).rejects.toBeInstanceOf(WalletCountConflictError);
+    await voidFinancialTransfer(second,{id:results[0].id,reason:"Source movement superseded by independent review"},{db});
+    expect(await report()).toMatchObject({balance:"1500.00",rows:[{status:"reversed",expected:"1500.00",actual:"1499.93"}]});
+    await withTenant(db,f.org,async tx=>{
+      expect(await tx.posting.count({where:{organizationId:f.org}})).toBe(6);
+      for(const action of ["wallet.reconciliation.recorded","wallet.adjustment.created"])
+        expect(await tx.auditLog.count({where:{organizationId:f.org,action}})).toBe(1);
+    });
+  });
+  it("detects replaced evidence at the same balance and rejects a stale, foreign or revoked review",async()=>{
+    const {f,first,second,report,count,correction,query}=await reviewedWallet();
+    const stale=await count("0.01");
+    const advance=await postFinancialTransfer(first,f.input,{db});
+    await voidFinancialTransfer(first,{id:advance.id,reason:"Cancel the original bank deposit"},{db});
+    await expect(recordWalletCount(first,stale,{db})).rejects.toBeInstanceOf(WalletCountConflictError);
+    const old=await recordWalletCount(first,await count("0.01"),{db});
+    const current=await recordWalletCount(first,await count("0.02"),{db});
+    await expect(correctWalletCount(second,correction(old.id),{db})).rejects.toBeInstanceOf(WalletCountConflictError);
+    await correctWalletCount(second,correction(current.id),{db});
+    expect(await report()).toMatchObject({balance:"0.02",rows:[{status:"corrected"},{status:"changed"}]});
+    await recordWalletCount(first,await count("0.02"),{db});
+    expect((await report()).rows[0].status).toBe("matched");
+    const other=await fixture();
+    await expect(getWalletCounts(first,{...query,accountId:other.wallet.id},{db})).rejects.toBeInstanceOf(WalletCountAccessError);
+    const held=await count("0.02");
+    await withTenant(db,f.org,tx=>tx.rolePermission.deleteMany({where:{organizationId:f.org,roleId:f.role.id,permission:{key:"wallet:reconcile"}}}));
+    await expect(recordWalletCount(first,held,{db})).rejects.toBeInstanceOf(WalletCountAccessError);
+    await expect(report()).rejects.toBeInstanceOf(WalletCountAccessError);
+  });
   it("concurrent normalized retries add one bank-to-wallet advance and one audit",async()=>{
     const f=await fixture(),ctx=await actor(f),result=await Promise.all(Array.from({length:8},(_,index)=>postFinancialTransfer(ctx,{...f.input,amount:index%2?"1500.00":"1500",idempotencyKey:index%2?f.input.idempotencyKey.toUpperCase():f.input.idempotencyKey},{db})));
     expect(new Set(result.map(row=>row.id)).size).toBe(1);expect(result.filter(row=>!row.idempotent)).toHaveLength(1);

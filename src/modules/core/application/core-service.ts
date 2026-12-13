@@ -1,3 +1,4 @@
+import {captureAuthorizationCap, restoreAuthorizationCap} from "@/platform/authz/authorization-cap";
 import { headers } from "next/headers";
 import { CoreRepository } from "@/modules/core/infrastructure/core-repository";
 import {
@@ -15,6 +16,7 @@ import {
   managementAgreementConfigValues,
   managementAgreementAmendmentInputSchema,
   ownerInputSchema,
+  registerPayoutMethodSchema,
   propertyHouseRulesUpdateSchema,
   propertyLifecycleTransitionInputSchema,
   propertyOnboardingHeadlineUpdateSchema,
@@ -38,7 +40,7 @@ import {
   type PropertySummary
 } from "@/modules/core/domain/owner-property";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
-import { authorize, authorizeCollection } from "@/platform/authz/authorize";
+import { authorize, authorizeCollection, scopeType, scopeId, type AuthContext, type Scope } from "@/platform/authz/authorize";
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
 import {CoreAuthorizationError,CoreNotFoundError,CoreValidationError,type CoreActorContext} from "@/modules/core/application/core-access";
@@ -339,6 +341,75 @@ export async function createOwner(
     });
 
     return owner;
+  });
+}
+
+// Discard grants for individual properties and other record types before checking
+// an owner-wide destination. Cross-table identifiers can have the same value.
+function payoutMethodAuthority(auth: AuthContext, ownerId: string): AuthContext {
+  const coversOwner = (scope: Scope) => scopeType(scope) === "organization" ||
+    (scopeType(scope) === "owner" && scopeId(scope) === ownerId);
+  return {...auth, scopes: auth.scopes.filter(coversOwner),
+    assignments: auth.assignments?.filter(grant => coversOwner(grant.scope))};
+}
+
+function payoutMethodChecks(organizationId: string, ownerId: string): CurrentAuthorityCheck[] {
+  const owner = { organizationId, type: "owner", id: ownerId, ownerId };
+  // An owner can use this method across properties. A single property's grant cannot create it.
+  const finance = { organizationId, type: "financial_transaction", ownerId, dataClass: "financial" as const };
+  return [
+    {action: "view", resource: owner, unconditional: true},
+    {action: "edit", resource: owner, unconditional: true},
+    {action: "view", resource: finance, unconditional: true},
+    {action: "create", resource: finance, unconditional: true}
+  ];
+}
+
+export function canRegisterOwnerPayoutMethod(ctx: CoreActorContext, ownerId: string): boolean {
+  try {
+    const authContext = payoutMethodAuthority(ctx.authContext, ownerId);
+    assertAccountAuthorization({...ctx,authContext}, authContext, new Date(),
+      payoutMethodChecks(ctx.organizationId, ownerId), new CoreAuthorizationError());
+    return true;
+  } catch (error) {
+    if (error instanceof CoreAuthorizationError) return false;
+    throw error;
+  }
+}
+
+export async function registerOwnerPayoutMethod(context: CoreActorContext, raw: unknown, deps: CoreServiceDeps = {}) {
+  const parsed = registerPayoutMethodSchema.safeParse(raw);
+  if (!parsed.success) throw new CoreValidationError();
+  const {ownerId} = parsed.data;
+  const ctx = {...context, authContext: payoutMethodAuthority(
+    restoreAuthorizationCap(captureAuthorizationCap(context.authContext)), ownerId)};
+  if (!canRegisterOwnerPayoutMethod(ctx, ownerId)) throw new CoreAuthorizationError();
+  const checks = payoutMethodChecks(ctx.organizationId, ownerId);
+  const meta = await auditMeta(deps);
+
+  return withTenant(db(deps), ctx.organizationId, async tx => {
+    const repository = new CoreRepository(tx, ctx.organizationId);
+    const recheck = async () => {
+      const stored = await authContextForAccountInTransaction(tx, ctx.organizationId, ctx.actorId);
+      assertAccountAuthorization(ctx, payoutMethodAuthority(stored, ownerId), await repository.clock(),
+        checks, new CoreAuthorizationError());
+    };
+    await recheck();
+    await repository.lockOwnerIdentity(ownerId);
+    await recheck();
+    const result = await repository.registerPayoutMethod(parsed.data, ctx.actorId);
+    if (!result) throw new CoreValidationError();
+    if (!result.replay) {
+      await writeAuditEvent(tx, {
+        organizationId: ctx.organizationId, actorId: ctx.actorId,
+        action: "owner.payout_method.registered", resourceType: "owner", resourceId: ownerId,
+        after: { ownerId, payoutMethodId: result.id, isDefault: false },
+        reason: "Registered a separately selectable owner payout destination", propertyScopeId: null,
+        requestId: meta.requestId, ipAddress: meta.ipAddress, occurredAt: await repository.clock()
+      });
+    }
+    await recheck();
+    return result;
   });
 }
 

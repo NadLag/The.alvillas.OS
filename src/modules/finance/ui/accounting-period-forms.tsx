@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useId, useState, useSyncExternalStore, useTransition, type FormEvent } from "react";
+import { useEffect, useId, useState, useTransition, type FormEvent } from "react";
+import { useFinanceFormReady } from "./use-finance-form-ready";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { closeAccountingPeriodSchema, reopenAccountingPeriodSchema } from "../domain/accounting-period";
@@ -8,9 +9,6 @@ import { closeAccountingPeriodAction, reopenAccountingPeriodAction } from "../ap
 type Code = "forbidden" | "conflict" | "validation" | "missingPolicy" | "earlyClose" | "invalidWindow" | "unbalanced" | "timezoneData" | "error";
 type Common = { locale: string; requestKey: string; expectedVersion: number };
 type Props = Common & ({ kind: "close"; month?: string } | { kind: "reopen"; periodId: string; maxSeconds: number });
-const subscribeReady = () => () => {};
-const clientReady = () => true;
-const serverReady = () => false;
 export function AccountingPeriodExpiry({ deadline, serverNow }: { deadline: string; serverNow: string }) {
   const router = useRouter();
   useEffect(() => {
@@ -22,7 +20,7 @@ export function AccountingPeriodExpiry({ deadline, serverNow }: { deadline: stri
 }
 export function AccountingPeriodForm(props: Props) {
   const t = useTranslations("AccountingPeriods"), id = useId(), router = useRouter();
-  const ready = useSyncExternalStore(subscribeReady, clientReady, serverReady);
+  const ready = useFinanceFormReady();
   const [month, setMonth] = useState(props.kind === "close" ? props.month ?? "" : ""), [reason, setReason] = useState("");
   const [duration, setDuration] = useState(""), [error, setError] = useState<Code | null>(null), [pending, startTransition] = useTransition();
   const [requestKey] = useState(props.requestKey);

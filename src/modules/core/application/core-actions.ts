@@ -12,6 +12,7 @@ import {
   PropertyHouseRulesConflictError,
   createManagementAgreement,
   createOwner,
+  registerOwnerPayoutMethod,
   createProperty,
   parseBookingChannelInput,
   parseManagementAgreementAmendmentInput,
@@ -249,6 +250,29 @@ function bookingChannelInput(propertyId: string, formData: FormData) {
     syncEndpointUrl: formValue(formData, "syncEndpointUrl"),
     status: formValue(formData, "status") ?? "ACTIVE"
   };
+}
+
+export async function registerOwnerPayoutMethodAction(
+  locale: string, ownerId: string, commandId: string, _state: CoreFormState, formData: FormData
+): Promise<CoreFormState> {
+  const ctx = await coreActorContextFromSession(await auth());
+  if (!ctx) return { status: "error", messageKey: "unauthorized" };
+  const [method] = optionalPayoutMethods(formData);
+  if (!method || method.isDefault) return { status: "error", messageKey: "validation" };
+  try {
+    await registerOwnerPayoutMethod(ctx, {
+      ownerId, commandId, confirmed: checkboxValue(formData, "verifiedDestination"),
+      method: {
+        label: method.label, accountHolderName: method.accountHolderName, detailsPlaintext: method.detailsPlaintext,
+        methodType: formValue(formData, "payoutMethodType"),
+        countryCode: formValue(formData, "payoutCountryCode"), currency: formValue(formData, "payoutCurrency")
+      }
+    });
+  } catch (error) {
+    return actionErrorState(error);
+  }
+  revalidatePath(`/${safeLocale(locale)}/app/owners/${ownerId}`);
+  return {status: "success"};
 }
 
 export async function createOwnerAction(

@@ -111,6 +111,19 @@ export function presentAuditHistoryRow(
   action: "view" | "export" = "view",
   financialResource?: FinancialAuditResource
 ): AuditHistoryRow {
+  if(row.action==="wallet.reconciliation.recorded" || row.action==="wallet.adjustment.created"){
+    const now=new Date(), organizationId=ctx.organizationId;
+    const wallet={type:"wallet",organizationId,dataClass:"financial" as const};
+    const financial={...wallet,type:"financial_transaction"};
+    const allowed=row.resourceType==="ledger_account" && financialResource?.type==="financial_transaction" &&
+      financialResource.organizationId===organizationId && financialResource.id===row.resourceId &&
+      authorizeOrganizationSource(ctx.authContext,"reconcile",wallet,now) &&
+      [wallet,financial].every(resource=>authorizeOrganizationSource(ctx.authContext,"view",resource,now) &&
+        (action==="view" || authorizeOrganizationSource(ctx.authContext,"export",resource,now)));
+    return present({...ctx.authContext,visibleDataClasses:new Set(allowed?["financial"]:[])},action,
+      {type:auditLogResource,organizationId,propertyId:row.propertyScopeId,data:row},
+      {before:{dataClass:"financial"},after:{dataClass:"financial"},reason:{dataClass:"financial"}},now) as AuditHistoryRow;
+  }
   const inventoryAutomation=row.resourceType==="automation"&&Boolean(row.after&&typeof row.after==="object"&&!Array.isArray(row.after)&&Object.hasOwn(row.after,"inventorySource"));
   if(["laundry_expected_invoice","laundry_expected_invoice_command","laundry_actual_invoice","laundry_actual_invoice_command"].includes(row.resourceType)){
     const now=new Date(),source=financialResource,command=row.resourceType.endsWith("_command"),verbs=["view",action]as const,allowed=["inventory_movement","inventory_item","inventory_location"].every(type=>verbs.every(permission=>authorizeOrganizationSource(ctx.authContext,permission,{type,organizationId:ctx.organizationId,dataClass:"operational"},now)))&&verbs.every(permission=>authorizeOrganizationSource(ctx.authContext,permission,{type:"supplier_invoice",organizationId:ctx.organizationId,dataClass:"financial"},now))&&(command||source?.type===row.resourceType&&source.id===row.resourceId&&source.organizationId===ctx.organizationId&&Boolean(source.sourceRecordId)&&Boolean(source.inventorySources)&&Boolean(source.laundryCostChecks)&&source.inventorySources!.every(original=>verbs.every(permission=>authorizeUnconditionalSource(ctx.authContext,permission,original,now)))&&source.laundryCostChecks!.every(check=>verbs.every(permission=>(check.organizationOnly?authorizeOrganizationSource:check.unconditional?authorizeUnconditionalSource:authorize)(ctx.authContext,permission,check.resource,now))));

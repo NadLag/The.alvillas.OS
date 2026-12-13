@@ -5,7 +5,7 @@ import { useTranslations } from "next-intl";
 import { SkeletonBlock } from "@/design-system/shells";
 import {VarianceFactsView} from "./variance-facts";
 import type { AppLocale } from "@/i18n/routing";
-import { varianceCenterFilterSchema, varianceCenterPageSchema, type VarianceCenterFilter } from "../domain/variance-center";
+import { varianceCenterProviderSchema, varianceCenterFilterSchema, varianceCenterPageSchema, type VarianceCenterFilter } from "../domain/variance-center";
 import { useCompensationRead } from "./use-compensation-read";
 
 export function VarianceCenter({ locale, actorId }: { locale: AppLocale; actorId: string }) {
@@ -19,7 +19,7 @@ export function VarianceCenter({ locale, actorId }: { locale: AppLocale; actorId
   return <div className="resource-form" data-testid="variance-center">
     <section className="resource-form"><h2>{t("browse")}</h2><div className="resource-form">
       <label className="field"><span>{t("source")}</span><select value={filter.provider} onChange={event => change("provider", event.target.value)} data-testid="variance-center-provider">
-        {(["OTA", "BANK", "STAFF", "INVENTORY", "LAUNDRY"] as const).map(provider => <option value={provider} key={provider}>{t(`provider_${provider}`)}</option>)}</select></label>
+        {varianceCenterProviderSchema.options.map(provider => <option value={provider} key={provider}>{t(`provider_${provider}`)}</option>)}</select></label>
       <label className="field"><span>{t("caseStatus")}</span><select value={filter.status} onChange={event => change("status", event.target.value)} data-testid="variance-center-status">
         {(["OPEN", "RESOLVED", "MATCHED", "SOURCE_CHANGED", "ALL"] as const).map(status => <option value={status} key={status}>{status === "ALL" ? t("allStatuses") : t(`status_${status}`)}</option>)}</select></label>
       <label className="field"><span>{t("assignment")}</span><select value={filter.assignment} onChange={event => change("assignment", event.target.value)} data-testid="variance-center-assignment">

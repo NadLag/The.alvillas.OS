@@ -1,3 +1,4 @@
+import {createCollectorWallet,grantCollectorWallet} from "../integration/support/collector-wallet";
 import {formatNumber} from "@/i18n/format";
 import {randomUUID} from "node:crypto";
 import {execFile} from "node:child_process";
@@ -56,5 +57,57 @@ for(const locale of["en","fr","ar"]as const)test("Original transfer, assigned dr
   let lost=false;await page.route(url=>url.pathname.endsWith("/app/finance/transfers"),async route=>{if(!lost&&route.request().method()==="POST"&&route.request().headers()["next-action"]){const response=await route.fetch();if(response.status()!==200){await route.fulfill({response});return;}lost=true;await route.abort("connectionfailed");}else await route.continue();});await form.getByTestId("transfer-submit").click();await expect(page.getByRole("button",{name:copy.FinancialTransfers.recover,exact:true})).toBeVisible();expect(lost).toBe(true);await page.getByRole("button",{name:copy.FinancialTransfers.recover,exact:true}).click();await expect(page.getByTestId("transfer-saved")).toBeVisible();await expect(page.getByTestId("custody-available")).toContainText(formatNumber(locale,"139.87",{minimumFractionDigits:2,maximumFractionDigits:2}));await expect(page.getByTestId("transfer-row").filter({hasText:purpose})).toHaveCount(1);
   await form.getByTestId("transfer-amount").fill("139.87");const remainder="Actual remaining custody handover "+randomUUID();await form.getByTestId("transfer-purpose").fill(remainder);await form.getByTestId("transfer-reason").fill("Hand over only the remaining original custody once");await form.getByTestId("transfer-submit").click();await expect(page.getByTestId("custody-available")).toContainText(formatNumber(locale,"0.00",{minimumFractionDigits:2,maximumFractionDigits:2}));await expect(form.getByTestId("transfer-submit")).toBeDisabled();expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   for(const label of[remainder,purpose]){const row=page.getByTestId("transfer-row").filter({hasText:label});await row.getByRole("textbox").fill("Reverse the actual handover through its immutable native opposite");await row.getByRole("button",{name:copy.FinancialTransfers.void,exact:true}).click();await expect(row.getByTestId("transfer-status")).toHaveText(copy.FinancialTransfers.reversed);}await expect(page.getByTestId("custody-available")).toContainText(formatNumber(locale,"240.00",{minimumFractionDigits:2,maximumFractionDigits:2}));expect(await withTenant(db,f.organizationId,tx=>tx.$queryRaw`SELECT id,xmin::text,md5(to_jsonb(j)::text) AS body FROM financial_transaction j WHERE id=${receipt.transactionId}::uuid`)).toEqual(original);const storage=await privateNativeLeadBrowserStorage(page);for(const value of[f.transfer.pickup,purpose,remainder])expect(storage).not.toContain(value);expect(errors).toEqual([]);
+
+  const wallet = await withTenant(db, f.organizationId, async tx => {
+    await grantCollectorWallet(tx, f.organizationId, account.id, f.personId);
+    return createCollectorWallet(tx, f.organizationId, receipt.collectorPersonId, account.id);
+  });
+  await page.setViewportSize({width:360,height:800});
+  await page.goto("/"+locale+"/app/finance/transfers?cashCollectionId="+receipt.id+"&to="+f.bankId);
+  await expect(form.getByTestId("transfer-amount")).toBeEnabled();
+  await form.getByTestId("transfer-amount").fill("100.13");
+  const deposit = "Actual bank deposit before retention "+randomUUID();
+  await form.getByTestId("transfer-purpose").fill(deposit);
+  await form.getByTestId("transfer-reason").fill("Deposit this portion of the original cash receipt");
+  await form.getByTestId("transfer-submit").click();
+  await expect(page.getByTestId("custody-available")).toContainText(formatNumber(locale,"139.87",{minimumFractionDigits:2,maximumFractionDigits:2}));
+  const search = page.getByTestId("transfer-account-search");
+  await search.locator("input").fill(wallet.account.name);
+  await search.getByRole("button").click();
+  await expect.poll(()=>new URL(page.url()).searchParams.get("q")).toBe(wallet.account.name);
+  await form.getByTestId("transfer-to").selectOption(wallet.account.id);
+  await expect(form.getByTestId("transfer-kind")).toHaveValue("CUSTODY_RETENTION");
+  const consent = form.getByTestId("confirm-retention");
+  await expect(consent).not.toBeChecked();
+  await form.getByTestId("transfer-amount").fill("139.87");
+  const held = "Original driver expense funds "+randomUUID();
+  await form.getByTestId("transfer-purpose").fill(held);
+  await form.getByTestId("transfer-reason").fill("Authorize the original driver to retain the remaining funds for approved expenses");
+  await form.getByTestId("transfer-submit").click();
+  await expect(consent).toBeFocused();
+  await consent.check();
+  expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await form.getByTestId("transfer-submit").click();
+  await expect(page.getByTestId("custody-available")).toContainText(formatNumber(locale,"0.00",{minimumFractionDigits:2,maximumFractionDigits:2}));
+  await expect(form.getByTestId("transfer-submit")).toBeDisabled();
+  const retained = page.getByTestId("transfer-row").filter({hasText:held});
+  await expect(retained).toHaveCount(1);
+  await expect(retained).toContainText(copy.FinancialTransfers.kinds.CUSTODY_RETENTION);
+  const credit = await withTenant(db,f.organizationId,tx=>tx.posting.findMany({where:{organizationId:f.organizationId,ledgerAccountId:wallet.account.id,bucket:"CUSTODY_RETENTION"}}));
+  expect(credit).toHaveLength(1);
+  expect(credit[0].side).toBe("DEBIT");
+  expect(credit[0].amount.toFixed(2)).toBe("139.87");
+  expect(credit[0].dimensions).toMatchObject({custody_collection_id:receipt.id});
+  for(const label of [held,deposit]){
+   const row=page.getByTestId("transfer-row").filter({hasText:label});
+   await row.getByRole("textbox").fill("Record the exact opposite for the original movement");
+   await row.getByRole("button",{name:copy.FinancialTransfers.void,exact:true}).click();
+   await expect(row.getByTestId("transfer-status")).toHaveText(copy.FinancialTransfers.reversed);
+  }
+  await expect(page.getByTestId("custody-available")).toContainText(formatNumber(locale,"240.00",{minimumFractionDigits:2,maximumFractionDigits:2}));
+  const privateState=await privateNativeLeadBrowserStorage(page);
+  for(const value of [held,deposit,wallet.account.name])expect(privateState).not.toContain(value);
+  expect(errors).toEqual([]);
  }finally{await db.$disconnect();}
 });
