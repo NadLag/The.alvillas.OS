@@ -17,6 +17,16 @@ For each quarterly drill, retain the two capture timestamps, the start and accep
 - Confirm backup source, timestamp, PITR window, and expected data-loss window.
 - Production restore must be rehearsed on staging before production execution.
 
+## Isolated time-based recovery
+
+From a clean checkout with dependencies installed, run `npm run rehearse:pitr -- <postgresql-18-bin>` as a user allowed to initialize a disposable PostgreSQL cluster. Supply the absolute path to the PostgreSQL 18 binary directory. The command needs temporary disk space for two local copies and a WAL archive. It accepts no database connection or production credentials.
+
+The drill captures a physical backup of an isolated migrated database, verifies its manifest and replays archived WAL into a separate local instance. Native account and transfer tests supply the fictional history. The target is a server timestamp between two commits. Recovery must pause in read-only mode at that time. Compare the recovered table fingerprints to the target and the source fingerprints to the later state. Save the returned counts, digest and cutoff in the private drill evidence. The command stops its own temporary instances after verification.
+
+If the command fails, use the reported step to check binary versions, disk space, temporary-folder access or the named native test suite. Repeat the drill from fresh local instances. Keep managed PITR, the paired object restore and the recovery objectives open until verified in the authorized provider environment. Local elapsed time measures database replay and verification only.
+
+See the PostgreSQL 18 guides to [continuous archiving and recovery](https://www.postgresql.org/docs/18/continuous-archiving.html) and [recovery targets](https://www.postgresql.org/docs/18/runtime-config-wal.html#RUNTIME-CONFIG-WAL-RECOVERY-TARGET).
+
 ## Staging Rehearsal
 
 Automated local/CI rehearsal:
