@@ -48,6 +48,13 @@ export async function authContextForAccountInTransaction(
     return contextForAccountState(organizationId,userAccountId,await new IdentityRepository(tx, organizationId).authorizationState(userAccountId));
 }
 
+/** Enrollment and grants for an MFA-only operation must come from the same database snapshot. */
+export async function mfaAccountAuthority(tx: TenantTransaction, organizationId: string, userAccountId: string) {
+  const state = await new IdentityRepository(tx, organizationId).authorizationState(userAccountId);
+  if (!state.account || !securityEnrollment(state.account, state.now).secondFactorRequired) return null;
+  return contextForAccountState(organizationId, userAccountId, state);
+}
+
 /** Fresh per-account security and scoped grants, loaded together for a bounded dashboard read. */
 export async function authContextsForAccountsInTransaction(tx:TenantTransaction,organizationId:string,userAccountIds:readonly string[]):Promise<Map<string,AuthContext>>{
   const ids=[...new Set(userAccountIds)];if(!ids.length)return new Map();

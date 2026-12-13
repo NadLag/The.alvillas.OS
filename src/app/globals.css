@@ -2394,6 +2394,10 @@
 }
 /* Reservation calendars keep the date grid inside its own scroll region. */
 .reservation-management-page { grid-template-columns: minmax(0, 1fr); min-inline-size: 0; }
+.guest-privacy-panel { overflow-wrap: anywhere; }
+.guest-privacy-panel :is(article, form, fieldset, .field, button, input, select) { min-inline-size: 0; max-inline-size: 100%; }
+.guest-privacy-panel fieldset { display: grid; gap: 1rem; }
+.guest-privacy-panel button { white-space: normal; min-block-size: 48px; }
 .reservation-management-page > *, .reservation-management-layout > * { min-inline-size: 0; }
 .reservation-calendar-panel { margin-block-end: 24px; min-inline-size: 0; }
 .reservation-filters { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
