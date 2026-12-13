@@ -71,6 +71,11 @@ export type ExpensePolicyDecision = {
   configReferences: ConfigDecisionEvidence[];
 };
 
+export function resolvePropertyApprovalRouting(config: ConfigRuleRepository, propertyId: string, asOf: Date) {
+  return config.resolve({ key: "finance.approval_thresholds", asOf,
+    scopes: [{ scopeType: "organization", scopeId: null }, { scopeType: "property", scopeId: propertyId }] });
+}
+
 export type OwnerPayoutPlanDecision = {
   payout: ConfiguredPayoutPlan;
   payoutRule: ConfigDecisionEvidence;

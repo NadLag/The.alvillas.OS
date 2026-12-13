@@ -7,6 +7,9 @@ import {withTenant} from "@/platform/db/tenant";
 import {Money} from "@/platform/money/money";
 import {authContextForAccount} from "@/platform/authz/account-context";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
+import {EmployeeCompensationRunAccessError} from "@/modules/finance/domain/employee-compensation-run";
+import {EmployeeCompensationClaimRepository} from "@/modules/finance/infrastructure/employee-compensation-claim-repository";
+import {ServiceAllocationSourceRepository} from "@/modules/finance/infrastructure/service-allocation-source-repository";
 import {ServiceAllocationRepository} from "@/modules/finance/infrastructure/service-allocation-repository";
 import {ServiceAllocationPostingRepository} from "@/modules/finance/infrastructure/service-allocation-posting-repository";
 import {FinanceRepository} from "@/modules/finance/infrastructure/finance-repository";
@@ -225,6 +228,67 @@ describe("native exact service allocation journals",()=>{
  });
  it("posts only the independently configured actual tax liability with exact original cent conservation",async()=>{
   const f=await fixture();await withTenant(db,f.org,async tx=>{const rules=new ConfigRuleRepository(tx,f.org);await rules.createVersion({key:"finance.service_allocation",scopeType:"organization",effectiveFrom:new Date("2020-01-01"),createdBy:f.account.id,value:{...fixtures.policy,services:[{...fixtures.policy.services[0],components:[{key:"tax",beneficiary:"TAX",tax_rule_key:"approved_tax",mode:"FIXED",amount:"0.01"},...fixtures.policy.services[0].components]}]},reason:"Actual independently approved nonzero service tax allocation"});await rules.createVersion({key:"finance.tax",scopeType:"organization",effectiveFrom:new Date("2020-01-01"),createdBy:f.account.id,value:{taxes:[{key:"approved_tax",currency:"MAD",amount:"0.01",service_assessment:{basis:"ACTUAL_COLLECTED_GROSS",method:"FIXED",rounding:"HALF_UP_AT_LEDGER_PRECISION"}}]},reason:"Actual independently approved nonzero service tax assessment"});});const admission=await admit(f),before=await financial(f),posted=await recognizeServiceAllocation(f.ctx,command(admission),{db});await withTenant(db,f.org,async tx=>{const row=await new ServiceAllocationPostingRepository(tx,f.org).posting(posted.postingId);expect(row!.transaction.postings).toHaveLength(4);expect(row!.transaction.postings.filter(posting=>posting.bucket==="SERVICE_TAX").map(posting=>({amount:posting.amount.toFixed(2),code:posting.ledgerAccount.code}))).toEqual([{amount:"0.01",code:"SERVICE_TAX_PAYABLE"}]);expect(row!.transaction.postings.filter(posting=>posting.bucket==="OWNER_SERVICES")[0].amount.toFixed(2)).toBe("0.03");});await originalRows(f,before);
+ });
+ it("checks a monthly provider within the service recognition query budget and enforces tenant boundaries",async()=>{
+  const f=await fixture(),provider=await fixtures.employeeProvider(f),ctx=provider.ctx;
+  const binding=await changeServiceProviderBinding(ctx,provider.command,{db});
+  const admission=await admit({...f,ctx},[{componentKey:"provider",bindingId:binding.bindingId}]);
+  const id=await withTenant(db,f.org,async tx=>{
+   const {submissionId}=await tx.employeeCompensationCost.findFirstOrThrow({where:{organizationId:f.org,id:provider.costId}});
+   expect(await new EmployeeCompensationClaimRepository(tx,f.org).inspectionVersion(submissionId)).toBeTruthy();
+   return submissionId;
+  });
+  const other=await fixture();
+  await withTenant(db,other.org,async tx=>{
+   expect(await new EmployeeCompensationClaimRepository(tx,other.org).inspectionVersion(id)).toBeNull();
+   expect(await new ServiceAllocationSourceRepository(tx,other.org).collectionVersion(f.input.collectionId)).toBeNull();
+   expect(await new ServiceAllocationRepository(tx,other.org).authority(admission.sourceId)).toBeNull();
+  });
+  const target=new URL(url!);target.username="alvillas_ops_tests";target.password=target.username;
+  const measured=new PrismaClient({datasourceUrl:target.toString(),log:[{level:"query",emit:"event"}]});
+  let count=0;
+  measured.$on("query",()=>{count++;});
+  try{
+   const posted=await recognizeServiceAllocation(ctx,command(admission),{db:measured});
+   expect(posted.idempotent).toBe(false);
+   expect(count).toBeGreaterThan(0);
+   expect(count).toBeLessThanOrEqual(225);
+  }finally{await measured.$disconnect();}
+ });
+ it("discards the journal after a same-transaction change to the collection property after deferred guards",async()=>{
+  const f=await fixture(),admission=await admit(f),before=await financial(f);
+  const flush=Object.getOwnPropertyDescriptor(ServiceAllocationRepository.prototype,"flushGuards")!.value as ServiceAllocationRepository["flushGuards"];
+  const spy=vi.spyOn(ServiceAllocationRepository.prototype,"flushGuards").mockImplementation(async function(this:ServiceAllocationRepository){
+   await flush.call(this);
+   await this.tx.property.update({where:{id:f.property.id},data:{archivedAt:new Date()}});
+  });
+  try{await expect(recognizeServiceAllocation(f.ctx,command(admission),{db})).rejects.toBeInstanceOf(ServiceAllocationSourceChangedError);}
+  finally{spy.mockRestore();}
+  expect(await financial(f)).toEqual(before);
+  await withTenant(db,f.org,async tx=>{
+   expect(await tx.property.findFirst({where:{id:f.property.id},select:{archivedAt:true}})).toEqual({archivedAt:null});
+   expect(await tx.serviceAllocationPosting.count()).toBe(0);
+   expect(await tx.auditLog.count({where:{action:"service_allocation.recognized"}})).toBe(0);
+  });
+ });
+ it("rechecks salary authority for unchanged monthly tuples after writing the service audit",async()=>{
+  const f=await fixture(),provider=await fixtures.employeeProvider(f),ctx=provider.ctx;
+  const binding=await changeServiceProviderBinding(ctx,provider.command,{db});
+  const admission=await admit({...f,ctx},[{componentKey:"provider",bindingId:binding.bindingId}]);
+  const before=await financial(f),original=auditWriter.writeAuditEvent;
+  const spy=vi.spyOn(auditWriter,"writeAuditEvent").mockImplementation(async(tx,event)=>{
+   await original(tx,event);
+   if(event.action==="service_allocation.recognized")await withTenant(db,f.org,other=>other.rolePermission.deleteMany({
+    where:{organizationId:f.org,roleId:f.role.id,permission:{key:"staff_compensation:view"}}
+   }));
+  });
+  try{await expect(recognizeServiceAllocation(ctx,command(admission),{db})).rejects.toBeInstanceOf(EmployeeCompensationRunAccessError);}
+  finally{spy.mockRestore();}
+  expect(await financial(f)).toEqual(before);
+  await withTenant(db,f.org,async tx=>{
+   expect(await tx.serviceAllocationPosting.count()).toBe(0);
+   expect(await tx.auditLog.count({where:{action:"service_allocation.recognized"}})).toBe(0);
+  });
  });
  it("retains the original employee claim and compensation privacy when recognizing and reversing its service allocation",async()=>{
   const f=await fixture(),provider=await fixtures.employeeProvider(f),ctx=provider.ctx,binding=await changeServiceProviderBinding(ctx,provider.command,{db}),admission=await admit({...f,ctx},[{componentKey:"provider",bindingId:binding.bindingId}]),before=await financial(f),posted=await recognizeServiceAllocation(ctx,command(admission),{db});await withTenant(db,f.org,async tx=>{const row=await new ServiceAllocationPostingRepository(tx,f.org).posting(posted.postingId);expect(row!.transaction.postings.filter(posting=>posting.bucket==="ALVILLAS_SERVICE_REVENUE").map(posting=>posting.amount.toFixed(2))).toEqual(["0.05"]);expect(JSON.stringify(row!.transaction.postings)).not.toContain(provider.costId);expect(JSON.stringify(row!.transaction.postings)).not.toContain(provider.person.id);expect(await tx.employeeCompensationClaim.count()).toBe(1);expect(await tx.employeeCompensationRecognitionLine.count()).toBe(1);});await originalRows(f,before);await reverseServiceAllocation(ctx,{postingId:posted.postingId,expectedPostingVersion:1,idempotencyKey:randomUUID(),reason:"Append actual employee service allocation opposite without rewriting earned cost"},{db});await originalRows(f,before);

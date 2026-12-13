@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
 import { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -10,7 +11,7 @@ import { accountantExportAuthorityChecks } from "@/platform/authz/accountant-exp
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import * as auditWriter from "@/platform/audit/audit-writer";
 import { Money } from "@/platform/money/money";
-import { hashRateLimitKey } from "@/platform/rate-limit/postgres-rate-limiter";
+import { hashRateLimitKey, rateLimitWindowStart } from "@/platform/rate-limit/postgres-rate-limiter";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import { AccountantPostingExportRepository } from "@/modules/finance/infrastructure/accountant-posting-export-repository";
 import { prepareAccountantExport, readAccountantExportEditor } from "@/modules/finance/application/accountant-export-service";
@@ -148,10 +149,22 @@ describe("native complete accountant posting exports", () => {
   });
   it("keeps failed rendering and capacity refusal in the durable admission budget without writing a success audit", async () => {
     const f = await fixture({ requests: 2, maxRows: 1 }), render = vi.fn(() => "attachment");
+    // The limiter uses the PostgreSQL clock and fixed UTC windows. Never
+    // spend the first admission just before the real hourly reset.
+    const clock = () => withTenant(db, f.org, tx => new FinanceRepository(tx, f.org).clock());
+    const now = await clock(), windowSeconds = 3600;
+    const remaining = rateLimitWindowStart(now, windowSeconds).getTime() + windowSeconds * 1000 - now.getTime();
+    if (remaining < 30_000) await wait(remaining + 1);
+    const windowStart = rateLimitWindowStart(await clock(), windowSeconds);
     await expect(prepareAccountantExport(f.ctx, input, render, { db })).rejects.toThrow(AccountantExportCapacityError); expect(render).not.toHaveBeenCalled();
     await expect(prepareAccountantExport(f.ctx, { ...input, kind: "INCOME" }, () => { throw Error("Actual renderer failure"); }, { db })).rejects.toThrow("Actual renderer failure");
     expect(await admissionCount(f)).toBe(2);
     await expect(prepareAccountantExport(f.ctx, input, render, { db })).rejects.toThrow(AccountantExportRateLimitError);
+    expect(render).not.toHaveBeenCalled();
+    expect(await withTenant(db, f.org, tx => tx.rateLimitBucket.findMany({
+      where: { organizationId: f.org, keyHash: hashRateLimitKey("finance.accountant_exports:" + f.account.id) },
+      select: { windowStart: true, windowSeconds: true, count: true }
+    }))).toEqual([{ windowStart, windowSeconds, count: 3 }]);
     expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { resourceType: "accountant_export" } }))).toBe(0);
   });
   it("rechecks held and stored source authority and refuses foreign native property filters", async () => {

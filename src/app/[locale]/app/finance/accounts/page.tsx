@@ -9,7 +9,8 @@ import { financeActorContextFromSession } from "@/modules/finance/application/fi
 import { listPaymentAccounts, PaymentAccountAccessError } from "@/modules/finance/application/payment-account-service";
 import { PaymentAccountForm } from "@/modules/finance/ui/payment-account-form";
 import { getExpenseEditor, ExpenseAccessError } from "@/modules/finance/application/expense-service";
-import { isExpenseFundingAccount } from "@/modules/finance/domain/expense";
+import { expenseFundingWalletResource,isExpenseFundingAccount } from "@/modules/finance/domain/expense";
+import { authorizeUnconditionalSource } from "@/platform/authz/organization-authority";
 
 export const dynamic = "force-dynamic";
 export default async function FinancialAccountsPage({ params, searchParams }: {
@@ -18,6 +19,7 @@ export default async function FinancialAccountsPage({ params, searchParams }: {
   const { locale: value } = await params, locale = safeLocale(value); setRequestLocale(locale);
   const actor = await financeActorContextFromSession(await auth()); if (!actor) redirect(`/${locale}/login`);
   const query = await searchParams, [t,ledgerT] = await Promise.all([getTranslations("FinancialAccounts"),getTranslations("OwnerLedger")]);
+  const counts=await getTranslations("WalletCount");
   let result;
   try {
     result = await listPaymentAccounts(actor, { query: query.q, after: query.after });
@@ -40,6 +42,9 @@ export default async function FinancialAccountsPage({ params, searchParams }: {
       <h2>{t("chart")}</h2><p>{t("separation")}</p>
       {!result.accounts.length ? <p data-testid="payment-account-empty">{t("empty")}</p> : <ul className="resource-list">
         {result.accounts.map(account => {
+          const wallet=expenseFundingWalletResource(actor.organizationId,account,"0");
+          const canCount=wallet && isExpenseFundingAccount(account) && authorizeUnconditionalSource(actor.authContext,"view",wallet,new Date()) &&
+            authorizeUnconditionalSource(actor.authContext,"reconcile",wallet,new Date());
           const group = ["ASSET_LOCATION", "ASSET", "STAFF_WALLET"].includes(account.accountType) ? "location" :
             ["CLAIM_OWNERSHIP", "CLAIM", "LIABILITY"].includes(account.accountType) ? "ownership" : "company";
           return <li className="resource-card" data-testid="payment-account-row" key={account.id}>
@@ -49,6 +54,8 @@ export default async function FinancialAccountsPage({ params, searchParams }: {
               <div><dt>{t("normalSide")}</dt><dd>{t(account.normalSide === "DEBIT" ? "debit" : "credit")}</dd></div>
               <div><dt>{t("status")}</dt><dd>{t(account.archivedAt ? "archived" : "active")}</dd></div>
             </dl>
+            {canCount?<Link className="secondary-button" data-testid="wallet-count-link"
+              href={`/${locale}/app/finance/accounts/${account.id}/reconciliation`}>{counts("title")}</Link>:null}
             {query.propertyId && isExpenseFundingAccount(account) ? <Link className="secondary-button" data-testid="payment-account-use"
               href={`/${locale}/app/properties/${query.propertyId}/expenses/new?fundingAccountId=${account.id}`}>{t("useForExpense")}</Link> : null}
           </li>;

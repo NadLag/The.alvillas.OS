@@ -5,7 +5,8 @@ import {resolve} from "node:path";
 import {readFile} from "node:fs/promises";
 import {z} from "zod";
 import {PrismaClient,Prisma} from "@prisma/client";
-import {beforeAll,afterAll,it,expect} from "vitest";
+import {AutomationRepository} from "@/platform/automation/repository";
+import {beforeAll,afterAll,it,expect,vi} from "vitest";
 import {withTenant,type TenantTransactionRunner} from "@/platform/db/tenant";
 import {authContextForAccount} from "@/platform/authz/account-context";
 import {nativeGuestHubFixture} from "./support/guest-hub-fixture";
@@ -22,8 +23,9 @@ import {fieldStockSnapshots} from "@/platform/inventory/field-stock-snapshot";
 import {inventoryReorderPage} from "@/modules/inventory/application/reorder-service";
 import {InventoryCatalogAccessError} from "@/modules/inventory/domain/catalog-errors";
 import {inventoryReorderSignalSchema} from "@/modules/inventory/domain/reorder-event";
-let admin:PrismaClient,db:PrismaClient;
-beforeAll(async()=>{const url=new URL(process.env.TEST_DATABASE_URL!);if(!["127.0.0.1","localhost"].includes(url.hostname)||!(url.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&url.pathname==="/alvillas_os"))throw Error("Owned native reorder database required");admin=new PrismaClient({datasourceUrl:url.toString()});await provisionIntegrationRole(admin,"alvillas_ops_tests");url.username=url.password="alvillas_ops_tests";db=new PrismaClient({datasourceUrl:url.toString()});});
+import {transactionQueryMeasurement} from "./support/transaction-query-measurement";
+let admin:PrismaClient,db:PrismaClient,measurement:ReturnType<typeof transactionQueryMeasurement>;
+beforeAll(async()=>{const url=new URL(process.env.TEST_DATABASE_URL!);if(!["127.0.0.1","localhost"].includes(url.hostname)||!(url.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&url.pathname==="/alvillas_os"))throw Error("Owned native reorder database required");admin=new PrismaClient({datasourceUrl:url.toString()});await provisionIntegrationRole(admin,"alvillas_ops_tests");url.username=url.password="alvillas_ops_tests";const observed=new PrismaClient({datasourceUrl:url.toString(),log:[{emit:"event",level:"query"}]});measurement=transactionQueryMeasurement(observed);observed.$on("query",event=>measurement.observe(event.query));db=observed;});
 afterAll(async()=>{await db?.$disconnect();await admin?.$disconnect();});
 async function fixture(){
  const f=await nativeGuestHubFixture(admin,db),grants={...f.grants},setup=await withTenant(db,f.organizationId,async tx=>{
@@ -42,6 +44,36 @@ it("uses the original automation engine for exact property and company-location 
  const f=await fixture();for(const location of[f.location,f.store]){const movement=await post(f,{locationId:location.id}),source=await signal(f,movement.groupId);expect(source.parsed).toMatchObject({location:{id:location.id,propertyId:location.propertyId},minimumRule:{id:f.minimum.id},current:"2",suggestedQuantity:"10"});const admitted=await Promise.all([enqueueAutomationEvent(f.organizationId,source.event.id,f.deps),enqueueAutomationEvent(f.organizationId,source.event.id,f.deps)]);expect(admitted[0]).toHaveLength(1);expect(admitted[1]).toEqual(admitted[0]);expect(await Promise.all([trackedExecution(f,admitted[0][0]),executeAutomationRun(f.organizationId,admitted[0][0],f.deps)])).toEqual(["SUCCEEDED","SUCCEEDED"]);}
  const rows=await effects(f);expect(rows).toHaveLength(2);expect(rows.map(row=>row.quantity)).toEqual(["10.00","10.00"]);expect(rows.map(row=>row.propertyId)).toEqual([f.property.id,null]);expect(rows.every(row=>row.itemId===f.item.id)).toBe(true);await withTenant(db,f.organizationId,async tx=>{expect(await tx.automationRun.count({where:{status:"SUCCEEDED"}})).toBe(2);expect(await tx.auditLog.count({where:{action:"inventory.reorder.suggested"}})).toBe(2);expect(await tx.financialTransaction.count()).toBe(0);expect(await tx.inventoryMovement.count()).toBe(2);expect(await tx.configRule.findUniqueOrThrow({where:{id:f.minimum.id}})).toMatchObject({value:{unrelated_extension:{preserve:"Original effective policy extension"}}});});
  await expect(withTenant(db,f.organizationId,tx=>tx.$executeRaw`UPDATE automation_suggestion SET quantity=11 WHERE organization_id=${f.organizationId}::uuid AND id=${rows[0].id}::uuid`)).rejects.toThrow();
+});
+it("executes the original reorder in one bounded transaction with the same immutable inventory effect", async () => {
+ const f=await fixture(),movement=await post(f,{}),source=await signal(f,movement.groupId);
+ const [run]=await enqueueAutomationEvent(f.organizationId,source.event.id,f.deps);
+ const result=await measurement.measure(()=>executeAutomationRun(f.organizationId,run,f.deps));
+ expect(result.value).toBe("SUCCEEDED");
+ expect((await effects(f)).map(row=>row.quantity)).toEqual(["10.00"]);
+ expect(await executeAutomationRun(f.organizationId,run,f.deps)).toBe("SUCCEEDED");
+ expect(await effects(f)).toHaveLength(1);
+ expect(result.count).toBeLessThanOrEqual(70);
+});
+it("discards an in-flight suggestion if the action grant is revoked after insertion", async () => {
+ const f=await fixture(),movement=await post(f,{}),source=await signal(f,movement.groupId);
+ const [run]=await enqueueAutomationEvent(f.organizationId,source.event.id,f.deps);
+ // Retain the original method before spying and invoke it on the actual transaction repository.
+ const insert=Reflect.get(AutomationRepository.prototype,"nativeInventorySuggestion");
+ const observed=vi.spyOn(AutomationRepository.prototype,"nativeInventorySuggestion").mockImplementationOnce(async function(this:AutomationRepository,data){
+  const suggestion=await Reflect.apply(insert,this,[data]);
+  await withTenant(db,f.organizationId,tx=>tx.roleAssignment.update({where:{id:f.grants["issue:create"]},data:{archivedAt:new Date()}}));
+  return suggestion;
+ });
+ try{
+  expect(await executeAutomationRun(f.organizationId,run,f.deps)).toBe("FAILED");
+  expect(observed).toHaveBeenCalledTimes(1);
+  expect(await effects(f)).toEqual([]);
+  await withTenant(db,f.organizationId,async tx=>{
+   expect(await tx.auditLog.count({where:{action:"inventory.reorder.suggested"}})).toBe(0);
+   expect(await tx.automationRun.findFirstOrThrow({where:{id:run}})).toMatchObject({status:"FAILED",errorCode:"automation_forbidden",outputs:[]});
+  });
+ }finally{observed.mockRestore()}
 });
 it("skips an outstanding original signal after real replenishment instead of making an obsolete recommendation",async()=>{
  const f=await fixture(),movement=await post(f,{}),source=await signal(f,movement.groupId),[run]=await enqueueAutomationEvent(f.organizationId,source.event.id,f.deps);await post(f,{quantity:"20"});expect(await executeAutomationRun(f.organizationId,run,f.deps)).toBe("SKIPPED");expect(await effects(f)).toHaveLength(0);

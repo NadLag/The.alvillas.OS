@@ -16,7 +16,8 @@ import { z } from "zod";
 import { provisionIntegrationRole } from "./support/database-role";
 import { withTenant } from "@/platform/db/tenant";
 import { authContextForAccount } from "@/platform/authz/account-context";
-import { encryptSecret } from "@/platform/auth/secret-encryption";
+import {canRegisterOwnerPayoutMethod, registerOwnerPayoutMethod, CoreAuthorizationError, CoreValidationError} from "@/modules/core/application/core-service";
+import { decryptSecret, encryptSecret } from "@/platform/auth/secret-encryption";
 import { ensureStandardIdentitySetup } from "@/modules/identity/application/identity-service";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import { createOwnerPayout, getOwnerPayout, submitOwnerPayout, OwnerPayoutAccessError, OwnerPayoutConflictError } from "@/modules/finance/application/owner-payout-service";
@@ -27,6 +28,11 @@ import { decideApproval, getApproval } from "@/platform/approvals/approval-servi
 import { ApprovalAccessError, ApprovalConflictError } from "@/platform/approvals/approval";
 import { NotificationRepository } from "@/platform/notifications/notification-repository";
 import { scheduleOwnerPayout,payOwnerPayout,reverseOwnerPayout,failOwnerPayout,cancelOwnerPayout } from "@/modules/finance/application/owner-payout-payment-service";
+import { readVarianceWorkflow, readVarianceWorkflowHistory, commandVarianceWorkflow } from "@/modules/finance/application/variance-workflow-service";
+import { readVarianceCenter } from "@/modules/finance/application/variance-center-service";
+import { VarianceCenterAccessError } from "@/modules/finance/domain/variance-center";
+import { VarianceWorkflowConflictError, VarianceWorkflowSourceError } from "@/modules/finance/domain/variance-workflow";
+import { authorizeVarianceSource } from "@/platform/reconciliation/variance-source-authority";
 import { OwnerPayoutConfigurationError } from "@/modules/finance/application/owner-payout-service";
 import { listAuditHistory,exportAuditHistoryCsv } from "@/modules/audit/application/audit-service";
 import { maskedValue } from "@/platform/authz/present";
@@ -196,6 +202,148 @@ describe("native owner payout persistence on real PostgreSQL", () => {
     const review = await getApproval(receiver.actor, original.id, { db }); expect(review.canApprove).toBe(true);
     await decideApproval(receiver.actor, { id: review.id, stageId: review.stageId, decision: "APPROVED", reason: "Approve the retained actual payout source" }, { db });
     expect((await getOwnerPayout(ctx, draft.id, { db })).state).toBe("APPROVED");
+  });
+
+  it("registers one encrypted additional payout method without redirecting prior instructions", async () => {
+    const f = await fixture();
+    const deps = {db, requestId: randomUUID()};
+    const command = {ownerId: f.owner.id, commandId: randomUUID(), confirmed: true, method: {
+      label: "Separate owner instruction", methodType: "BANK_TRANSFER", currency: "mad", countryCode: "ma",
+      accountHolderName: f.owner.displayName, detailsPlaintext: "Private synthetic destination " + randomUUID() + "7403"
+    }};
+    const register = (ctx: typeof f.ctx, input: unknown = command) => registerOwnerPayoutMethod(ctx, input, deps);
+    expect(canRegisterOwnerPayoutMethod(f.ctx, f.owner.id)).toBe(false);
+    await expect(register(f.ctx)).rejects.toBeInstanceOf(CoreAuthorizationError);
+    await withTenant(db, f.org, async tx => {
+      const permissions = await tx.permission.findMany({
+        where: {organizationId: f.org, key: {in: ["owner:view", "owner:edit"]}}
+      });
+      expect(permissions).toHaveLength(2);
+      await tx.rolePermission.createMany({data: permissions.map(permission => ({
+        organizationId: f.org, roleId: f.ownerGrant.roleId, permissionId: permission.id
+      }))});
+    });
+    const ctx = {...f.ctx, authContext: await authContextForAccount(f.org, f.account.id, {db})};
+    expect(canRegisterOwnerPayoutMethod(ctx, f.owner.id)).toBe(true);
+    const denied = {...ctx, authContext: {...ctx.authContext,
+      permissions: new Set([...ctx.authContext.permissions].filter(key => !key.startsWith("financial_transaction:")))}};
+    await expect(register(denied)).rejects.toBeInstanceOf(CoreAuthorizationError);
+    await expect(register({...ctx, organizationId: randomUUID()})).rejects.toBeInstanceOf(CoreAuthorizationError);
+    await expect(register(ctx, {...command, ownerId: f.otherOwner.id})).rejects.toBeInstanceOf(CoreAuthorizationError);
+    await expect(register(ctx, {...command, confirmed: false})).rejects.toBeInstanceOf(CoreValidationError);
+    const original = await createOwnerPayout(ctx, f.input, {db});
+    const accepted = await Promise.all([register(ctx), register(ctx)]);
+    expect(accepted.map(result => result.replay).sort()).toEqual([false,true]);
+    expect(accepted.map(result => result.id)).toEqual([command.commandId, command.commandId]);
+    await expect(register(ctx, {...command, method: {...command.method, detailsPlaintext: "Attempted recipient substitution"}}))
+      .rejects.toBeInstanceOf(CoreValidationError);
+    await expect(register(ctx, {...command, commandId: randomUUID(), method: {...command.method, label: command.method.label.toLowerCase()}}))
+      .rejects.toBeInstanceOf(CoreValidationError);
+    const stored = await withTenant(db, f.org, async tx => ({
+      methods: await tx.ownerPayoutMethod.findMany({where:{organizationId:f.org, ownerId:f.owner.id}}),
+      audit: await tx.auditLog.findMany({where:{organizationId:f.org, action:"owner.payout_method.registered"}}),
+      payout: await tx.ownerPayout.findFirstOrThrow({where:{organizationId:f.org, id:original.id}}),
+      journals: await tx.financialTransaction.count({where:{organizationId:f.org}})
+    }));
+    expect(stored.methods).toHaveLength(2);
+    expect(stored.methods.find(m => m.id === f.method.id)).toEqual(f.method);
+    const added = stored.methods.find(m => m.id === command.commandId)!;
+    expect(added).toMatchObject({currency:"MAD", countryCode:"MA", maskedAccount:"**** 7403", isDefault:false, createdBy:f.account.id});
+    expect(decryptSecret(added.detailsEncrypted)).toBe(command.method.detailsPlaintext);
+    expect(stored.audit).toHaveLength(1);
+    expect(stored.audit[0].after).toEqual({ownerId:f.owner.id, payoutMethodId:command.commandId, isDefault:false});
+    expect(JSON.stringify([stored.audit, accepted, stored.methods])).not.toContain(command.method.detailsPlaintext);
+    expect(stored.payout.payoutMethodId).toBe(f.method.id);
+    expect(stored.journals).toBe(0);
+    const fresh = await createOwnerPayout(ctx, {...f.input, idempotencyKey:randomUUID(), payoutMethodId:command.commandId}, {db});
+    expect(fresh.id).not.toBe(original.id);
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({
+      where:{id:f.ownerGrant.id}, data:{validTo:new Date("2020-01-02")}
+    }));
+    await expect(register(ctx)).rejects.toBeInstanceOf(CoreAuthorizationError);
+  });
+
+  it("follows the approved payout, actual payment and its opposite without granting account access by assignment", async () => {
+    const p = await readyForPayment(undefined, true), { f } = p;
+    const deps = { db, authorizeSource: authorizeVarianceSource }, source = { provider: "OWNER_PAYOUT", id: p.draft.id };
+    const due = await readVarianceWorkflow(p.restricted, { source }, deps);
+    expect(due).toMatchObject({ status: "OPEN", version: "0", facts: {
+      kind: "MONEY", unit: "MONEY:MAD", expected: "500.25", actual: "0.00", variance: "-500.25", currency: "MAD"
+    } });
+    expect(BigInt(due.ageMilliseconds)).toBeGreaterThan(0n);
+    expect(JSON.stringify(due)).not.toContain(f.method.maskedAccount);
+    await expect(readVarianceCenter(p.ctx, { provider: source.provider }, deps)).rejects.toBeInstanceOf(VarianceCenterAccessError);
+    const foreign = await fixture();
+    await expect(readVarianceWorkflow(foreign.ctx, { source }, deps)).rejects.toBeInstanceOf(VarianceWorkflowSourceError);
+    const assign = { intent: { source, version: due.version, sourceFingerprint: due.sourceFingerprint, operation: "ASSIGN",
+      assignedTo: f.account.id, reason: "Investigate this past-due owner payout" }, idempotencyKey: randomUUID() };
+    await expect(commandVarianceWorkflow(p.ctx, assign, deps)).rejects.toBeInstanceOf(VarianceWorkflowSourceError);
+    await withTenant(db, f.org, async tx => {
+      const permissions = await tx.permission.findMany({ where: { organizationId: f.org,
+        key: { in: ["financial_transaction:reconcile", "financial_transaction:assign", "audit_log:view"] } } });
+      expect(permissions).toHaveLength(3);
+      await tx.rolePermission.createMany({ data: permissions.map(permission => ({
+        organizationId: f.org, roleId: f.ownerGrant.roleId, permissionId: permission.id
+      })), skipDuplicates: true });
+    });
+    const actor = { ...p.ctx, authContext: await authContextForAccount(f.org, f.account.id, { db }) };
+    expect(await commandVarianceWorkflow(actor, assign, deps)).toMatchObject({ version: "1", idempotent: false });
+    expect(await commandVarianceWorkflow(actor, assign, deps)).toMatchObject({ version: "1", idempotent: true });
+    const assigned = await readVarianceWorkflow(actor, { source }, deps);
+    expect(assigned.assignedTo).toBe(f.account.id);
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.bankGrant.id }, data: { validTo: new Date("2021-01-01") } }));
+    await expect(readVarianceWorkflow(actor, { source }, deps)).rejects.toBeInstanceOf(VarianceWorkflowSourceError);
+    await expect(readVarianceWorkflowHistory(actor, { source }, deps)).rejects.toBeInstanceOf(VarianceWorkflowSourceError);
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({ where: { id: f.bankGrant.id }, data: { validTo: null } }));
+    const paid = await payOwnerPayout(p.ctx, p.command, { db });
+    const exact = await readVarianceWorkflow(actor, { source }, deps);
+    expect(exact).toMatchObject({ status: "MATCHED", facts: { expected: "500.25", actual: "500.25", variance: "0.00" } });
+    expect(exact.sourceFingerprint).not.toBe(assigned.sourceFingerprint);
+    await expect(commandVarianceWorkflow(actor, { intent: { source, version: assigned.version, sourceFingerprint: assigned.sourceFingerprint,
+      operation: "RESOLVE", action: "Confirm missed payment", reason: "Stale decision after real payment" },
+      idempotencyKey: randomUUID() }, deps)).rejects.toBeInstanceOf(VarianceWorkflowConflictError);
+    await reverseOwnerPayout(p.ctx, { id: p.draft.id, expectedVersion: paid.version, reason: "Original transfer returned by the bank" }, { db });
+    const reversed = await readVarianceWorkflow(actor, { source }, deps);
+    expect(reversed).toMatchObject({ status: "SOURCE_CHANGED", facts: { expected: "500.25", actual: "0.00", variance: "-500.25" } });
+    expect(reversed.sourceFingerprint).not.toBe(exact.sourceFingerprint);
+    await withTenant(db, f.org, async tx => {
+      expect(await tx.varianceWorkflowEvent.count()).toBe(1);
+      expect(await tx.financialTransaction.count()).toBe(3);
+      expect(await tx.posting.count()).toBe(6);
+    });
+  });
+
+  it("only lists due or failed owner commitments, retaining independent review without posting a payment", async () => {
+    const p = await readyForPayment("2098-01-01T09:00:00Z"), { f } = p;
+    const deps = { db, authorizeSource: authorizeVarianceSource }, provider = "OWNER_PAYOUT", source = { provider, id: p.draft.id };
+    await withTenant(db, f.org, async tx => {
+      await tx.roleAssignment.create({ data: { organizationId: f.org, personId: f.ownerGrant.personId, userAccountId: f.account.id,
+        roleId: f.ownerGrant.roleId, scopeType: "organization", validFrom: new Date("2020-01-01") } });
+      const permission = await tx.permission.findFirstOrThrow({ where: { organizationId: f.org, key: "financial_transaction:reconcile" } });
+      await tx.rolePermission.create({ data: { organizationId: f.org, roleId: f.ownerGrant.roleId, permissionId: permission.id } });
+    });
+    const actor = { ...p.ctx, authContext: await authContextForAccount(f.org, f.account.id, { db }) };
+    expect((await readVarianceCenter(actor, { provider, status: "ALL" }, deps)).items).toEqual([]);
+    await expect(readVarianceWorkflow(actor, { source }, deps)).rejects.toBeInstanceOf(VarianceWorkflowSourceError);
+    const reason = "Dedicated transfer failed before its planned execution date";
+    await failOwnerPayout(p.ctx, { id: p.draft.id, expectedVersion: p.scheduled.version, reason }, { db });
+    const page = await readVarianceCenter(actor, { provider }, deps);
+    expect(page.items).toHaveLength(1);
+    const { detail } = page.items[0];
+    expect(detail).toMatchObject({ source, status: "OPEN", reason, facts: { expected: "500.25", actual: "0.00", variance: "-500.25" } });
+    await commandVarianceWorkflow(actor, { intent: { source, version: detail.version, sourceFingerprint: detail.sourceFingerprint,
+      operation: "RESOLVE", action: "Keep the transfer failed and review the beneficiary separately",
+      reason: "Failure confirmed by the receiving bank" }, idempotencyKey: randomUUID() }, deps);
+    expect((await readVarianceCenter(actor, { provider }, deps)).items).toEqual([]);
+    const resolved = await readVarianceCenter(actor, { provider, status: "RESOLVED" }, deps);
+    expect(resolved.items[0].detail).toMatchObject({ resolvedBy: f.account.id, facts: { actual: "0.00" } });
+    const resolvedAt = resolved.items[0].detail.resolvedAt;
+    expect(typeof resolvedAt).toBe("string");
+    expect(new Date(resolvedAt ?? "").toISOString()).toBe(resolvedAt);
+    await withTenant(db, f.org, async tx => {
+      expect(await tx.financialTransaction.count()).toBe(1);
+      expect(await tx.ownerPayout.findFirstOrThrow({ where: { id: source.id } })).toMatchObject({ state: "FAILED", transactionId: null });
+    });
   });
 
   it("stores exact draft cents and attributed reads without creating a payment or disclosing bank secrets", async () => {
@@ -479,6 +627,45 @@ describe("native owner payout persistence on real PostgreSQL", () => {
     const payContext=await paymentGrant(f);
     await expect(payOwnerPayout(payContext,{id:draft.id,expectedVersion:3,paymentReference:"Rejected payout must never pay",reason:"Attempt rejected source payment"},{db})).rejects.toBeInstanceOf(OwnerPayoutConflictError);
     expect(await closing(f)).toBe("10000.00");expect(await closing(f,true)).toBe("777.77");
+  });
+
+  async function requireOwnerApproval(f: Fixture) {
+    return withTenant(db, f.org, async tx => {
+      const agreement = await tx.managementAgreement.create({ data: { organizationId: f.org, propertyId: f.property.id,
+        reference: "Owner payout requiring independent approval", status: "ACTIVE", effectiveFrom: new Date("2020-02-01") } });
+      return new ConfigRuleRepository(tx, f.org).createVersion({ key: "finance.approval_thresholds", scopeType: "agreement", scopeId: agreement.id,
+        effectiveFrom: new Date("2020-02-01"), value: { thresholds: [{ key: "owner_approval", amount: "100.00", currency: "MAD", requires_approval_from: ["owner"] }] },
+        reason: "Apply the original agreement threshold separately from routing" });
+    });
+  }
+
+  it("retains the draft and all funds when the agreement requires an owner but no owner route is configured", async () => {
+    const f = await fixture(), ctx = await submissionPolicy(f);
+    await requireOwnerApproval(f);
+    const draft = await createOwnerPayout(ctx, { ...f.input, amount: "500.25" }, { db });
+    const read = () => withTenant(db, f.org, tx => tx.ownerPayout.findUniqueOrThrow({ where: { id: draft.id } }));
+    const original = await read();
+    expect(original.state).toBe("DRAFT");
+    await expect(submitOwnerPayout(ctx, { id: draft.id, expectedVersion: 1, reason: "An approval cannot be skipped without a destination" }, { db }))
+      .rejects.toBeInstanceOf(OwnerPayoutPolicyUnavailableError);
+    expect(await read()).toEqual(original);
+    expect(await closing(f)).toBe("10000.00");
+  });
+
+  it("routes agreement payout approval to the independently configured property approver", async () => {
+    const f = await fixture(), owner = await reviewer(f);
+    const ctx = await submissionPolicy(f, { payout: { cadence: "OTA_SPLIT_EXPECTED_SETTLEMENT", hold_days: 0 },
+      approval: { thresholds: [], routing: { owner: { people: [owner.person.id], roles: [], assigned: false, channels: ["in_app"] } } } });
+    const agreementRule = await requireOwnerApproval(f);
+    const draft = await createOwnerPayout(ctx, { ...f.input, amount: "500.25", expectedSettlementAt: "2020-03-01T09:00:00.000Z" }, { db });
+    const submitted = await submitOwnerPayout(ctx, { id: draft.id, expectedVersion: 1, reason: "Request the required owner approval for this payout" }, { db });
+    expect(submitted.state).toBe("PENDING_APPROVAL");
+    const approval = await getApproval(owner.actor, submitted.approvalId!, { db });
+    await decideApproval(owner.actor, { id: submitted.approvalId!, stageId: approval.stageId, decision: "APPROVED", reason: "The scoped owner verified the requested transfer" }, { db });
+    const stored = await withTenant(db, f.org, tx => tx.ownerPayout.findUniqueOrThrow({ where: { id: draft.id } }));
+    expect(stored.state).toBe("APPROVED");
+    expect(stored.transactionId).toBeNull();
+    expect(stored.policySnapshot).toMatchObject({ approvalRule: { config_rule_id: agreementRule.id }, approvalRoutingRule: { config_rule_scope_type: "property", config_rule_scope_id: f.property.id } });
   });
 
   it("records concurrent payment retries once and reverses exact postings without changing original journals or owner balances",async()=>{

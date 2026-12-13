@@ -27,9 +27,32 @@ type TransitionFields = {
   failureReason?: string;
 };
 
+const varianceJournal = {
+  id: true, organizationId: true, occurredAt: true, createdBy: true, sealed: true, reference: true, reversesTransactionId: true,
+  postings: { select: { id: true, organizationId: true, ledgerAccountId: true, side: true, bucket: true,
+    amount: true, currency: true, dimensions: true } }
+} satisfies Prisma.FinancialTransactionSelect;
+
 export class OwnerPayoutRepository {
   constructor(private readonly tx: TenantTransaction, private readonly organizationId: string) {}
 
+  varianceSource(id: string) {
+    return this.tx.ownerPayout.findFirst({
+      where: { organizationId: this.organizationId, id },
+      select: {
+        id: true, organizationId: true, version: true, state: true, createdBy: true, createdAt: true,
+        propertyId: true, ownerId: true, reservationId: true, fundingAccountId: true, amount: true, currency: true,
+        scheduledFor: true, approvedAt: true, paidAt: true, policySnapshot: true, methodSnapshotHash: true,
+        purpose: true, failureReason: true, transactionId: true, reversalTransactionId: true,
+        property: { select: { cityId: true, regionId: true } },
+        transaction: { select: { ...varianceJournal, reversedByTransactions: { select: { id: true } } } },
+        reversalTransaction: { select: varianceJournal }
+      }
+    });
+  }
+  async hasVersion(id: string, version: number) {
+    return !!await this.tx.ownerPayout.findFirst({ where: { organizationId: this.organizationId, id, version }, select: { id: true } });
+  }
   find(id: string) { return this.tx.ownerPayout.findFirst({ where: { organizationId: this.organizationId, id }, include }); }
   byKey(idempotencyKey: string) { return this.tx.ownerPayout.findUnique({ where: { organizationId_idempotencyKey: { organizationId: this.organizationId, idempotencyKey } }, include }); }
   method(id: string) { return this.tx.ownerPayoutMethod.findFirst({ where: { organizationId: this.organizationId, id } }); }

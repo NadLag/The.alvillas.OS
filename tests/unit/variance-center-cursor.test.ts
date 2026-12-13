@@ -10,6 +10,14 @@ const now = new Date("2031-05-01T12:00:00.000Z"), filter = varianceCenterFilterS
 const after = { id: randomUUID(), at: "2031-04-30T11:22:33.123456Z" }, env: NodeJS.ProcessEnv = { NODE_ENV: "test", ENCRYPTION_KEYS: "local:" + Buffer.alloc(32, 0x37).toString("base64") };
 const token = () => encodeVarianceCenterCursor(ctx, ctx.authContext, filter, after, now, env);
 describe("private native variance continuation", () => {
+  it("binds an owner payment continuation to its provider and selected status", () => {
+    const filter = varianceCenterFilterSchema.parse({ provider: "OWNER_PAYOUT", status: "SOURCE_CHANGED" });
+    const cursor = encodeVarianceCenterCursor(ctx, ctx.authContext, filter, after, now, env);
+    expect(decodeVarianceCenterCursor(cursor, ctx, ctx.authContext, filter, now, env)).toEqual(after);
+    for (const other of [{ ...filter, provider: "BANK" as const }, { ...filter, status: "OPEN" as const }]) {
+      expect(() => decodeVarianceCenterCursor(cursor, ctx, ctx.authContext, other, now, env)).toThrow(VarianceCenterCursorError);
+    }
+  });
   it("retains exact source microseconds in a randomized authenticated envelope", () => {
     const first = token(), second = token(); expect(first).not.toBe(second); expect(first).not.toContain(after.id);
     expect(decodeVarianceCenterCursor(first, ctx, ctx.authContext, filter, now, env)).toEqual(after);

@@ -45,7 +45,8 @@ describe("native tax interfaces over original versioned policy", () => {
       categories: [f.value.taxes[0].tax_hook.category], rules: [{ reference: { policyRuleId: f.policy.id, contextIndex: 0 } }] });
     expect(await snapshot(f)).toEqual(before);
     const logs = await withTenant(db, f.org, tx => tx.auditLog.findMany({ where: { resourceType: "tax_policy_hook" } }));
-    expect(logs).toHaveLength(1); expect(logs[0]).toMatchObject({ actorId: f.account.id, action: "finance.tax_hooks.read", resourceId: f.policy.id });
+    expect(logs).toHaveLength(1); expect(logs[0]).toMatchObject({ actorId: f.account.id, action: "finance.tax_hooks.read", resourceId: f.policy.id,
+      propertyScopeId: f.property.id });
     expect(logs[0].after).toMatchObject({ policyRuleId: f.policy.id, policyVersion: f.policy.version, matchedRules: 1, status: "MATCHED" });
     expect(JSON.stringify(logs[0].after)).not.toContain("rate_bps");
   });
@@ -57,6 +58,16 @@ describe("native tax interfaces over original versioned policy", () => {
     expect(transaction).toMatchObject({ status: "MATCHED", rules: [{ reference: { contextIndex: 2 } }], assessedLiability: null });
     expect(await readTaxHooks(f.ctx, { kind: "TRANSACTION", propertyId: f.property.id, transactionType: "fixture_transaction", occurredAt }, { db }))
       .toMatchObject({ status: "NO_MATCH", rates: [], rules: [], assessedLiability: null });
+    const scoped = await listAuditHistory(f.ctx, { resourceType: "tax_policy_hook", propertyScopeId: f.property.id }, { db });
+    expect(scoped.rows).toHaveLength(2);
+    expect(scoped.rows.map(row => row.propertyScopeId)).toEqual([f.property.id, f.property.id]);
+    expect(scoped.rows.map(row => row.after)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ status: "MATCHED", context: { kind: "SERVICE", propertyId: f.property.id, serviceKey: "fixture_service", occurredAt } }),
+      expect.objectContaining({ status: "NO_MATCH", context: { kind: "TRANSACTION", propertyId: f.property.id, transactionType: "fixture_transaction", occurredAt } })
+    ]));
+    const company = await withTenant(db, f.org, tx => tx.auditLog.findMany({ where: { resourceType: "tax_policy_hook", propertyScopeId: null } }));
+    expect(company).toHaveLength(1);
+    expect(company[0].after).toMatchObject({ context: { kind: "TRANSACTION", propertyId: null } });
     await version(f, { taxes: [{ key: "legacy_configured_tax", rate_bps: 725, currency: "MAD" }] });
     expect(await readTaxHooks(f.ctx, target(f), { db })).toMatchObject({ status: "DEFERRED", deferredTaxKeys: ["legacy_configured_tax"], assessedLiability: null });
     expect(await readTaxHooks(f.ctx, target(f, "2019-12-31T23:59:59Z"), { db })).toMatchObject({ status: "NO_POLICY", source: null, assessedLiability: null });

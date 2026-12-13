@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useTranslations } from "next-intl";
+import { DirectPayoutReceipt } from "./direct-payout-receipt";
 import { ZodError } from "zod";
 import type { AppLocale } from "@/i18n/routing";
 import { formatCurrencyAmount } from "@/i18n/format";
@@ -130,6 +131,8 @@ export function FinancialAttachmentsWorkspace({ locale, initialTransactionId = "
         {!history.items.length ? <p role="status">{t("empty")}</p> : <ul className="owner-ledger-lines" data-testid="attachment-history">{history.items.map(row => <li className="resource-card" key={row.id} data-testid="attachment-history-item">
           <h3 dir="auto">{row.fileName}</h3><p>{t("version", { version: row.version })} · {t(`kinds.${row.kind}`)} · {t(row.supersededById ? "superseded" : "current")}</p>
           <p>{t("atUtc", { value: timestamp(row.createdAt) })}</p><p dir="auto">{row.reason}</p>
+          {history.transaction.reference.startsWith("PAYOUT:") && !history.transaction.reference.endsWith(":VOID") &&
+            row.kind === "RECEIPT" && !row.supersededById && <DirectPayoutReceipt file={row} disabled={busy || blocked} />}
           <div className="button-row"><button type="button" className="secondary-button" disabled={busy || blocked} onClick={() => { void download(row); }}>{t("download")}</button>
             {!row.supersededById ? <button type="button" className="secondary-button" disabled={busy || blocked} onClick={() => { setSupersedes(row); setKind(row.kind); setReason(""); clearFile(); picker.current?.focus(); }}>{t("replace")}</button> : null}</div>
         </li>)}</ul>}{history.next ? <button type="button" className="secondary-button" disabled={busy || blocked} onClick={() => { void more("history"); }}>{t("moreHistory")}</button> : null}

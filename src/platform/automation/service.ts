@@ -48,7 +48,7 @@ import {
 import { AutomationRepository, json } from "./repository";
 import { logger } from "@/platform/observability/logger";
 import { captureException } from "@/platform/observability/sentry";
-import {inventoryReorderAuthorityInTransaction,lockInventoryReorderSourceInTransaction} from "@/modules/inventory/application/reorder-access";
+import {inventoryReorderAuthorityInTransaction,lockInventoryReorderSourceInTransaction,recheckInventoryReorderAccess} from "@/modules/inventory/application/reorder-access";
 import {inventoryReorderSignalSchema} from "@/modules/inventory/domain/reorder-event";
 import {InventoryReorderRepository} from "@/modules/inventory/infrastructure/reorder-repository";
 import {InventoryCatalogAccessError} from "@/modules/inventory/domain/catalog-errors";
@@ -486,7 +486,7 @@ async function perform(
     });
     producedIds = [row.id];
   }
-  if (ctx.invoice||ctx.inventorySource||ctx.inventoryCountSource) await authorizeEvaluation(actor, ctx, repo.tx);
+  if (ctx.invoice||ctx.inventorySource||ctx.inventoryCountSource) await authorizeEvaluation(actor, ctx, repo.tx, action.type === "reorder_suggestion");
   await audit(
     repo,
     actor,
@@ -497,17 +497,20 @@ async function perform(
     "Configured automation action",
     requestId,
   );
-  if (ctx.invoice||ctx.inventorySource||ctx.inventoryCountSource) await authorizeEvaluation(actor, ctx, repo.tx);
+  if (ctx.invoice||ctx.inventorySource||ctx.inventoryCountSource) await authorizeEvaluation(actor, ctx, repo.tx, action.type === "reorder_suggestion");
   return { key: action.key, ...plan, producedIds };
 }
 
-async function authorizeEvaluation(actor: AutomationActor, ctx: Context, tx: TenantTransaction) {
+async function authorizeEvaluation(actor: AutomationActor, ctx: Context, tx: TenantTransaction, wroteReorder = false) {
   if(ctx.inventoryCountSource){try{const source=await authorizeInventoryCountEventSource(actor,tx,ctx.inventoryCountSource);await recheckAccountAuthorization(actor,tx,source.now,[{action:"configure",resource:{...resource(actor,ctx.property),dataClass:"operational"},...ctx.property?{unconditional:true}:{organizationOnly:true}},...inventoryReorderConfigChecks(actor.organizationId,ctx.property,ctx.evaluation.configs)],new AutomationAccessError());}catch(error){if(error instanceof InventoryCatalogAccessError)throw new AutomationAccessError();throw error;}}
   if(ctx.inventorySource){
     try{
-      const source=await inventoryReorderAuthorityInTransaction(actor,tx,ctx.inventorySource);
-      await recheckAccountAuthorization(actor,tx,source.now,[{action:"configure",resource:{...resource(actor,ctx.property),dataClass:"operational"},...ctx.property?{unconditional:true}:{organizationOnly:true}}],new AutomationAccessError());
-      await recheckAccountAuthorization(actor,tx,source.now,inventoryReorderConfigChecks(actor.organizationId,ctx.property,ctx.evaluation.configs),new AutomationAccessError());
+      await recheckInventoryReorderAccess(actor,tx,ctx.inventorySource,ctx.property,[
+        {action:"configure",resource:{...resource(actor,ctx.property),dataClass:"operational"},...ctx.property?{unconditional:true}:{organizationOnly:true}},
+        ...inventoryReorderConfigChecks(actor.organizationId,ctx.property,ctx.evaluation.configs),
+        ...(wroteReorder ? [{ action:"create" as const, resource:{...resource(actor,ctx.property,"issue"),dataClass:"operational" as const},
+          ...ctx.property?{unconditional:true}:{organizationOnly:true} }] : [])
+      ]);
     }catch(error){if(error instanceof InventoryCatalogAccessError)throw new AutomationAccessError();throw error;}
   }
   if (ctx.invoice) {
@@ -873,7 +876,8 @@ export async function executeAutomationRun(
           );
       }
       const status = matched ? "SUCCEEDED" : "SKIPPED";
-      if (ctx.invoice||ctx.inventorySource||ctx.inventoryCountSource) await authorizeEvaluation(actor, ctx, repo.tx);
+      const wroteReorder = matched && rule.actions.some(action => action.type === "reorder_suggestion");
+      if (ctx.invoice||ctx.inventorySource||ctx.inventoryCountSource) await authorizeEvaluation(actor, ctx, repo.tx, wroteReorder);
       await repo.update(run.id, {
         status,
         attemptCount: { increment: 1 },
@@ -904,7 +908,7 @@ export async function executeAutomationRun(
         "Automation evaluation completed",
         requestId,
       );
-      if (ctx.invoice||ctx.inventorySource||ctx.inventoryCountSource) await authorizeEvaluation(actor, ctx, repo.tx);
+      if (ctx.invoice||ctx.inventorySource||ctx.inventoryCountSource) await authorizeEvaluation(actor, ctx, repo.tx, wroteReorder);
       await repo.release();
       return status;
     } catch (error) {

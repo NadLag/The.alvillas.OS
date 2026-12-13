@@ -1,3 +1,4 @@
+import { Money } from "@/platform/money/money";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { Prisma,PrismaClient } from "@prisma/client";
@@ -55,6 +56,55 @@ describe("derived owner ledger on real PostgreSQL",()=>{
     execFileSync(process.execPath,["node_modules/prisma/build/index.js","migrate","deploy"],{env:{...process.env,DATABASE_URL:url},stdio:"pipe"});admin=new PrismaClient({datasourceUrl:url});await provisionIntegrationRole(admin,"alvillas_ops_tests");const scoped=new URL(url);scoped.username="alvillas_ops_tests";scoped.password="alvillas_ops_tests";db=new PrismaClient({datasourceUrl:scoped.toString()});
   });
   afterAll(async()=>{await db?.$disconnect();await admin?.$disconnect()});
+  it("keeps collection locations, remittances and period totals scoped to one authorized villa on every page",async()=>{
+    const f=await fixture(),property=f.properties[0],{ctx,grant}=await reader(f,"property",property.id);
+    const request={ownerId:f.owner.id,propertyId:property.id,...day,fundsPage:"1"};
+    const at="2026-03-08T07:00:00Z";
+    const stay=await withTenant(db,f.org,tx=>tx.reservation.create({data:{
+      organizationId:f.org,propertyId:property.id,reference:"COLLECTION-"+randomUUID(),source:"DIRECT",
+      guestName:"Private unrelated guest",checkIn:new Date("2026-03-08"),checkOut:new Date("2026-03-09"),nights:1,idempotencyKey:randomUUID()
+    }}));
+    const source={owner_id:f.owner.id,property_id:property.id,reservation_id:stay.id};
+    const deposit=Money.of("0.03","MAD"),payment=Money.of("0.11","MAD");
+    for(let i=0;i<41;i++){
+      await withTenant(db,f.org,tx=>new FinanceRepository(tx,f.org).createFinancialTransaction({
+        reference:"COLLECTION:"+randomUUID(),occurredAt:new Date(at),description:"Original booking receipt",createdBy:f.account.id,idempotencyKey:randomUUID(),postings:[
+          {ledgerAccountId:f.bank.id,side:"DEBIT",amount:deposit,bucket:"OWNER_REVENUE",dimensions:{...source,posting_kind:"accommodation_revenue_received"}},
+          {ledgerAccountId:f.claim.id,side:"CREDIT",amount:deposit,bucket:"OWNER_REVENUE",dimensions:{...source,posting_kind:"owner_accommodation_revenue"}}
+        ]
+      }));
+    }
+    const payout={...source,payout_id:randomUUID(),source:"OWNER_PAYOUT"};
+    await withTenant(db,f.org,tx=>new FinanceRepository(tx,f.org).createFinancialTransaction({
+      reference:"REMITTANCE:"+randomUUID(),occurredAt:new Date("2026-03-09T05:59:59Z"),description:"Owner remittance",createdBy:f.account.id,idempotencyKey:randomUUID(),postings:[
+        {ledgerAccountId:f.bank.id,side:"CREDIT",amount:payment,bucket:"PAYOUT_PAYMENT",dimensions:payout},
+        {ledgerAccountId:f.claim.id,side:"DEBIT",amount:payment,bucket:"PAYOUT",dimensions:payout}
+      ]
+    }));
+    await journal(f,at,"0.09",{side:"DEBIT",bucket:"COMMISSION"});
+    await journal(f,at,"55",{propertyId:f.properties[1].id});
+    await journal(f,at,"67",{currency:"EUR"});
+    await journal(f,"2026-03-09T06:00:00Z","90");
+    const first=await getOwnerLedger(ctx,request,{db}),second=await getOwnerLedger(ctx,{...request,fundsPage:"2"},{db});
+    for(const page of [first,second]){
+      expect(page.closingBalance).toBe("1.03");
+      expect(page.funds).toMatchObject({allocated:"1.23",charges:"0.09",payments:"0.11",heldFieldCash:null,collected:[{rail:"BOOKING_RECEIPT",amount:"1.23"}]});
+      for(const secret of [stay.guestName,f.bank.id,f.bank.name,f.bank.code,payout.payout_id])expect(JSON.stringify(page.funds)).not.toContain(secret);
+    }
+    expect(first.funds?.movements).toHaveLength(40);expect(first.funds?.more).toBe(true);
+    expect(second.funds?.movements).toHaveLength(2);expect(second.funds?.more).toBe(false);
+    const rows=[...first.funds!.movements,...second.funds!.movements];
+    expect(new Set(rows.map(row=>row.id)).size).toBe(42);
+    expect(rows[0]).toMatchObject({rail:"ALVILLAS_PAYOUT",reservationReference:null,amount:"0.11",location:"OTHER"});
+    expect(rows.slice(1).every(row=>row.rail==="BOOKING_RECEIPT"&&row.reservationReference===stay.reference&&row.location==="OTHER")).toBe(true);
+    await expect(getOwnerLedger(ctx,{...request,propertyId:f.properties[1].id},{db})).rejects.toBeInstanceOf(OwnerLedgerAccessError);
+    await expect(getOwnerLedger(ctx,{...request,propertyId:undefined},{db})).rejects.toThrow();
+    await expect(getOwnerLedger(ctx,{...request,after:rows[0].id},{db})).rejects.toThrow();
+    await expect(getOwnerLedger(ctx,{...request,fundsPage:"0"},{db})).rejects.toThrow();
+    await withTenant(db,f.org,tx=>tx.roleAssignment.update({where:{id:grant.id},data:{validTo:new Date("2020-01-02")}}));
+    await expect(getOwnerLedger(ctx,request,{db})).rejects.toBeInstanceOf(OwnerLedgerAccessError);
+    expect(await withTenant(db,f.org,tx=>tx.auditLog.count({where:{action:"finance.owner_ledger.viewed",propertyScopeId:property.id}}))).toBe(2);
+  });
   it("derives opening, credits, debits, buckets and closing across the exact 23-hour DST day",async()=>{
     const f=await fixture(),{ctx}=await reader(f);
     await journal(f,"2026-03-08T06:59:59.999999Z","8000");await journal(f,"2026-03-08T07:00:00Z","500");

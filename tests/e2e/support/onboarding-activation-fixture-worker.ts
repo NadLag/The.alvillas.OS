@@ -22,11 +22,17 @@ import {verifyDigestReceipt} from "@/platform/email/digest-receipt";
 import {recordDigestReceipt} from "@/platform/notifications/digest-service";
 import {nativeOnboardingActivationPreparedEffectsFixture} from "../../integration/support/onboarding-activation-effects-fixture";
 import {nativeOnboardingActivationFixture} from "../../integration/support/onboarding-activation-fixture";
+import {authContextForAccount} from "@/platform/authz/account-context";
+import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
+import {prepareNativeOwnerPackageForReview} from "../../integration/support/onboarding-owner-package-fixture";
+import {onboardingReceiptSchema} from "@/modules/onboarding/domain/onboarding-contract";
 import {documentFixtureObjects} from "./document-fixture-objects";
 
 const common={organizationId:z.uuid(),accountId:z.uuid(),origin:z.url(),output:z.string().min(1)},input=z.discriminatedUnion("mode",[
  z.object({...common,mode:z.literal("prepare")}).strict(),
  z.object({...common,mode:z.literal("prepareApproval"),effectOrder:onboardingActivationEffectOrderSchema}).strict(),
+ z.object({...common,mode:z.literal("prepareExistingReview"),sessionId:z.uuid(),reviewRevisionId:z.uuid()}).strict(),
+ z.object({...common,mode:z.literal("workflows"),sessionId:z.uuid(),idempotencyKey:z.uuid()}).strict(),
  z.object({...common,mode:z.literal("throughDocuments"),sessionId:z.uuid(),idempotencyKey:z.uuid()}).strict(),
  z.object({...common,mode:z.literal("awaitDelivery"),sessionId:z.uuid(),idempotencyKey:z.uuid(),outboxEventId:z.uuid()}).strict(),
  z.object({...common,mode:z.literal("complete"),sessionId:z.uuid(),idempotencyKey:z.uuid(),outboxEventId:z.uuid().optional()}).strict(),
@@ -41,6 +47,15 @@ async function acknowledgeEmail(){
 async function originalDelivery(){return withTenant(db,input.organizationId,async tx=>{const delivery=await tx.ownerOnboardingDelivery.findFirstOrThrow({where:{propertyId:run!.propertyId}});return tx.notificationDelivery.findFirstOrThrow({where:{eventId:delivery.outboxEventId}});});}
 async function confirmSignedDelivery(){const accepted=await originalDelivery();if(accepted.status==="DELIVERED")return;assert(accepted.providerId);const secret="whsec_"+randomBytes(32).toString("base64"),id="msg_"+randomUUID(),now=new Date(),body=JSON.stringify({type:"email.delivered",created_at:now.toISOString(),data:{email_id:accepted.providerId,tags:{template:"onboarding_owner_package",organization_id:input.organizationId,delivery_id:accepted.id}}}),receipt=verifyDigestReceipt(body,new Headers({"svix-id":id,"svix-timestamp":String(Math.floor(now.getTime()/1000)),"svix-signature":new Webhook(secret).sign(id,now,body)}),secret);assert.equal(await recordDigestReceipt(receipt,{db}),true);}
 let run:Awaited<ReturnType<OnboardingActivationRepository["byNonce"]>>;
+async function readActivation(sessionId:string,idempotencyKey:string){
+ return withTenant(db,input.organizationId,async tx=>{
+  const selected=await new OnboardingActivationRepository(tx,input.organizationId).byNonce(idempotencyKey);
+  assert(selected&&selected.sessionId===sessionId&&selected.createdBy===input.accountId);
+  const root=await new OutboxRepository(tx,input.organizationId).byIdempotencyKey("onboarding.activation:"+selected.id);
+  assert(root);
+  return {selected,root};
+ });
+}
 try{
  const migrations=await db.$queryRaw<Array<{count:number}>>`SELECT count(*)::int AS count FROM _prisma_migrations WHERE migration_name='20261113093000_native_onboarding_activation_job_continuations' AND finished_at IS NOT NULL AND rolled_back_at IS NULL`;assert.equal(migrations[0].count,1);
  if(input.mode==="prepareApproval"){
@@ -53,8 +68,31 @@ try{
  }else if(input.mode==="prepare"){
   const f=await nativeOnboardingActivationPreparedEffectsFixture(db,db,process.env,{objects:dependencies.objects},{organizationId:input.organizationId,accountId:input.accountId,canonicalAgreementStatus:"ACTIVE",canonicalPropertyInput:{name:"Actual private queued activation villa "+randomUUID(),addressLine1:"Original approved activation address",city:"Marrakech",propertyType:"VILLA",bedrooms:3,bathrooms:2,maxGuests:6,photoUrls:["https://property-images.example.test/native-activation-villa.jpg"],onboardingProfile:{headline:"Actual approved queued activation villa",houseRules:[]}}},{max_attempts:3,backoff_seconds:1});
   await writeFile(input.output,JSON.stringify({organizationId:f.organizationId,accountId:f.account.id,sessionId:f.review.sessionId,reviewRevisionId:f.review.id,propertyId:f.review.propertyId,propertyName:f.original.validation.facts.property!.name}),{flag:"wx"});
+ }else if(input.mode==="prepareExistingReview"){
+  const {account,original}=await withTenant(db,input.organizationId,async tx=>({
+   account:await tx.userAccount.findFirstOrThrow({where:{id:input.accountId,organizationId:input.organizationId,status:"ACTIVE",person:{archivedAt:null}}}),
+   original:await tx.propertyOnboardingRevision.findFirstOrThrow({where:{id:input.reviewRevisionId,sessionId:input.sessionId,createdBy:input.accountId,step:"REVIEW",organizationId:input.organizationId}}),
+  }));
+  assert(account.personId&&original.propertyId);
+  const ctx={organizationId:input.organizationId,actorId:input.accountId,authContext:{...await authContextForAccount(input.organizationId,input.accountId,{db}),personId:account.personId}};
+  const review=onboardingReceiptSchema.parse({id:original.id,sessionId:original.sessionId,number:original.number,step:original.step,ownerId:original.ownerId,propertyId:original.propertyId,previousRevisionId:original.previousId,createdAt:original.createdAt.toISOString(),replayed:false});
+  const prepared=await prepareNativeOwnerPackageForReview({organizationId:input.organizationId,account,ctx,review,deps:dependencies},db,process.env,{objects:dependencies.objects},"golden_owner_package_"+randomUUID().replaceAll("-",""));
+  await withTenant(db,input.organizationId,async tx=>{
+   const config=new ConfigRuleRepository(tx,input.organizationId),effectiveFrom=new Date("2020-01-01"),createdBy=input.accountId;
+   await config.createVersion({key:"onboarding.owner_delivery",scopeType:"property",scopeId:original.propertyId,createdBy,effectiveFrom,value:{source:"NATIVE_COMPLETED_OWNER_PACKAGE",channel:"EMAIL",template:"NATIVE_OWNER_PACKAGE_EMAIL_V1",locales:["en","fr"]},reason:"Approved owner package delivery for the acquired fixture property"});
+   await config.createVersion({key:"notification.email.delivery_policy",scopeType:"organization",createdBy,effectiveFrom,value:{maxAttempts:3,backoffSeconds:1,maxBackoffSeconds:1,retryWindowHours:23},reason:"Approved synthetic owner package delivery retry settings"});
+  });
+  await writeFile(input.output,JSON.stringify({organizationId:input.organizationId,accountId:input.accountId,sessionId:review.sessionId,reviewRevisionId:review.id,propertyId:review.propertyId,propertyName:prepared.original.validation.facts.property?.name}),{flag:"wx"});
+ }else if(input.mode==="workflows"){
+  const {selected,root}=await readActivation(input.sessionId,input.idempotencyKey);
+  const reference={organizationId:input.organizationId,outboxEventId:root.id};
+  const continuation=await executeOnboardingActivationJob(reference,dependencies);
+  assert(continuation.state==="SCHEDULED"&&"created" in continuation&&continuation.created&&"outboxEventId" in continuation&&typeof continuation.outboxEventId==="string");
+  assert.deepEqual(await executeOnboardingActivationJob(reference,dependencies),{...continuation,created:false});
+  await writeFile(input.output,JSON.stringify({activationId:selected.id,outboxEventId:continuation.outboxEventId}),{flag:"wx"});
  }else{
-  run=await withTenant(db,input.organizationId,tx=>new OnboardingActivationRepository(tx,input.organizationId).byNonce(input.idempotencyKey));assert(run&&run.sessionId===input.sessionId&&run.createdBy===input.accountId);const policy=onboardingActivationPolicySchema.parse((run.policySnapshot as {value:{activation:unknown}}).value.activation),root=await withTenant(db,input.organizationId,tx=>new OutboxRepository(tx,input.organizationId).byIdempotencyKey("onboarding.activation:"+run!.id));assert(root);let sourceId=root.id,complete=false,awaitingDelivery=false,documentsPublished=false;
+  const {selected,root}=await readActivation(input.sessionId,input.idempotencyKey);run=selected;
+  const policy=onboardingActivationPolicySchema.parse((run.policySnapshot as {value:{activation:unknown}}).value.activation);let sourceId=root.id,complete=false,awaitingDelivery=false,documentsPublished=false;
   if(input.mode!=="throughDocuments"&&input.outboxEventId){
    const continuation=await withTenant(db,input.organizationId,tx=>new OutboxRepository(tx,input.organizationId).event(input.outboxEventId!));
    assert(continuation&&continuation.type===onboardingActivationContinuationRequested);

@@ -1,4 +1,8 @@
 import { expect, test } from "@playwright/test";
+import type { Session } from "next-auth";
+import { randomUUID } from "node:crypto";
+import { identityActorContextFromSession } from "@/modules/identity/application/identity-access";
+import { updateOwnPreferredLocale } from "@/modules/identity/application/identity-service";
 import AxeBuilder from "@axe-core/playwright";
 import { e2eEmail, ensureE2EAdmin, completeE2EAdminMfa, waitForE2EAdminLoginWindow } from "./support/auth";
 
@@ -99,5 +103,30 @@ test.describe("persistent personal notification center", () => {
       expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     } finally { release(); }
     await expect(page.getByTestId("notification-panel")).toHaveAttribute("aria-busy", "false");
+    await page.keyboard.press("Escape");
+    // Fill the second page with real, audited preference changes for this signed-in account.
+    const session = await page.request.get("/api/auth/session");
+    expect(session.ok()).toBe(true);
+    const actor = await identityActorContextFromSession(await session.json() as Session);
+    if (!actor || actor.actorId !== actor.authContext.userAccountId) throw Error("Signed-in inbox required");
+    for (let i = 0; i < 16; i++) {
+      await updateOwnPreferredLocale(actor, i % 2 ? "en" : "fr", {requestId: randomUUID()});
+    }
+    await page.setViewportSize({width:360,height:840});
+    for (const locale of ["fr","ar","en"]) {
+      await page.goto("/" + locale + "/app");
+      await page.getByTestId("notification-bell").click();
+      const panel = page.getByTestId("notification-panel");
+      const more = page.getByTestId("notification-more");
+      await expect(page.getByTestId("notification-item")).toHaveCount(20);
+      await expect(more).toBeVisible();
+      await page.evaluate(() => document.fonts.ready.then(() => true));
+      expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect(await more.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+      await more.click();
+      await expect(page.getByTestId("notification-item")).toHaveCount(22);
+      await expect(more).toHaveCount(0);
+      await page.keyboard.press("Escape");
+    }
   });
 });

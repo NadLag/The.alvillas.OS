@@ -1,4 +1,23 @@
 {
+  "DirectPayoutReceipt": {
+    "review": "Review direct platform payment",
+    "pending": "Checking the payment and receipt…",
+    "invalid": "Check the reference, amount and currency.",
+    "unavailable": "Review unavailable. Check your access, the payout and the latest receipt before retrying.",
+    "OPEN": "No direct payment has been confirmed for this payout.",
+    "VERIFIED": "Direct payment confirmed for this payout.",
+    "WITHDRAWN": "Confirmation withdrawn. The original payout remains in the ledger.",
+    "REPLACED": "The verified receipt was replaced. Review the current version.",
+    "download": "Download this receipt, check its contents, then reopen the review.",
+    "verify": "Confirm direct payment",
+    "withdraw": "Withdraw confirmation",
+    "instructions": "Use the platform receipt for a single payment. This review only classifies an existing payout.",
+    "reference": "Payment reference on the receipt",
+    "amount": "Amount received",
+    "currency": "Currency code",
+    "confirmed": "I checked the reservation and confirmed that the platform paid this owner directly.",
+    "reason": "Why are you withdrawing confirmation?"
+  },
   "ShareholderPrincipal": {
     "title": "Shareholder principal",
     "bankStatements": "Bank statements",
@@ -901,6 +920,20 @@
       "representatives": "Representatives",
       "noRepresentatives": "No representatives recorded.",
       "payoutMethods": "Payout methods",
+      "destination": {
+        "add": "Add payout method",
+        "hint": "Use a unique label and enter the three-letter currency and two-letter country codes. Existing payout instructions and the default method stay unchanged.",
+        "verified": "I verified these details with the owner.",
+        "saved": "Payout method saved. Select it when preparing a new payout.",
+        "validation": "Check the codes and details. Choose a label that this owner has never used.",
+        "types": {
+          "BANK_TRANSFER": "Bank transfer",
+          "WISE": "Wise",
+          "CASH": "Cash",
+          "CHEQUE": "Cheque",
+          "OTHER": "Other"
+        }
+      },
       "noPayoutMethods": "No payout method recorded.",
       "defaultPayout": "Default",
       "maskedPayout": "{method} {account} in {currency}",
@@ -1799,6 +1832,8 @@
         "BOOKING_RECEIPT": "Booking receipts",
         "APPLIED_GUEST_PAYMENT": "Applied guest payments",
         "SERVICE_CASH": "Collected service payments",
+        "DIRECT_PLATFORM": "Verified direct platform payment",
+        "PLATFORM_PENDING": "Platform payment awaiting evidence",
         "ALVILLAS_PAYOUT": "ALVILLAS transfer"
       }
     },
@@ -3230,6 +3265,34 @@
     "personalFunds": "Employee personal funds — payable after approval",
     "recordPersonalPurchase": "Record approved personal purchase"
   },
+  "WalletCount": {
+    "title": "Reconcile wallet",
+    "description": "Compare cash on hand with posted movements in one currency. Recording a count leaves the balance unchanged.",
+    "show": "Show balance",
+    "expected": "Ledger balance",
+    "actual": "Cash counted",
+    "variance": "Difference",
+    "reason": "Count reference and reason",
+    "followUp": "How will you investigate the difference?",
+    "review": "Review count",
+    "confirm": "Save count",
+    "edit": "Edit details",
+    "history": "Recorded counts",
+    "empty": "No counts recorded in this currency.",
+    "open": "Difference to investigate",
+    "changed": "Previous count. Count again before a correction.",
+    "matched": "Balanced",
+    "corrected": "Transfer posted",
+    "reversed": "Transfer reversed. Count again.",
+    "correct": "Record an omitted transfer",
+    "separate": "A different reviewer must verify a missing transfer against its receipt. An unexplained difference stays open.",
+    "approve": "Approve and post transfer",
+    "reviewTransfer": "Review transfer",
+    "receipt": "Receipt reference and reason",
+    "countSaved": "Count recorded.",
+    "conflict": "The wallet changed. Refresh and review the latest movements.",
+    "validation": "Check the amount, reason and follow-up for any difference."
+  },
   "FinancialAccounts": {
     "eyebrow": "Finance",
     "title": "Financial accounts",
@@ -3443,7 +3506,8 @@
       "TRANSFER": "Transfer",
       "ADVANCE": "Staff advance",
       "RETURN": "Advance return",
-      "CUSTODY_HANDOVER": "Cash custody handover"
+      "CUSTODY_HANDOVER": "Cash custody handover",
+      "CUSTODY_RETENTION": "Cash retained for expenses"
     },
     "amount": "Amount",
     "currency": "Currency",
@@ -3472,10 +3536,19 @@
     "error": "The transfer could not be completed. Your entered details remain available to retry.",
     "loading": "Loading transfers…",
     "retry": "Try again",
-    "custodyAvailable": "Remaining custody for this receipt: {amount} {currency}. Record only the amount actually handed over.",
+    "custodyAvailable": "This receipt has {amount} {currency} remaining. Select the receiving account for a handover or the collector’s own wallet for authorized expenses.",
+    "retentionWallet": "{name} · Retain for expenses",
+    "confirmRetention": "I authorize the collector to keep this amount for expenses. Each expense still requires its own record and any required approvals.",
     "recover": "Recover handover result"
   },
   "OwnerLedger": {
+    "views": "Ledger views",
+    "funds": "Collections and payouts",
+    "allocated": "Allocated to the owner",
+    "charges": "Owner expenses and fees",
+    "held": "Verified field cash",
+    "custodyUnknown": "The records do not establish how much field cash belongs to this owner.",
+    "locationBasis": "Each location shows where the movement was recorded. Cash in custody is measured at the end of the selected period.",
     "eyebrow": "Owner finances",
     "title": "Owner ledgers",
     "indexDescription": "Choose an owner ledger within your financial access.",

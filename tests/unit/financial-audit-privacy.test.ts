@@ -11,6 +11,19 @@ const row=(resourceType:string):AuditHistoryRow=>({id,actorId:org,resourceId:id,
   before:null,after:{amount:"8000.00",currency:"MAD",name:"Dedicated financial source"},reason:"Dedicated confidential financial reason",requestId:id,occurredAt:new Date(0),createdAt:new Date(0),ipAddress:null,deviceId:null});
 
 describe("financial transaction and account audit privacy",()=>{
+  it.each(["wallet.reconciliation.recorded","wallet.adjustment.created"])("protects count and transfer evidence for %s",action=>{
+    const entry={...row("ledger_account"),action,propertyScopeId:null};
+    const source={type:"financial_transaction",organizationId:org,id,financialRecordId:id,dataClass:"financial" as const};
+    const permissions=new Set([...actor.authContext.permissions,"financial_transaction:view","financial_transaction:export","wallet:view"]);
+    const reviewer={...actor,authContext:{...actor.authContext,permissions}};
+    expect(presentAuditHistoryRow(reviewer,entry,"view",source).after).toBe(maskedValue);
+    permissions.add("wallet:reconcile");
+    expect(presentAuditHistoryRow(reviewer,entry,"view",source).after).toEqual(entry.after);
+    expect(presentAuditHistoryRow(reviewer,entry,"view",{...source,id:propertyId}).reason).toBe(maskedValue);
+    expect(presentAuditHistoryRow(reviewer,entry,"export",source).after).toBe(maskedValue);
+    permissions.add("wallet:export");
+    expect(presentAuditHistoryRow(reviewer,entry,"export",source).reason).toBe(entry.reason);
+  });
   it("requires independent company receivable, financial and salary authority for assignment history",()=>{
     const entry={...row("receivable"),action:"finance.receivables.assigned",after:{assignmentId:id,partyId:propertyId,amount:"8000.00"}},
       permissions=[...actor.authContext.permissions,"receivable:view","receivable:export","financial_transaction:view","staff_compensation:view"],

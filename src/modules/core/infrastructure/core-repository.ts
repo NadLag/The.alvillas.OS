@@ -4,6 +4,7 @@ import type {
   BookingChannelSummary,
   OwnerInput,
   OwnerPayoutMethodSummary,
+  RegisterPayoutMethod,
   OwnerRepresentativeSummary,
   OwnerSummary,
   ManagementAgreementInput,
@@ -20,7 +21,7 @@ import type {
   PropertySummary
 } from "@/modules/core/domain/owner-property";
 import { defaultPropertyOperatingProfile as operatingProfileDefaults,managementAgreementRuleKeys,maskedBookingChannelEndpoint as maskedSyncEndpoint } from "@/modules/core/domain/owner-property";
-import { encryptSecret } from "@/platform/auth/secret-encryption";
+import { decryptSecret, encryptSecret } from "@/platform/auth/secret-encryption";
 import type { TenantTransaction } from "@/platform/db/tenant";
 
 const ownerInclude = {
@@ -83,7 +84,7 @@ type ManagementAgreementRecord = Prisma.ManagementAgreementGetPayload<{
 
 function maskedPayoutAccount(details: string): string {
   const compact = details.replace(/[^a-z0-9]/giu, "");
-  const tail = compact.slice(-4).toUpperCase();
+  const tail = compact.length > 4 ? compact.slice(-4).toUpperCase() : "";
 
   return tail ? `**** ${tail}` : "**** stored";
 }
@@ -102,6 +103,18 @@ function representativeToSummary(
     validFrom: representative.validFrom,
     validTo: representative.validTo,
     status: representative.status as OwnerRepresentativeSummary["status"]
+  };
+}
+
+function payoutMethodFields(method: RegisterPayoutMethod["method"]) {
+  return {
+    label: method.label,
+    methodType: method.methodType,
+    accountHolderName: method.accountHolderName,
+    currency: method.currency,
+    countryCode: method.countryCode,
+    detailsEncrypted: encryptSecret(method.detailsPlaintext),
+    maskedAccount: maskedPayoutAccount(method.detailsPlaintext)
   };
 }
 
@@ -402,13 +415,7 @@ export class CoreRepository {
             ? {
                 create: input.payoutMethods.map((method) => ({
                   organizationId: this.organizationId,
-                  label: method.label,
-                  methodType: method.methodType,
-                  accountHolderName: method.accountHolderName,
-                  currency: method.currency,
-                  countryCode: method.countryCode,
-                  detailsEncrypted: encryptSecret(method.detailsPlaintext),
-                  maskedAccount: maskedPayoutAccount(method.detailsPlaintext),
+                  ...payoutMethodFields(method),
                   isDefault: method.isDefault,
                   createdBy: actorId
                 }))
@@ -419,6 +426,45 @@ export class CoreRepository {
     });
 
     return ownerToSummary(owner);
+  }
+
+  async registerPayoutMethod(input: RegisterPayoutMethod, actorId: string) {
+    const { ownerId, commandId, method } = input;
+    const organizationId = this.organizationId;
+    const owner = await this.tx.owner.findFirst({
+      where: { organizationId, id: ownerId, archivedAt: null }, select: { id: true }
+    });
+    if (!owner) return null;
+
+    const original = await this.tx.ownerPayoutMethod.findFirst({
+      where: { organizationId, ownerId, id: commandId }
+    });
+    if (original) {
+      if (original.createdBy !== actorId || original.isDefault || original.archivedAt || original.status !== "ACTIVE" ||
+          original.methodType !== method.methodType || original.currency !== method.currency ||
+          original.countryCode !== method.countryCode || original.label !== method.label ||
+          original.accountHolderName !== method.accountHolderName ||
+          decryptSecret(original.detailsEncrypted) !== method.detailsPlaintext) return null;
+      return { id: original.id, replay: true };
+    }
+
+    const currency = await this.tx.currency.findFirst({
+      where: { code: method.currency, minorUnit: { lte: 2 } }, select: { code: true }
+    });
+    if (!currency) return null;
+    const duplicate = await this.tx.ownerPayoutMethod.findFirst({
+      where: { organizationId, ownerId, label: { equals: method.label, mode: "insensitive" } },
+      select: { id: true }
+    });
+    if (duplicate) return null;
+    const added = await this.tx.ownerPayoutMethod.create({
+      data: {
+        id: commandId, organizationId, ownerId, createdBy: actorId, isDefault: false,
+        ...payoutMethodFields(method)
+      },
+      select: { id: true }
+    });
+    return { id: added.id, replay: false };
   }
 
   async listOwners(): Promise<OwnerSummary[]> {

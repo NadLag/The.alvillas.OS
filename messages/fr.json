@@ -1,4 +1,23 @@
 {
+  "DirectPayoutReceipt": {
+    "review": "Vérifier le paiement direct de la plateforme",
+    "pending": "Vérification du paiement et du reçu…",
+    "invalid": "Vérifiez la référence, le montant et la devise.",
+    "unavailable": "Vérification indisponible. Vérifiez vos droits, le versement et le dernier reçu avant de réessayer.",
+    "OPEN": "Aucun paiement direct confirmé pour ce versement.",
+    "VERIFIED": "Paiement direct confirmé pour ce versement.",
+    "WITHDRAWN": "Confirmation retirée. Le versement initial reste au grand livre.",
+    "REPLACED": "Le reçu vérifié a été remplacé. Vérifiez la version actuelle.",
+    "download": "Téléchargez ce reçu, vérifiez son contenu puis relancez la vérification.",
+    "verify": "Confirmer le paiement direct",
+    "withdraw": "Retirer la confirmation",
+    "instructions": "Utilisez le reçu de la plateforme pour un seul paiement. Cette vérification classe un versement existant.",
+    "reference": "Référence de paiement sur le reçu",
+    "amount": "Montant reçu",
+    "currency": "Code devise",
+    "confirmed": "J’ai vérifié la réservation et confirmé que la plateforme a payé ce propriétaire directement.",
+    "reason": "Pourquoi retirez-vous la confirmation ?"
+  },
   "ShareholderPrincipal": {
     "title": "Principal des comptes courants d’associés",
     "bankStatements": "Relevés bancaires",
@@ -901,6 +920,20 @@
       "representatives": "Representants",
       "noRepresentatives": "Aucun representant renseigne.",
       "payoutMethods": "Methodes de paiement",
+      "destination": {
+        "add": "Ajouter un mode de versement",
+        "hint": "Choisissez un libellé unique et saisissez le code de la devise à trois lettres et celui du pays à deux lettres. Les instructions existantes et le mode par défaut restent inchangés.",
+        "verified": "J’ai vérifié ces informations auprès du propriétaire.",
+        "saved": "Mode de versement enregistré. Sélectionnez-le lors de la préparation d’un nouveau versement.",
+        "validation": "Vérifiez les codes et les coordonnées. Choisissez un libellé inédit pour ce propriétaire.",
+        "types": {
+          "BANK_TRANSFER": "Virement bancaire",
+          "WISE": "Wise",
+          "CASH": "Espèces",
+          "CHEQUE": "Chèque",
+          "OTHER": "Autre"
+        }
+      },
       "noPayoutMethods": "Aucune methode de paiement renseignee.",
       "defaultPayout": "Par defaut",
       "maskedPayout": "{method} {account} en {currency}",
@@ -1799,6 +1832,8 @@
         "BOOKING_RECEIPT": "Encaissements de réservation",
         "APPLIED_GUEST_PAYMENT": "Paiements voyageurs affectés",
         "SERVICE_CASH": "Paiements de services encaissés",
+        "DIRECT_PLATFORM": "Paiement direct vérifié de la plateforme",
+        "PLATFORM_PENDING": "Paiement de la plateforme en attente de justificatif",
         "ALVILLAS_PAYOUT": "Virement ALVILLAS"
       }
     },
@@ -3230,6 +3265,34 @@
     "personalFunds": "Fonds personnels du salarié — dette après approbation",
     "recordPersonalPurchase": "Enregistrer l’achat personnel approuvé"
   },
+  "WalletCount": {
+    "title": "Rapprocher le portefeuille",
+    "description": "Comparez les espèces détenues aux mouvements comptabilisés dans une devise. Le comptage ne modifie pas le solde.",
+    "show": "Afficher le solde",
+    "expected": "Solde comptable",
+    "actual": "Espèces comptées",
+    "variance": "Écart",
+    "reason": "Référence du comptage et motif",
+    "followUp": "Comment allez-vous vérifier l’écart ?",
+    "review": "Vérifier le comptage",
+    "confirm": "Enregistrer le comptage",
+    "edit": "Modifier les détails",
+    "history": "Comptages enregistrés",
+    "empty": "Aucun comptage dans cette devise.",
+    "open": "Écart à vérifier",
+    "changed": "Ancien comptage. Recomptez avant toute correction.",
+    "matched": "Solde confirmé",
+    "corrected": "Transfert comptabilisé",
+    "reversed": "Transfert contrepassé. Recomptez.",
+    "correct": "Comptabiliser un transfert omis",
+    "separate": "Une autre personne doit vérifier le transfert omis sur justificatif. Un écart inexpliqué reste ouvert.",
+    "approve": "Approuver et comptabiliser le transfert",
+    "reviewTransfer": "Vérifier le transfert",
+    "receipt": "Référence du justificatif et motif",
+    "countSaved": "Comptage enregistré.",
+    "conflict": "Le portefeuille a changé. Actualisez et vérifiez les derniers mouvements.",
+    "validation": "Vérifiez le montant, le motif et le suivi prévu pour tout écart."
+  },
   "FinancialAccounts": {
     "eyebrow": "Finances",
     "title": "Comptes financiers",
@@ -3443,7 +3506,8 @@
       "TRANSFER": "Transfert",
       "ADVANCE": "Avance au personnel",
       "RETURN": "Retour d’avance",
-      "CUSTODY_HANDOVER": "Remise des espèces en garde"
+      "CUSTODY_HANDOVER": "Remise des espèces en garde",
+      "CUSTODY_RETENTION": "Espèces conservées pour les dépenses"
     },
     "amount": "Montant",
     "currency": "Devise",
@@ -3472,10 +3536,19 @@
     "error": "Le transfert n’a pas pu être effectué. Les informations saisies restent disponibles pour réessayer.",
     "loading": "Chargement des transferts…",
     "retry": "Réessayer",
-    "custodyAvailable": "Espèces restantes pour ce reçu : {amount} {currency}. Enregistrez uniquement le montant réellement remis.",
+    "custodyAvailable": "Il reste {amount} {currency} sur cet encaissement. Sélectionnez le compte de dépôt ou le portefeuille de la personne qui a encaissé les fonds pour les dépenses autorisées.",
+    "retentionWallet": "{name} · Réserve pour dépenses",
+    "confirmRetention": "J’autorise la personne qui a encaissé les fonds à conserver ce montant pour des dépenses. Chaque dépense devra être enregistrée et soumise aux validations requises.",
     "recover": "Retrouver le résultat de la remise"
   },
   "OwnerLedger": {
+    "views": "Vues du grand livre",
+    "funds": "Encaissements et versements",
+    "allocated": "Part attribuée au propriétaire",
+    "charges": "Dépenses et frais du propriétaire",
+    "held": "Espèces vérifiées sur le terrain",
+    "custodyUnknown": "Les pièces disponibles ne permettent pas de déterminer les espèces détenues pour ce propriétaire.",
+    "locationBasis": "Chaque lieu indique où le mouvement a été enregistré. Les espèces détenues sont calculées à la fin de la période choisie.",
     "eyebrow": "Finances propriétaire",
     "title": "Comptes des propriétaires",
     "indexDescription": "Choisissez un compte selon vos droits d’accès financiers.",

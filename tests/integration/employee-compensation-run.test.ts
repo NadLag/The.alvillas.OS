@@ -45,6 +45,7 @@ import { EmployeeCompensationPickerRepository } from "@/modules/finance/infrastr
 import { recoverEmployeeCompensationRun } from "@/modules/finance/application/employee-compensation-run-recovery";
 import { submitEmployeeCompensation,withdrawEmployeeCompensation,getEmployeeCompensationSubmission } from "@/modules/finance/application/employee-compensation-submission";
 import { EmployeeCompensationClaimRepository } from "@/modules/finance/infrastructure/employee-compensation-claim-repository";
+import { originalPrototypeMethod } from "./support/original-prototype-method";
 import { getApproval,decideApproval } from "@/platform/approvals/approval-service";
 import { ApprovalAccessError,ApprovalConflictError } from "@/platform/approvals/approval";
 import { authContextForAccount } from "@/platform/authz/account-context";
@@ -295,8 +296,18 @@ describe("persisted completed-work compensation runs on real PostgreSQL",()=>{
   });
 
   it("employee settlement appends an exact attributed reversal and restores the derived liability",async()=>{
-    const f=await settlementFixture(),paid=await postEmployeeCompensationSettlement(f.actor,f.payment,{db}),before=await withTenant(db,f.org,tx=>tx.financialTransaction.findUniqueOrThrow({where:{id:paid.paymentId},include:{postings:true}})),command={id:f.source.id,claimId:f.command.claimId,paymentId:paid.paymentId,reason:"Reverse the actual recorded employee payment with retained history"},reversed=await voidEmployeeCompensationSettlement(f.actor,command,{db});
-    expect(reversed.idempotent).toBe(false);expect(await voidEmployeeCompensationSettlement(f.actor,command,{db})).toEqual({...reversed,idempotent:true});expect(await withTenant(db,f.org,tx=>tx.financialTransaction.findUniqueOrThrow({where:{id:paid.paymentId},include:{postings:true}}))).toEqual(before);
+    const f=await settlementFixture(),paid=await postEmployeeCompensationSettlement(f.actor,f.payment,{db});
+    // PostgreSQL can return the same immutable postings in a different physical order after a reversal.
+    const originalPayment=()=>withTenant(db,f.org,tx=>tx.financialTransaction.findUniqueOrThrow({
+      where:{id:paid.paymentId},include:{postings:{orderBy:{id:"asc"}}}
+    }));
+    const before=await originalPayment();
+    expect(before.postings).toHaveLength(2);
+    const command={id:f.source.id,claimId:f.command.claimId,paymentId:paid.paymentId,reason:"Reverse the actual recorded employee payment with retained history"};
+    const reversed=await voidEmployeeCompensationSettlement(f.actor,command,{db});
+    expect(reversed.idempotent).toBe(false);
+    expect(await voidEmployeeCompensationSettlement(f.actor,command,{db})).toEqual({...reversed,idempotent:true});
+    expect(await originalPayment()).toEqual(before);
     expect((await withTenant(db,f.org,tx=>new EmployeePayableRepository(tx,f.org).outstanding({claimId:f.command.claimId,personId:f.performer.id,currency:"MAD"}))).toJSON().amount).toBe("500.25");
     await expect(voidEmployeeCompensationSettlement(f.actor,{...command,reason:"Replace the retained actual reversal reason"},{db})).rejects.toBeInstanceOf(EmployeeCompensationRunConflictError);
   });
@@ -655,6 +666,39 @@ it("denies private cost workspace and source labels without both salary and fina
     await expect(getEmployeeCompensationCostDetail({...f.claimActor,authContext},{id:created.id},{db})).rejects.toBeInstanceOf(EmployeeCompensationRunAccessError);
   });
 
+  it("rechecks the full run and original proxy work from the same ordered claim lines", async () => {
+    const f = await claimFixture("PROXY");
+    await withTenant(db, f.org, async tx => {
+      const runs = new EmployeeCompensationRunRepository(tx, f.org);
+      const run = await runs.find(f.run.id);
+      const sources = await runs.claimSources(f.run.id);
+      expect(sources[0].completionEvent?.id).toBe(run!.lines[0].completionEventId);
+      expect(await runs.currentClaimReview(f.run.id)).toStrictEqual({ run, sources });
+      expect(await new EmployeeCompensationRunRepository(tx, randomUUID()).currentClaimReview(f.run.id)).toBeNull();
+    });
+  });
+
+  it("rolls back the original employee submission if an inserted line cannot be bound to its claim", async () => {
+    const f = await claimFixture();
+    const repository = EmployeeCompensationClaimRepository.prototype;
+    const create = originalPrototypeMethod(repository, "createCosts");
+    const spy = vi.spyOn(repository, "createCosts").mockImplementationOnce(async function(this: EmployeeCompensationClaimRepository, costs) {
+      const inserted = await create.call(this, costs);
+      return inserted.map(row => ({ ...row, claimId: randomUUID() }));
+    });
+    try {
+      await expect(submitEmployeeCompensation(f.claimActor, {
+        ...f.claimInput, idempotencyKey: randomUUID(), reason: "Check the original employee claim binding"
+      }, { db })).rejects.toBeInstanceOf(EmployeeCompensationRunConflictError);
+      expect(spy).toHaveBeenCalledOnce();
+    } finally { spy.mockRestore(); }
+    await withTenant(db, f.org, async tx => {
+      expect(await tx.employeeCompensationSubmission.count({where:{runId:f.run.id}})).toBe(0);
+      expect(await tx.employeeCompensationClaim.count({where:{submission:{runId:f.run.id}}})).toBe(0);
+      expect(await tx.employeeCompensationCost.count({where:{submission:{runId:f.run.id}}})).toBe(0);
+    });
+  });
+
 it("recovers the exact cost request by an actor and run scoped nonce before and after actual worker execution",async()=>{
     const f=await claimFixture(),key=randomUUID();expect(await recoverEmployeeCompensationSubmissionRequest(f.claimActor,{runId:f.run.id,key},{db})).toEqual({request:null});
     const queued=await requestEmployeeCompensationSubmission(f.claimActor,{...f.claimInput,idempotencyKey:key,reason:"Recover this exact actual employee cost request"},{db});
@@ -662,7 +706,14 @@ it("recovers the exact cost request by an actor and run scoped nonce before and 
     const otherRun=await createEmployeeCompensationRun(f.ctx,{...f.input,idempotencyKey:randomUUID()},{db});
     await expect(recoverEmployeeCompensationSubmissionRequest(f.claimActor,{runId:otherRun.id,key},{db})).rejects.toBeInstanceOf(EmployeeCompensationRunAccessError);
     const event=await withTenant(db,f.org,tx=>tx.outboxEvent.findFirstOrThrow({where:{type:employeeCompensationSubmissionRequested,payload:{path:["requestId"],equals:queued.requestId}}}));
-    const executed=await executeEmployeeCompensationSubmissionReference({organizationId:f.org,outboxEventId:event.id},{db});expect(executed.state).toBe("SUCCEEDED");
+    const fullReads = vi.spyOn(EmployeeCompensationClaimRepository.prototype, "find");
+    const executed = await executeEmployeeCompensationSubmissionReference({organizationId:f.org,outboxEventId:event.id},{db})
+      .then(result => {
+        // The submission and the enclosing worker must each verify the final claim once.
+        expect(fullReads.mock.calls).toEqual([[result.submissionId], [result.submissionId]]);
+        return result;
+      }).finally(() => fullReads.mockRestore());
+    expect(executed.state).toBe("SUCCEEDED");
     expect(await recoverEmployeeCompensationSubmissionRequest(f.claimActor,{runId:f.run.id,key},{db})).toEqual({request:{...executed,idempotent:true}});
     await withdrawEmployeeCompensation(f.claimActor,{id:executed.submissionId!,reason:"Retain recoverable proposal history after withdrawal"},{db});
     expect(await recoverEmployeeCompensationSubmissionRequest(f.claimActor,{runId:f.run.id,key},{db})).toMatchObject({request:{state:"SUCCEEDED",submissionId:executed.submissionId}});

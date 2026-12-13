@@ -27,6 +27,7 @@ export type VarianceWorkflowSource = {
 };
 export class VarianceWorkflowConflictError extends Error { constructor() { super("variance_workflow_conflict"); } }
 export class VarianceWorkflowSourceError extends Error { constructor() { super("variance_source_unavailable"); } }
+export class VarianceWorkflowConfigurationError extends Error { constructor() { super("variance_configuration_unavailable"); } }
 
 export function projectVarianceWorkflow(source: VarianceWorkflowSource, latest: VarianceWorkflowState | null, now: Date) {
   const reference = varianceSourceReferenceSchema.parse(source.source); fingerprint.parse(source.fingerprint);

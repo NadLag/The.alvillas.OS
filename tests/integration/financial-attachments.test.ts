@@ -1,4 +1,9 @@
 import { FinancialAttachmentSourceRepository } from "@/platform/ledger/financial-attachment-source-repository";
+import { createTestDirectPayout, payoutTestGrants } from "./support/direct-payout";
+import { directPayoutEvidence } from "@/modules/finance/application/direct-payout-evidence";
+import { directEvidenceAction } from "@/modules/finance/domain/direct-payout-evidence";
+import { getOwnerLedger } from "@/modules/finance/application/owner-ledger-service";
+import { reverseOwnerPayout } from "@/modules/finance/application/owner-payout-payment-service";
 import {uploadFinancialAttachmentPart,completeFinancialAttachmentParts} from "@/modules/finance/application/financial-attachment-parts";
 import {financialAttachmentMaximumBytes,financialAttachmentUploadChunkBytes,type FinancialAttachmentParts} from "@/modules/finance/domain/financial-attachment-parts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -94,6 +99,71 @@ async function financialXmins(f: Fixture) { return withTenant(db, f.org, tx => t
   UNION ALL SELECT 'posting',id::text,xmin::text FROM posting WHERE organization_id=${f.org}::uuid ORDER BY kind,id`); }
 
 describe("native immutable transaction receipts and invoices", () => {
+  it("separates direct platform payments using one independently verified current receipt and preserves every original", async () => {
+    const f = await fixture(), keys = [...payoutTestGrants, "owner_statement:view"];
+    const payer = await actor(f, { keys: [...keys, ...["create", "edit", "pay", "void"].map(action => "financial_transaction:" + action)] });
+    const reviewer = await actor(f, { keys }), payment = await createTestDirectPayout(db, payer);
+    const { transactionId, ownerId, propertyId, reference } = payment;
+    const day = new Date().toISOString().slice(0,10);
+    const funds = async () => (await getOwnerLedger(reviewer, { ownerId, propertyId, currency: "MAD", fromOn: day, toOn: day,
+      timezone: "UTC", fundsPage: "1" }, { db })).funds;
+    const immutable = () => withTenant(db, f.org, async tx => ({
+      original: await tx.financialTransaction.findUnique({ where: { id: transactionId } }),
+      postings: await tx.posting.findMany({ where: { transactionId }, orderBy: { id: "asc" } }),
+      snapshot: await tx.commissionSnapshot.findUniqueOrThrow({ where: { id: payment.snapshot.id } })
+    }));
+    const before = await immutable();
+    expect(before.snapshot).toEqual(payment.snapshot);
+    const file = await attach(f, payer, content("Original direct " + reference), { transactionId });
+    const base = { transactionId, receiptId: file.id, sha256: file.sha256 };
+    const query = { ...base, operation: "REVIEW" };
+    const command = { ...base, operation: "VERIFY", previous: null, commandId: randomUUID(), confirmed: true,
+      paymentReference: reference, amount: "20.03", currency: "MAD" };
+    expect(await funds()).toMatchObject({ direct: null, unverified: "20.03", payments: "0.00", collected: [] });
+    await expect(directPayoutEvidence(payer, query, { db })).rejects.toThrow();
+    const foreign = await fixture(), outsider = await actor(foreign, { keys });
+    await expect(directPayoutEvidence(outsider, query, { db })).rejects.toThrow();
+    expect(await directPayoutEvidence(reviewer, query, { db })).toMatchObject({ state: "OPEN", downloaded: false });
+    await expect(directPayoutEvidence(reviewer, command, { db })).rejects.toThrow();
+    await downloadFinancialAttachment(reviewer, { id: file.id }, { db, objects: objectStore() });
+    for (const changes of [{ amount: "20.04" }, { currency: "EUR" }, { paymentReference: "Wrong receipt" }, { confirmed: false },
+      { transactionId: f.journal.id }, { sha256: "0".repeat(64) }])
+      await expect(directPayoutEvidence(reviewer, { ...command, ...changes }, { db })).rejects.toThrow();
+    const [a, b] = await Promise.all([1,2].map(() => directPayoutEvidence(reviewer, command, { db })));
+    expect(a).toEqual(b);
+    expect(a).toMatchObject({ state: "VERIFIED", verifiedHere: true });
+    const verified = await funds();
+    expect(verified).toMatchObject({ direct: "20.03", unverified: null, payments: "0.00", collected: [],
+      movements: [{ rail: "DIRECT_PLATFORM", amount: "20.03", location: "CHANNEL_CLEARING" }] });
+    for (const value of [file.id, file.fileName, file.sha256, payment.reference, reviewer.actorId, payer.actorId])
+      expect(JSON.stringify(verified)).not.toContain(value);
+    const withdraw = { ...base, previous: a.previous, commandId: randomUUID(), operation: "WITHDRAW", reason: "Provider issued a corrected receipt" };
+    const withdrawn = await directPayoutEvidence(reviewer, withdraw, { db });
+    expect(withdrawn.state).toBe("WITHDRAWN");
+    expect(await funds()).toMatchObject({ direct: null, unverified: "20.03" });
+    await expect(directPayoutEvidence(reviewer, command, { db })).rejects.toThrow();
+    await directPayoutEvidence(reviewer, { ...command, commandId: randomUUID(), previous: withdrawn.previous }, { db });
+    const later = await attach(f, payer, content("Updated direct " + reference), { transactionId, supersedesId: file.id });
+    expect(await funds()).toMatchObject({ direct: null, unverified: "20.03" });
+    await expect(directPayoutEvidence(reviewer, command, { db })).rejects.toThrow();
+    const next = await directPayoutEvidence(reviewer, { ...query, receiptId: later.id, sha256: later.sha256 }, { db });
+    expect(next.state).toBe("REPLACED");
+    await downloadFinancialAttachment(reviewer, { id: later.id }, { db, objects: objectStore() });
+    await directPayoutEvidence(reviewer, { ...command, commandId: randomUUID(), previous: next.previous, receiptId: later.id, sha256: later.sha256 }, { db });
+    await reverseOwnerPayout(payer, { id: payment.payoutId, expectedVersion: payment.version, reason: "Reversal of original direct payment" }, { db });
+    expect(await funds()).toMatchObject({ direct: "0.00", unverified: null, payments: "0.00", collected: [] });
+    expect(await immutable()).toEqual(before);
+    const events = await withTenant(db, f.org, tx => tx.auditLog.findMany({ where: { organizationId: f.org, action: directEvidenceAction } }));
+    expect(events).toHaveLength(4);
+    expect(JSON.stringify(events)).not.toContain(reference);
+  });
+  it("never treats a company bank payment as a direct platform settlement", async () => {
+    const f = await fixture(), payer = await actor(f, { keys: [...payoutTestGrants, "financial_transaction:create", "financial_transaction:edit", "financial_transaction:pay"] });
+    const reviewer = await actor(f, { keys: payoutTestGrants }), payment = await createTestDirectPayout(db, payer, "BANK_PRIMARY");
+    const file = await attach(f, payer, content("Ordinary bank amount"), { transactionId: payment.transactionId });
+    await expect(directPayoutEvidence(reviewer, { operation: "REVIEW", receiptId: file.id, transactionId: payment.transactionId,
+      sha256: file.sha256 }, { db })).rejects.toThrow();
+  });
   it("keeps journal-scoped document grants usable across original and corrected file identities", async () => {
     const f = await fixture(), scoped = await actor(f, { recordId: f.journal.id }), original = await attach(f, scoped), correction = await attach(f, scoped, content("Scoped correction"), { supersedesId: original.id });
     expect(correction.rootId).toBe(original.id); expect((await readFinancialAttachments(scoped, { transactionId: f.journal.id }, { db })).items).toHaveLength(2);

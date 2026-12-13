@@ -1,3 +1,4 @@
+import { readOwnerMoneyMovementSnapshot } from "@/platform/ledger/owner-money-movements";
 import { prisma } from "@/platform/db/client";
 import { withTenant,type TenantTransaction,type TenantTransactionRunner } from "@/platform/db/tenant";
 import { authContextForAccountInTransaction } from "@/platform/authz/account-context";
@@ -79,7 +80,19 @@ export async function getOwnerLedger(ctx:FinanceActorContext,raw:unknown,deps:De
     const statement=await repository.statement(scope,range,owner.displayName,property?.name??null),cursor=input.after?statement.lines.findIndex(row=>row.postingId===input.after):-1;
     if(input.after&&cursor<0)throw new OwnerLedgerAccessError();
     const rows=statement.lines.slice(cursor+1,cursor+52),presentBuckets=new Set(statement.lines.map(row=>row.bucket));
-    const data={openingBalance:statement.openingBalance.toJSON().amount,periodCredits:statement.periodCreditTotal.toJSON().amount,periodDebits:statement.periodDebitTotal.toJSON().amount,closingBalance:statement.closingBalance.toJSON().amount,
+    const funds = property && input.fundsPage ? await readOwnerMoneyMovementSnapshot(tx, ctx.organizationId, {
+      ...statement, propertyId: property.id, propertyName: property.name, fromOn, toOn, timezone, currencies: settings.currencies
+    }, input.fundsPage) : null;
+    const data={funds: funds && {
+      page: input.fundsPage!, more: funds.more,
+      allocated: funds.allocated.toJSON().amount, charges: funds.charges.toJSON().amount,
+      payments: funds.payments.toJSON().amount, heldFieldCash: funds.heldFieldCash?.toJSON().amount ?? null,
+      direct: funds.direct?.toJSON().amount ?? null, unverified: funds.unverified?.toJSON().amount ?? null,
+      collected: funds.collected.map(([rail, amount]) => ({rail, amount: amount.toJSON().amount})),
+      movements: funds.movements.map(({id, occurredAt, rail, amount, reversal, location, reservationReference, serviceTitle}) => ({
+        id, occurredAt: occurredAt.toISOString(), rail, amount: amount.toJSON().amount, reversal, location, reservationReference, serviceTitle
+      }))
+    },openingBalance:statement.openingBalance.toJSON().amount,periodCredits:statement.periodCreditTotal.toJSON().amount,periodDebits:statement.periodDebitTotal.toJSON().amount,closingBalance:statement.closingBalance.toJSON().amount,
       bucketTotals:ownerLedgerBuckets.filter(bucket=>presentBuckets.has(bucket)).map(bucket=>({bucket,credits:statement.bucketMovements[bucket].credits.toJSON().amount,debits:statement.bucketMovements[bucket].debits.toJSON().amount,net:statement.bucketTotals[bucket].toJSON().amount})),
       lines:rows.slice(0,50).map(row=>({id:row.postingId,transactionId:row.transactionId,reference:row.reference,description:row.description,side:row.side,bucket:row.bucket,propertyId:row.propertyId,propertyName:row.propertyName,category:row.category,reservationReference:row.reservationReference,source:row.source,
         amount:row.amount.toJSON().amount,runningBalance:row.runningBalance.toJSON().amount,occurredAt:row.occurredAt.toISOString()}))};
@@ -87,7 +100,7 @@ export async function getOwnerLedger(ctx:FinanceActorContext,raw:unknown,deps:De
     const properties=owner.propertyOwners.map(row=>row.property).filter(property=>allowed(ctx,current,resource(ctx,owner.id,property),now)).map(property=>({id:property.id,name:property.name}));
     if(property&&!properties.some(row=>row.id===property.id))properties.push({id:property.id,name:property.name});
     await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"finance.owner_ledger.viewed",resourceType:"owner_statement",resourceId:owner.id,propertyScopeId:property?.id,
-      after:{ownerId:owner.id,propertyId:property?.id??null,fromOn,toOn,currency,timezone,rowCount:visible.lines.length},reason:"Viewed the authorized derived owner ledger",requestId:deps.requestId??crypto.randomUUID(),occurredAt:now});
+      after:{ownerId:owner.id,propertyId:property?.id??null,fromOn,toOn,currency,timezone,rowCount:visible.lines.length,...(funds?{fundsPage:input.fundsPage,movementCount:funds.movements.length}:{})},reason:"Viewed the authorized derived owner ledger",requestId:deps.requestId??crypto.randomUUID(),occurredAt:now});
     return{owner:{id:owner.id,name:owner.displayName,archived:Boolean(owner.archivedAt)},property:property?{id:property.id,name:property.name}:null,fromOn,toOn,currency,timezone,snapshotAt:now.toISOString(),rowCount:statement.lines.length.toString(),...visible,
       currencies:settings.currencies,canViewAllProperties:allowed(ctx,current,resource(ctx,owner.id),now),properties,next:rows.length>50?rows[49].postingId:undefined};
   },{isolationLevel:"RepeatableRead"});
