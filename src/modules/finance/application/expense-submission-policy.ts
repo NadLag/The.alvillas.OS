@@ -12,7 +12,7 @@ import { Money } from "@/platform/money/money";
 import { allocateConfiguredExpense, evaluateConfiguredApproval } from "../domain/configured-finance-rules";
 import { allocateGrossRevenueByOwnerShare, type PropertyOwnerShare } from "../domain/reservation-revenue";
 import { ExpenseRepository, type ExpenseRecord } from "../infrastructure/expense-repository";
-import { evaluateExpensePolicyInTransaction, financePolicyRoleKeys, type ExpensePolicyDecision, type ConfigDecisionEvidence } from "./finance-config-service";
+import { evaluateExpensePolicyInTransaction, financePolicyRoleKeys, resolvePropertyApprovalRouting, type ExpensePolicyDecision, type ConfigDecisionEvidence } from "./finance-config-service";
 import type { FinanceActorContext } from "./finance-access";
 import type { ExpenseEmergencyNotice } from "../domain/expense";
 
@@ -152,8 +152,7 @@ export async function preparePropertyCostSubmissionPolicy(ctx: FinanceActorConte
     const usesAgreementTerms = ["agreement", "reservation_snapshot"].includes(policy.approvalRule!.scopeType);
     let approvalRoutingRule = prior?.policies.find(original => original.ownerId === slice.ownerId)?.approvalRoutingRule;
     if (needsRouting && usesAgreementTerms && !approvalRoutingRule) {
-      currentRoutingRule ??= config.resolve({ key: "finance.approval_thresholds", asOf: effectiveAt,
-        scopes: [{ scopeType: "organization", scopeId: null }, { scopeType: "property", scopeId: row.propertyId }] });
+      currentRoutingRule ??= resolvePropertyApprovalRouting(config, row.propertyId, effectiveAt);
       const rule = await currentRoutingRule;
       if (rule) approvalRoutingRule = { configRuleId: rule.id, key: rule.key, version: rule.version, scopeType: rule.scopeType,
         scopeId: rule.scopeId, snapshotValue: { routing: approvalThresholdsConfigSchema.parse(rule.value).routing } };
