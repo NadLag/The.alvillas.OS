@@ -37,7 +37,7 @@ function FieldStocktake({ scope, taskId, locale, surface }: CountProps & { surfa
     void resolveFieldScope(queue, navigator.onLine, owner).then(verified => {
       if (disposed) return;
       if (!verified) { setItems([]); return; }
-      subscription = liveQuery(() => queue.readCache(owner)).subscribe({ next: result => {
+      subscription = liveQuery(() => queue.readCache(owner, "assigned", taskId)).subscribe({ next: result => {
         const task = result.tasks.find(task => task.id === taskId);
         setItems(task?.[surface]?.items.map(item => item.key) ?? (result.state?.snapshotAt ? [] : null));
       }, error: () => { setItems([]); setStorageError(true); } });

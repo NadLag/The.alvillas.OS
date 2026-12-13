@@ -437,9 +437,11 @@ describe("actual property-attributed finance and immutable mortgage history",()=
      await record(tx, "2026-03-10T08:29:59.999Z", "44.04");
      await record(tx, "2026-03-10T08:30:00Z", "55.05");
    });
-   const read = (endsAt: string) => withTenant(db, f.org, tx => new PerformanceReportRepository(tx, f.org).companyPostings({
-     currency: "MAD", startsAt: new Date("2026-03-08T08:30:00Z"), endsAt: new Date(endsAt)
-   }));
+   const range = (startsAt: string, endsAt: string, currency = "MAD") =>
+     withTenant(db, f.org, tx => new PerformanceReportRepository(tx, f.org).companyPostings({
+       currency, startsAt: new Date(startsAt), endsAt: new Date(endsAt)
+     }));
+   const read = (endsAt: string) => range("2026-03-08T08:30:00Z", endsAt);
    const fullPeriod = "2026-03-10T08:30:00Z";
    const expected = [
      { key: "bankBalance", propertyId: null, amount: "110.10" },
@@ -451,6 +453,22 @@ describe("actual property-attributed finance and immutable mortgage history",()=
      { key: "bankBalance", propertyId: null, amount: "33.03" },
      { key: "commission", propertyId: f.property.id, amount: "22.02" }
    ]);
+   // Exercise UTC midnight, an isolated partial day and two adjacent partial days.
+   // Cash includes every prior sealed movement while income starts with the requested period.
+   expect(await range("2026-03-09T00:00:00Z", "2026-03-10T00:00:00Z")).toEqual([
+     { key: "bankBalance", propertyId: null, amount: "66.06" },
+     { key: "commission", propertyId: null, amount: "33.03" }
+   ]);
+   expect(await range("2026-03-10T00:00:00Z", fullPeriod)).toEqual([
+     { key: "bankBalance", propertyId: null, amount: "110.10" },
+     { key: "commission", propertyId: f.property.id, amount: "44.04" }
+   ]);
+   expect(await range("2026-03-09T12:00:00Z", fullPeriod)).toEqual([
+     { key: "bankBalance", propertyId: null, amount: "110.10" },
+     { key: "commission", propertyId: f.property.id, amount: "44.04" },
+     { key: "commission", propertyId: null, amount: "33.03" }
+   ]);
+   expect(await range("2026-03-08T08:30:00Z", fullPeriod, "EUR")).toEqual([]);
    const originals = await financial(f);
    const rollback = new Error("Roll back the sealed synthetic journal and derived rows");
    await expect(withTenant(db, f.org, async tx => {
