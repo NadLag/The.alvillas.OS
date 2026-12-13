@@ -9,6 +9,7 @@
   },
   "scripts": {
     "ops:infrastructure-costs": "tsx scripts/infrastructure-costs.ts",
+    "ops:monitor": "tsx scripts/monitor-release.ts",
     "postinstall": "prisma generate && npm run worker:build",
     "worker:build": "tsx scripts/build-field-worker.ts",
     "predev": "npm run worker:build",
