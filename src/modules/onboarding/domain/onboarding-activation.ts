@@ -4,9 +4,12 @@ import {onboardingActivationEffectSchema,onboardingActivationEffectOrderSchema,o
 
 export const onboardingActivationDraftSchema=z.object({sessionId:onboardingIdSchema,previousRevisionId:onboardingIdSchema,step:z.literal("ACTIVATE"),target:z.object({mode:z.literal("BACKGROUND"),propertyId:onboardingIdSchema}).strict()}).strict();
 export const onboardingActivationCommandSchema=onboardingActivationDraftSchema.extend(onboardingCommandFields);
-export const onboardingActivationReviewInputSchema=onboardingActivationDraftSchema.extend({includeEffectOrder:z.literal(true).optional()});
+export const onboardingActivationReviewInputSchema=onboardingActivationDraftSchema.extend({includeEffectOrder:z.literal(true).optional(),includePreparation:z.literal(true).optional()}).refine(input=>!input.includePreparation||input.includeEffectOrder);
 export const onboardingActivationReviewSchema=z.object({draft:onboardingActivationDraftSchema,reviewFingerprint:onboardingFingerprintSchema}).strict();
 export const onboardingActivationOrderedReviewSchema=onboardingActivationReviewSchema.extend({effectOrder:onboardingActivationEffectOrderSchema});
+export const onboardingActivationPreparedReviewSchema=onboardingActivationOrderedReviewSchema.extend({
+ preparation:z.object({workflowCatalogReady:z.boolean(),ownerPackageRulesAvailable:z.boolean()}).strict()
+});
 export type OnboardingActivationCommand=z.infer<typeof onboardingActivationCommandSchema>;
 export const onboardingActivationRunStateSchema=z.enum(["PENDING","RUNNING","BLOCKED","COMPLETE","FAILED"]);
 export const onboardingActivationReceiptSchema=z.object({recorded:z.literal(true),runId:onboardingIdSchema,sessionId:onboardingIdSchema,sourceRevisionId:onboardingIdSchema,propertyId:onboardingIdSchema,idempotencyKey:onboardingIdSchema,requestedAt:z.iso.datetime(),state:onboardingActivationRunStateSchema,completed:z.array(onboardingActivationEffectSchema).max(onboardingActivationEffects.length),activationRevisionId:onboardingIdSchema.nullable(),activatedAt:z.iso.datetime().nullable(),replayed:z.boolean()}).strict().superRefine((value,context)=>{

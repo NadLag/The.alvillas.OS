@@ -1,7 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {describe,expect,it} from "vitest";
 import {onboardingActivationPolicySchema,onboardingActivationEffects} from "@/modules/onboarding/domain/onboarding-activation-policy";
-import {onboardingActivationDraftSchema,onboardingActivationCommandSchema,onboardingActivationReceiptSchema,onboardingActivationReviewSchema,onboardingActivationReviewInputSchema,onboardingActivationOrderedReviewSchema,onboardingActivationRecoverySchema} from "@/modules/onboarding/domain/onboarding-activation";
+import {onboardingActivationDraftSchema,onboardingActivationCommandSchema,onboardingActivationReceiptSchema,onboardingActivationReviewSchema,onboardingActivationReviewInputSchema,onboardingActivationPreparedReviewSchema,onboardingActivationOrderedReviewSchema,onboardingActivationRecoverySchema} from "@/modules/onboarding/domain/onboarding-activation";
 import {onboardingPolicySchema} from "@/modules/onboarding/domain/onboarding-policy";
 import {canonicalOnboardingRecordDraft} from "@/modules/onboarding/domain/onboarding-record";
 import {nativeOnboardingPolicy} from "../integration/support/onboarding-fixture";
@@ -22,6 +22,15 @@ describe("durable native activation contract",()=>{
   expect(onboardingActivationReviewInputSchema.parse({...value.draft,includeEffectOrder:true})).toEqual({...value.draft,includeEffectOrder:true});
   expect(onboardingActivationReviewInputSchema.safeParse({...value.draft,includeEffectOrder:true,effectOrder}).success).toBe(false);
   expect(onboardingActivationOrderedReviewSchema.parse({...value,effectOrder})).toEqual({...value,effectOrder});
+  const preparation={workflowCatalogReady:false,ownerPackageRulesAvailable:true};
+  expect(onboardingActivationReviewInputSchema.safeParse({...value.draft,includePreparation:true}).success).toBe(false);
+  const request={...value.draft,includeEffectOrder:true,includePreparation:true};
+  expect(onboardingActivationReviewInputSchema.parse(request)).toEqual(request);
+  expect(onboardingActivationReviewInputSchema.safeParse({...request,preparation}).success).toBe(false);
+  const reviewed={...value,effectOrder,preparation};
+  expect(onboardingActivationPreparedReviewSchema.parse(reviewed)).toEqual(reviewed);
+  expect(onboardingActivationPreparedReviewSchema.safeParse({...reviewed,preparation:{...preparation,ruleId:"private"}}).success).toBe(false);
+  expect(onboardingActivationPreparedReviewSchema.safeParse({...value,effectOrder}).success).toBe(false);
   expect(onboardingActivationOrderedReviewSchema.safeParse({...value,effectOrder:["WORKFLOWS","EMAIL","DOCUMENTS","TASKS","NOTIFICATION"]}).success).toBe(false);
   expect(onboardingActivationOrderedReviewSchema.safeParse({...value,effectOrder:["WORKFLOWS","TASKS","DOCUMENTS","EMAIL","EMAIL"]}).success).toBe(false);
  });
