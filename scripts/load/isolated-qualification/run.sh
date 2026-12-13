@@ -149,12 +149,31 @@ git diff --exit-code -- next.config.mjs
 cp .next/BUILD_ID "$evidence/build-id.txt"
 
 phase=fixture-history
-for first in $(seq 0 5 55); do
-  last=$((first + 4))
+# The first month creates the shared properties, ownership and accounts. Then
+# use two sessions with disjoint month prefixes. Each still executes the same
+# native inserts, transaction checks and per-month commit in history.sql.
+load_months() {
+  local first="$1" last="$2"
   if ! psql -Xw --set first_month="$first" --set last_month="$last" \
       --file "$rehearsal/history.sql" > "$evidence/history-$first-$last.log" 2>&1; then
-    printf 'The native seed failed in months %s through %s.\n' "$first" "$last" > "$evidence/failure.txt"
+    printf 'The native seed failed in months %s through %s.\n' "$first" "$last" >> "$evidence/seed-failure.txt"
     tail -12 "$evidence/history-$first-$last.log"
+    return 1
+  fi
+}
+load_months 0 0
+for first in $(seq 1 6 59); do
+  last=$((first + 5))
+  if ((last > 59)); then last=59; fi
+  load_months "$first" "$((first + 2))" &
+  earlier=$!
+  load_months "$((first + 3))" "$last" &
+  later=$!
+  failed=0
+  wait "$earlier" || failed=1
+  wait "$later" || failed=1
+  if ((failed)); then
+    cp "$evidence/seed-failure.txt" "$evidence/failure.txt"
     exit 1
   fi
   bytes=$(psql -XqwAt -c 'SELECT pg_database_size(current_database())')
