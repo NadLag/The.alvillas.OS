@@ -1,4 +1,4 @@
-import { chromium, expect, test } from "@playwright/test";
+import { chromium, expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import { PrismaClient } from "@prisma/client";
 import { e2eEmail, ensureE2EAdmin, completeE2EAdminMfa, waitForE2EAdminLoginWindow } from "./support/auth";
@@ -8,6 +8,15 @@ import { deliverPushChannel } from "@/platform/notifications/push-delivery-servi
 import { WebPushNotificationChannel } from "@/platform/providers/web-push";
 import { withTenant } from "@/platform/db/tenant";
 import webpush from "web-push";
+
+// Keep the other operator's live browser identity. A redirect to login must
+// never satisfy a recipient-only 404 check.
+async function otherRecipientStatus(page: Page, path: string) {
+  return page.evaluate(async url => {
+    const response = await fetch(url, { credentials: "same-origin", cache: "no-store", redirect: "error" });
+    return response.status;
+  }, path);
+}
 
 test.describe("approval notification lifecycle", () => {
   test.skip(!process.env.DATABASE_URL, "DATABASE_URL is required for real approval E2E");
@@ -58,7 +67,7 @@ test.describe("approval notification lifecycle", () => {
         await reviewer.goto(`/fr/app/notifications/open/${digestLinkNotice.id}`);
         await expect(reviewer).toHaveURL(new RegExp(`/fr/app/approvals/${id}$`, "u"));
         // Another authorized operator still cannot open this recipient's inbox link.
-        expect((await page.request.get(`/en/app/notifications/open/${digestLinkNotice.id}`)).status()).toBe(404);
+        expect(await otherRecipientStatus(page, `/en/app/notifications/open/${digestLinkNotice.id}`)).toBe(404);
         await reviewer.goto(`/en/app/approvals/${id}`);
         await reviewer.getByTestId("approval-reason").fill(`Inspection schedule ${decision.toLowerCase()} after review`);
         if (decision === "APPROVED") {
@@ -121,7 +130,7 @@ test.describe("approval notification lifecycle", () => {
         await expect(pushPage).toHaveURL(`${origin}/en/app/approvals/${id}`);
         await expect(pushPage.getByTestId("approval-reason")).toBeVisible();
         await expect.poll(async () => withTenant(client, approver.organizationId, (tx) => tx.notificationDelivery.findFirstOrThrow({ where: { id: delivery.id } }))).toMatchObject({ displayedAt: expect.any(Date), openedAt: expect.any(Date) });
-        expect((await page.request.get(`/api/notifications/push/${delivery.id}`)).status()).toBe(404);
+        expect(await otherRecipientStatus(page, `/api/notifications/push/${delivery.id}`)).toBe(404);
         expect((await pushPage.request.post(`/api/notifications/push/${delivery.id}`)).status()).toBe(403);
         const historyPage = await pushContext.newPage(); await historyPage.goto("/en/app/notifications");
         await expect(historyPage.getByTestId("push-history").getByText("Opened", { exact: true })).toHaveCount(1);
