@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { PrismaClient } from "@prisma/client";
+import { Prisma, PrismaClient } from "@prisma/client";
 import { afterAll,beforeAll,describe,expect,it,vi } from "vitest";
 import { withTenant } from "@/platform/db/tenant";
 import { authContextForAccount,authContextsForAccountsInTransaction } from "@/platform/authz/account-context";
@@ -20,6 +20,50 @@ function normalized(ctx:Awaited<ReturnType<typeof authContextForAccount>>){retur
 describe.skipIf(!url)("fresh batched Identity permission simulations",()=>{
  beforeAll(async()=>{execFileSync(process.execPath,["node_modules/prisma/build/index.js","migrate","deploy"],{env:{...process.env,DATABASE_URL:url},stdio:"pipe"});admin=new PrismaClient({datasourceUrl:url});await provisionIntegrationRole(admin,"alvillas_ops_tests");const scoped=new URL(url!);scoped.username="alvillas_ops_tests";scoped.password="alvillas_ops_tests";const tracked=new PrismaClient({datasourceUrl:scoped.toString(),log:[{level:"query",emit:"event"}]});tracked.$on("query",()=>queries++);db=tracked;});
  afterAll(async()=>{vi.restoreAllMocks();await db?.$disconnect();await admin?.$disconnect();});
+ it("resolves many separate onboarding roles without comparing every grant with the tenant permission catalog", async () => {
+  const organizationId = randomUUID();
+  await admin.organization.create({ data: { id: organizationId, name: "Onboarding authorization plan" } });
+  await ensureStandardIdentitySetup(organizationId, { db });
+  const sample = await withTenant(db, organizationId, async tx => {
+    const person = await tx.person.create({ data: { organizationId, displayName: "Onboarding operator" } });
+    const account = await tx.userAccount.create({ data: { organizationId, personId: person.id } });
+    const catalog = await tx.permission.findMany({ where: { organizationId }, orderBy: { key: "asc" }, select: { id: true, key: true } });
+    expect(catalog.length).toBeGreaterThan(500);
+    const roles = catalog.slice(0, 85).map((permission, index) => ({
+      roleId: randomUUID(), key: "onboarding_reviewer_" + index, permission
+    }));
+    await tx.role.createMany({ data: roles.map(({ roleId, key }) => ({ id: roleId, organizationId, key, name: key })) });
+    await tx.rolePermission.createMany({ data: roles.map(({ roleId, permission }) => ({ organizationId, roleId, permissionId: permission.id })) });
+    await tx.roleAssignment.createMany({ data: roles.map(({ roleId }) => ({
+      organizationId, roleId, userAccountId: account.id, personId: person.id, scopeType: "organization"
+    })) });
+    return { accountId: account.id, roles };
+  });
+  await withTenant(db, organizationId, async tx => {
+    const queries: Prisma.Sql[] = [];
+    const observed = new Proxy(tx, { get(target, key): unknown {
+      if (key !== "$queryRaw") return Reflect.get(target, key);
+      return (query: Prisma.Sql) => { queries.push(query); return target.$queryRaw(query); };
+    } });
+    const repository = new IdentityRepository(observed, organizationId);
+    const state = await repository.authorizationState(sample.accountId);
+    expect(queries).toHaveLength(1);
+    expect(state.assignments).toHaveLength(sample.roles.length);
+    expect(new Map(state.assignments.map(({ role }) => [role.id, role.rolePermissions]))).toEqual(
+      new Map(sample.roles.map(({ roleId, permission }) => [roleId, [{ permission: { key: permission.key } }]]))
+    );
+    // Exercise the nested-loop plan that appears with stale tenant cardinality estimates.
+    await tx.$executeRaw`SET LOCAL enable_hashjoin = off`;
+    await tx.$executeRaw`SET LOCAL enable_mergejoin = off`;
+    type Plan = { "Rows Removed by Join Filter"?: number; "Actual Loops": number; Plans?: Plan[] };
+    const worstJoin = (node: Plan): number => Math.max((node["Rows Removed by Join Filter"] ?? 0) * node["Actual Loops"],
+      ...(node.Plans ?? []).map(worstJoin));
+    const [plan] = await tx.$queryRaw<Array<{ "QUERY PLAN": Array<{ Plan: Plan }> }>>(
+      Prisma.sql`EXPLAIN (ANALYZE, FORMAT JSON) ${queries[0]}`
+    );
+    expect(worstJoin(plan["QUERY PLAN"][0].Plan)).toBeLessThan(2 * sample.roles.length ** 2);
+  });
+ });
  it("refreshes legacy field policies in a bounded number of queries and leaves unrelated policies intact",async()=>{
   const organizationId=randomUUID(), foreignId=randomUUID();
   await admin.organization.createMany({data:[{id:organizationId,name:"Legacy identity catalog"},{id:foreignId,name:"Other identity catalog"}]});
