@@ -1,0 +1,58 @@
+"""Collect both prepared PostgreSQL plans for the same deployed report SQL after the workload."""
+import hashlib
+import json
+import os
+import pathlib
+import re
+import subprocess
+
+path='src/modules/finance/infrastructure/performance-report-repository.ts'
+parameters=[]
+def extract(text):
+    source=text.split('  companyPostings(input:')[1].split('  teamPerformance(')[0]
+    sql=source.split('Prisma.sql`')[1].split('`')[0]
+    for x,k in [('this.organizationId','$1'),('input.startsAt','$2'),('input.endsAt','$3'),('input.currency','$4')]:
+        sql=sql.replace('${'+x+'}',k)
+    assert '${' not in sql
+    parameters.clear()
+    def parameter(match):
+        parameters.append(int(match.group(1)))
+        return '$'+str(len(parameters))
+    return re.sub(r'\$(\d+)',parameter,sql)
+
+sql = extract(pathlib.Path(path).read_text(encoding='utf-8'))
+tenant = "018f0a0b-0000-7000-9000-000000000001"
+assert os.environ["PGHOST"] == "127.0.0.1" and os.environ["PGPORT"] == "55550"
+assert os.environ["PGDATABASE"] == "alvillas_load_hosted_qa_dec11"
+assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "89355795ddc4bf51523903ccc06f50b4b94fadcd"
+assert 'company_posting_day' in sql and 'bounds AS NOT MATERIALIZED' in sql
+types=','.join(['','uuid','timestamptz','timestamptz','text'][i] for i in parameters)
+args=','.join(['',f"'{tenant}'","'2026-10-31 23:00:00+00'","'2026-11-30 23:00:00+00'","'MAD'"][i] for i in parameters)
+def explain(mode):
+    command = f"""
+    BEGIN READ ONLY;
+    SET LOCAL ROLE alvillas_ops_tests;
+    SET LOCAL statement_timeout = '120s';
+    SET LOCAL plan_cache_mode = force_{mode}_plan;
+    SET LOCAL app.current_organization_id = '{tenant}';
+    PREPARE posting_report({types}) AS {sql};
+    EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE posting_report({args});
+    ROLLBACK;
+    """
+    result = subprocess.run(['psql','-XqwAt','-v','ON_ERROR_STOP=1'],input=command,encoding="utf-8",capture_output=True,timeout=135)
+    if result.returncode:
+        raise RuntimeError("Read-only company report plan unavailable")
+    data, = json.loads(result.stdout)
+    root = data['Plan']
+    def nodes(node):
+        yield {k:node[k] for k in ("Node Type","Relation Name","Index Name","Actual Rows","Actual Loops","Shared Hit Blocks","Shared Read Blocks","Temp Read Blocks","Temp Written Blocks") if k in node}
+        for child in node.get('Plans', []):
+            yield from nodes(child)
+    tree=list(nodes(root))
+    assert any(node.get("Relation Name")=="company_posting_day" for node in tree)
+    return {"mode":mode,"executionMs":data["Execution Time"],"planningMs":data["Planning Time"],"rows":root["Actual Rows"],"nodes":tree}
+
+custom=explain("custom")
+generic=explain("generic")
+assert custom["rows"] == generic["rows"] and custom["rows"] > 0
+print(json.dumps({"application":os.environ["ALVILLAS_LOAD_EXPECTED_SHA"],"querySha256":hashlib.sha256(sql.encode()).hexdigest(),"plans":[custom,generic]}))

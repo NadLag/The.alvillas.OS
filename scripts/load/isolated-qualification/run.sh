@@ -283,3 +283,7 @@ done
 node -e 'if (require(process.argv[1]).version !== process.env.ALVILLAS_LOAD_EXPECTED_SHA) process.exit(1)' "$evidence/running-application.json"
 cp "$rehearsal/authenticated.ts" .tmp/hosted-load-authenticated.ts
 node --import tsx .tmp/hosted-load-authenticated.ts "$evidence/volume.attestation.json" "$evidence/authenticated-summary.json" | tee "$evidence/authenticated.log"
+
+# Measure only after the timed application workload so EXPLAIN cannot warm its cache.
+phase=report-plans
+python3 "$rehearsal/report-plans.py" > "$evidence/company-posting-plans.json"
