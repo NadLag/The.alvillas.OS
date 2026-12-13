@@ -3476,6 +3476,13 @@
     "recover": "Retrouver le résultat de la remise"
   },
   "OwnerLedger": {
+    "views": "Vues du grand livre",
+    "funds": "Encaissements et versements",
+    "allocated": "Part attribuée au propriétaire",
+    "charges": "Dépenses et frais du propriétaire",
+    "held": "Espèces vérifiées sur le terrain",
+    "custodyUnknown": "Les pièces disponibles ne permettent pas de déterminer les espèces détenues pour ce propriétaire.",
+    "locationBasis": "Chaque lieu indique où le mouvement a été enregistré. Les espèces détenues sont calculées à la fin de la période choisie.",
     "eyebrow": "Finances propriétaire",
     "title": "Comptes des propriétaires",
     "indexDescription": "Choisissez un compte selon vos droits d’accès financiers.",
