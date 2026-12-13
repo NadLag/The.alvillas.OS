@@ -8,8 +8,9 @@ import { authContextForAccount } from "@/platform/authz/account-context";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { withTenant } from "@/platform/db/tenant";
 import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
-import { nativeLeadInput, nativeLeadPolicy } from "../integration/support/lead-fixture";
+import { nativeLeadInput } from "../integration/support/lead-fixture";
 import { completeE2EAdminMfa, e2eEmail, ensureE2EAccount, waitForE2EAdminLoginWindow } from "./support/auth";
+import { configuredCapturePolicy } from "./support/crm-fixtures";
 import { utcDateTimeLocalValue } from "./support/date-time-local";
 import en from "../../messages/en.json" with { type: "json" };
 import fr from "../../messages/fr.json" with { type: "json" };
@@ -26,6 +27,7 @@ for (const locale of ["en", "fr", "ar"] as const) {
     const password = process.env.ADMIN_PASSWORD ?? "correct horse battery staple";
     try {
       await ensureE2EAccount(email, password, { permissionKeys: ["lead:create", "lead:view", "lead:export"], page });
+      const capture = await configuredCapturePolicy(db, organizationId);
       const actorId = await withTenant(db, organizationId, async (tx) => {
         const account = await tx.userAccount.findUniqueOrThrow({
           where: { organizationId_email: { organizationId, email } },
@@ -33,7 +35,6 @@ for (const locale of ["en", "fr", "ar"] as const) {
         });
         const config = new ConfigRuleRepository(tx, organizationId);
         const rule = { scopeType: "organization" as const, createdBy: account.id, effectiveFrom: new Date("2020-01-01") };
-        await config.createVersion({ ...rule, key: leadCapturePolicyKey, value: nativeLeadPolicy(), reason: "Native CRM capture fixture" });
         await config.createVersion({
           ...rule,
           key: leadAnalyticsPolicyKey,
@@ -48,6 +49,12 @@ for (const locale of ["en", "fr", "ar"] as const) {
           },
           reason: "Native CRM analytics fixture",
         });
+        const retained = await config.resolve({
+          key: leadCapturePolicyKey, scopes: [{ scopeType: "organization", scopeId: null }],
+        });
+        expect(retained?.id).toBe(capture.id);
+        expect(retained?.createdBy).toBe(capture.createdBy);
+        expect(retained?.createdBy).not.toBe(account.id);
         return account.id;
       });
       const actor = { organizationId, actorId, authContext: await authContextForAccount(organizationId, actorId, { db }) };
