@@ -11,6 +11,9 @@ import { accountantExportAuthorityChecks } from "@/platform/authz/accountant-exp
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import * as auditWriter from "@/platform/audit/audit-writer";
 import { Money } from "@/platform/money/money";
+import { comparePilotMonth } from "@/modules/finance/domain/pilot-month";
+import { parseCsv } from "@/platform/imports/csv";
+import { spreadsheetCsvCell } from "@/platform/exports/spreadsheet-cell";
 import { hashRateLimitKey, rateLimitWindowStart } from "@/platform/rate-limit/postgres-rate-limiter";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import { AccountantPostingExportRepository } from "@/modules/finance/infrastructure/accountant-posting-export-repository";
@@ -87,6 +90,32 @@ async function bankExportFixture(amounts?: string[]) {
 }
 
 describe("native complete accountant posting exports", () => {
+  it("rechecks an imported bank line against its original allocation and withdraws the pilot result after release", async () => {
+    const f = await bankExportFixture(), actor = f.ctx, accountId = f.banks.receipt.id;
+    const externalId = "pilot-" + randomUUID();
+    await f.admit("Date;ID;Reference;Description;Amount;Currency\n2024-02-29;" + externalId + ";legacy;Original pilot bank transfer;0.07;MAD");
+    const line = await withTenant(db, f.org, tx => tx.bankStatementLine.findFirstOrThrow({ where: { externalId } }));
+    const command = { action: "MATCH", accountId, currency: "MAD", expected: [{ id: f.posting.id, amount: "0.07" }],
+      actual: [{ id: line.id, amount: "0.07" }], reason: "Locate the original bank deposit in a different accounting period", varianceAction: null };
+    const reviewed = await reviewBankReconciliation(actor, command, { db });
+    const matched = await matchBankStatement(actor, { ...command, reviewFingerprint: reviewed.reviewFingerprint, idempotencyKey: randomUUID() }, { db });
+    const query = { ...input, kind: "BANK_RECONCILIATION", accountId, locale: "en", fromOn: "2024-02-01", toOn: "2024-02-29" };
+    const compare = (csv: string | null) => prepareAccountantExport(actor, query,
+      (document, limit) => comparePilotMonth(document, limit, csv, en.AccountantExports.pilot), { db });
+    const original = await snapshot(f);
+    const rows = parseCsv((await compare(null)).csv);
+    expect(rows).toHaveLength(2);
+    expect(rows[1].slice(1, 7)).toEqual(["line:" + line.id, "2024-02-29", "legacy", "MAD", "0.07", "ACTIVE"]);
+    rows[1].splice(7, 3, externalId, "2024-02-29", "0.07");
+    const csv = rows.map(row => row.map(cell => spreadsheetCsvCell(cell)).join(",")).join("\n");
+    expect(await compare(csv)).toMatchObject({ equal: 1, open: 0, explained: 0 });
+    await releaseBankReconciliation(actor, { action: "RELEASE", id: matched.id, idempotencyKey: randomUUID(),
+      reason: "Reopen this allocation in the original bank reconciliation" }, { db });
+    await expect(compare(csv)).rejects.toThrow(AccountantExportChangedError);
+    expect(parseCsv((await compare(null)).csv)[1][6]).toBe("UNALLOCATED");
+    expect(await snapshot(f)).toEqual(original);
+  });
+
   it("retains historical bank bindings and their original expected legs after configuration changes before any bank statement import",async()=>{
     const f=await fixture(),oldCode=f.banks.receipt.code;
     await withTenant(db,f.org,async tx=>{const rules=new ConfigRuleRepository(tx,f.org),bankPolicy={source:"ORIGINAL_BANK_STATEMENT",accounts:[{account_code:oldCode,bank_id:"actual-historical-bank",branch_id:null,account_id:"actual-retained-account",account_type:"CHECKING",currency:"MAD",csv:null,ofx:true}],encoding:"UTF-8",max_bytes:1000000,max_rows:5000,matching:{date_window_days:0,amount_tolerance:"0.00",reference:"EXACT",admission:"EXPLICIT_REVIEW",ledger_effect:"NONE"},source_corrections:"APPEND_AND_REOPEN_REVIEW",duplicate_csv_without_id:"RETAIN_EVERY_ROW"};
