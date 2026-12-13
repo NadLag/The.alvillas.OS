@@ -1,6 +1,8 @@
+import process from "node:process";
+import console from "node:console";
 import { randomUUID,randomBytes,createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { appendFileSync,copyFileSync,existsSync,lstatSync,mkdirSync,mkdtempSync,readFileSync,
+import { appendFileSync,copyFileSync,existsSync,lstatSync,mkdirSync,mkdtempSync,
   realpathSync,rmSync,unlinkSync,writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
