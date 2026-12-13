@@ -3443,7 +3443,8 @@
       "TRANSFER": "Transfer",
       "ADVANCE": "Staff advance",
       "RETURN": "Advance return",
-      "CUSTODY_HANDOVER": "Cash custody handover"
+      "CUSTODY_HANDOVER": "Cash custody handover",
+      "CUSTODY_RETENTION": "Cash retained for expenses"
     },
     "amount": "Amount",
     "currency": "Currency",
@@ -3472,7 +3473,9 @@
     "error": "The transfer could not be completed. Your entered details remain available to retry.",
     "loading": "Loading transfers…",
     "retry": "Try again",
-    "custodyAvailable": "Remaining custody for this receipt: {amount} {currency}. Record only the amount actually handed over.",
+    "custodyAvailable": "This receipt has {amount} {currency} remaining. Select the receiving account for a handover or the collector’s own wallet for authorized expenses.",
+    "retentionWallet": "{name} · Retain for expenses",
+    "confirmRetention": "I authorize the collector to keep this amount for expenses. Each expense still requires its own record and any required approvals.",
     "recover": "Recover handover result"
   },
   "OwnerLedger": {

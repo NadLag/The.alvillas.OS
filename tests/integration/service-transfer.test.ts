@@ -1,3 +1,4 @@
+import {createCollectorWallet,grantCollectorWallet} from "./support/collector-wallet";
 import {randomUUID,randomBytes} from "node:crypto";
 import {PrismaClient} from "@prisma/client";
 import {beforeAll,afterAll,it,expect} from "vitest";
@@ -32,6 +33,73 @@ it("hands over only outstanding actual driver cash through canonical native tran
  const resource=await withTenant(db,f.organizationId,async tx=>(await new FinancialTransactionResourceRepository(tx,f.organizationId).transactionResources([first.id])).get(first.id)!);expect(financialAttachmentAuthorityChecks(resource,"view")?.some(check=>check.resource.type==="cash_collection"&&check.resource.id===source.id)).toBe(true);
  const restricted={...f.ctx,authContext:{...f.ctx.authContext,permissions:new Set([...f.ctx.authContext.permissions].filter(key=>key!=="cash_collection:view"))}};await expect(getFinancialTransferEditor(restricted,{cashCollectionId:source.id},f.deps)).rejects.toThrow();expect((await listFinancialTransfers(restricted,{},f.deps)).rows.map(row=>row.id)).not.toContain(first.id);const history=await listAuditHistory(restricted,{resourceType:"financial_transaction",resourceId:first.id,action:"finance.transfer.posted"},f.deps);expect(history.rows).toHaveLength(1);expect(history.rows.every(row=>row.after===maskedValue&&row.reason===maskedValue)).toBe(true);
  const reversed=await voidFinancialTransfer(f.ctx,{id:first.id,reason:"Reverse the exact actual partial handover with an immutable opposite"},f.deps);expect(reversed.idempotent).toBe(false);expect((await getFinancialTransferEditor(f.ctx,{cashCollectionId:source.id},f.deps)).custody?.available.amount).toBe("240.00");const last=await postFinancialTransfer(f.ctx,{...input,amount:"240.00",idempotencyKey:randomUUID()},f.deps);expect(last.id).not.toBe(first.id);expect((await getFinancialTransferEditor(f.ctx,{cashCollectionId:source.id},f.deps)).custody?.available.amount).toBe("0.00");await expect(postFinancialTransfer(f.ctx,{...input,amount:"0.01",idempotencyKey:randomUUID()},f.deps)).rejects.toThrow();
+});
+it("separates money retained by the collector from company deposits and preserves both authorities",async()=>{
+ const f=await nativeServiceOrderFinancialFixture(admin,db,"EMPLOYEE",undefined,undefined,{pickup:"Original native custody pickup",destination:"Original managed villa",pickupTime:"09:00"});
+ const org=f.organizationId;
+ const {source,own,other,bank,grant}=await withTenant(db,org,async tx=>{
+  const source=await new CashCustodyRepository(tx,org).handoverSource(f.input.collectionId);
+  if(!source)throw Error("Original receipt required");
+  const grant=await grantCollectorWallet(tx,org,f.account.id,f.person.id);
+  const stranger=await tx.person.create({data:{organizationId:org,displayName:"Unrelated driver"}});
+  const own=await createCollectorWallet(tx,org,source.collectorPersonId,f.account.id);
+  const other=await createCollectorWallet(tx,org,stranger.id,f.account.id);
+  const bank=await new FinanceRepository(tx,org).ensureLedgerAccount({code:"DEPOSIT_"+randomUUID().replaceAll("-","").toUpperCase(),name:"Dedicated bank for partial deposit",accountType:"ASSET_LOCATION",normalSide:"DEBIT"});
+  return {source,own,other,bank,grant};
+ });
+ const ctx={...f.ctx,authContext:{...await authContextForAccount(org,f.account.id,{db}),personId:f.person.id}};
+ const editor=()=>getFinancialTransferEditor(ctx,{cashCollectionId:source.id},f.deps);
+ const view=await editor();
+ expect(view.accounts).toContainEqual({id:own.account.id,name:own.account.name,retention:true});
+ expect(view.accounts.map(row=>row.id)).not.toContain(other.account.id);
+ await expect(getFinancialTransferEditor(ctx,{cashCollectionId:source.id,to:other.account.id},f.deps)).rejects.toThrow();
+ const input={fromAccountId:source.custodyAccountId,toAccountId:own.account.id,kind:"CUSTODY_RETENTION",cashCollectionId:source.id,
+  amount:"139.87",currency:"MAD",purpose:"Retain the balance for authorized shopping",reason:"Original driver keeps only the approved amount",idempotencyKey:randomUUID()};
+ for(const fields of [{toAccountId:other.account.id},{toAccountId:bank.id},{kind:"CUSTODY_HANDOVER"},{kind:"ADVANCE",cashCollectionId:undefined},{cashCollectionId:randomUUID()}]){
+  await expect(postFinancialTransfer(ctx,{...input,...fields,idempotencyKey:randomUUID()},f.deps)).rejects.toThrow();
+ }
+ const denied={...ctx,authContext:{...ctx.authContext,permissions:new Set([...ctx.authContext.permissions].filter(k=>!k.startsWith("wallet:")))}};
+ await expect(postFinancialTransfer(denied,input,f.deps)).rejects.toThrow();
+ await expect(postFinancialTransfer({...ctx,organizationId:randomUUID()},input,f.deps)).rejects.toThrow();
+ const deposit={...input,kind:"CUSTODY_HANDOVER",toAccountId:bank.id,amount:"100.13",purpose:"Deposit a portion of the original collection",idempotencyKey:randomUUID()};
+ const handed=await postFinancialTransfer(ctx,deposit,f.deps);
+ const [retained,replay]=await Promise.all([postFinancialTransfer(ctx,input,f.deps),postFinancialTransfer(ctx,input,f.deps)]);
+ expect(retained.id).toBe(replay.id);
+ expect([retained.idempotent,replay.idempotent].sort()).toEqual([false,true]);
+ expect((await editor()).custody?.available.amount).toBe("0.00");
+ await expect(postFinancialTransfer(ctx,{...input,amount:"0.01",idempotencyKey:randomUUID()},f.deps)).rejects.toThrow();
+ const nonce={cashCollectionId:source.id,idempotencyKey:input.idempotencyKey};
+ expect(await recoverCustodyHandover(ctx,nonce,f.deps)).toEqual({recorded:true,id:retained.id});
+ await expect(recoverCustodyHandover(denied,nonce,f.deps)).rejects.toThrow();
+ expect((await listFinancialTransfers(denied,{},f.deps)).rows.map(r=>r.id)).not.toContain(retained.id);
+ const history=await listAuditHistory(denied,{resourceType:"financial_transaction",resourceId:retained.id,action:"finance.transfer.posted"},f.deps);
+ expect(history.rows).toHaveLength(1);expect(history.rows[0].after).toEqual(maskedValue);
+ const evidence=await withTenant(db,org,async tx=>{
+   const resource=(await new FinancialTransactionResourceRepository(tx,org).transactionResources([retained.id])).get(retained.id)!;
+   const lines=await tx.posting.findMany({where:{organizationId:org,transactionId:retained.id}});
+   return {checks:financialAttachmentAuthorityChecks(resource,"view"),lines};
+ });
+ expect(evidence.checks?.some(c=>c.resource.type==="wallet"&&c.resource.id===own.link.id)).toBe(true);
+ expect(evidence.checks?.some(c=>c.resource.type==="cash_collection"&&c.resource.id===source.id)).toBe(true);
+ expect(evidence.lines.map(p=>[p.ledgerAccountId,p.side,p.bucket,p.amount.toFixed(2)]).sort()).toEqual([
+   [own.account.id,"DEBIT","CUSTODY_RETENTION","139.87"],[source.custodyAccountId,"CREDIT","CUSTODY_RETENTION","139.87"]].sort());
+ const reversal={id:retained.id,reason:"Cancel only the retained advance by exact opposite"};
+ await expect(voidFinancialTransfer(denied,reversal,f.deps)).rejects.toThrow();
+ const result=await voidFinancialTransfer(ctx,reversal,f.deps);
+ expect((await voidFinancialTransfer(ctx,reversal,f.deps)).reversalTransactionId).toBe(result.reversalTransactionId);
+ expect((await editor()).custody?.available.amount).toBe("139.87");
+ await voidFinancialTransfer(ctx,{id:handed.id,reason:"Cancel only the original deposit by exact opposite"},f.deps);
+ expect((await editor()).custody?.available.amount).toBe("240.00");
+ const competitors=[deposit,input].map(command=>({...command,amount:"130.00",idempotencyKey:randomUUID()}));
+ const concurrent=await Promise.allSettled(competitors.map(command=>postFinancialTransfer(ctx,command,f.deps)));
+ expect(concurrent.map(item=>item.status).sort()).toEqual(["fulfilled","rejected"]);
+ expect((await editor()).custody?.available.amount).toBe("110.00");
+ for(const item of concurrent)if(item.status==="fulfilled"){
+  await voidFinancialTransfer(ctx,{id:item.value.id,reason:"Cancel the single accepted competing movement"},f.deps);
+ }
+ expect((await editor()).custody?.available.amount).toBe("240.00");
+ await withTenant(db,org,tx=>tx.roleAssignment.update({where:{id:grant.id},data:{validTo:new Date("2020-01-02")}}));
+ await expect(postFinancialTransfer(ctx,{...input,idempotencyKey:randomUUID()},f.deps)).rejects.toThrow();
 });
 async function fixture(){const f=await nativeServiceOrderFixture(admin,db),terms={schemaVersion:1 as const,task_type:"TRANSFER"as const,cash:"NATIVE_CASH_CUSTODY"as const},draft={...f.draft,entry:{...f.entry,order_terms:{...f.entry.order_terms,transfer_order:terms}}},review=await previewServiceCatalogChange(f.ctx,draft,f.deps);await publishServiceCatalogChange(f.ctx,{draft,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID()},f.deps);const transfer={pickup:"Actual original airport terminal",destination:"Actual managed property entrance",pickupTime:"09:00",flightReference:"AT 123",instructions:"Meet at the actual requested pickup point"},request={...f.request,transfer},priced=await previewServiceOrder(f.ctx,request,f.deps),order=await createServiceOrder(f.ctx,{request,reviewFingerprint:priced.reviewFingerprint,idempotencyKey:randomUUID()},f.deps);return{...f,request,transfer,terms,order};}
 it("retains the original pickup, configured price and task kind without creating cash or work",async()=>{

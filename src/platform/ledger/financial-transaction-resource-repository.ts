@@ -61,7 +61,20 @@ export class FinancialTransactionResourceRepository {
         }));
         return ids.size === 1 ? [...ids][0] : undefined;
       };
-      const custodyId=dimension("custody_collection_id"),custody=custodyId?custodyRows.get(custodyId):null,custodySources=custodyId?[...custody?cashCustodyDisclosureSources(this.organizationId,custody):[],...row.postings.map(line=>({type:"financial_transaction",organizationId:this.organizationId,id:line.ledgerAccount.id,financialRecordId:line.ledgerAccount.id,amount:line.amount.toString(),occurredAt:row.occurredAt,dataClass:"financial"as const}))]:undefined;
+      const custodyId = dimension("custody_collection_id"), custody = custodyId ? custodyRows.get(custodyId) : null;
+      const custodyAccounts: Resource[] = [];
+      let boundCustody = Boolean(custody);
+      if (custody) for (const line of row.postings) {
+        const account = line.ledgerAccount, amount = line.amount.toString();
+        custodyAccounts.push({ type: "financial_transaction", organizationId: this.organizationId, id: account.id,
+          financialRecordId: account.id, amount, occurredAt: row.occurredAt, dataClass: "financial" });
+        if (account.accountType === "STAFF_WALLET") {
+          const wallet = expenseFundingWalletResource(this.organizationId, account, amount, row.occurredAt);
+          if (!wallet || account.teamWallet?.personId !== custody.collectorPersonId) boundCustody = false;
+          else custodyAccounts.push(wallet);
+        }
+      }
+      const custodySources = boundCustody && custody ? [...cashCustodyDisclosureSources(this.organizationId, custody), ...custodyAccounts] : [];
       const claimId=employeeClaims.get(row.id),claim=claimId?claims.get(claimId):undefined,settlement=Boolean(claimId&&!row.employeeRecognitionLine&&!row.employeeCorrectionOpposite),sources=settlement&&claimId?employeeSettlementAuditSources({organizationId:this.organizationId,claimId,originalJournalId:row.reversesTransactionId??row.id,postedAt:row.occurredAt,receipt:receipts.get(row.reversesTransactionId??row.id),accounts:row.postings.map(posting=>posting.ledgerAccount)}):null;
       const bound=!settlement||sources?.bound,fundingSources=sources?.financialSources??[],walletSources=sources?.walletSources??[];
       const expenseId=expenseClaim(row.postings),purchase=expenseId?expenseRoots.get(expenseId):null;
@@ -76,7 +89,7 @@ export class FinancialTransactionResourceRepository {
         assignedUserAccountId: row.createdBy, occurredAt: row.occurredAt, status: "POSTED",
         propertyId: dimension("property_id"), ownerId: dimension("owner_id"), reservationId: dimension("reservation_id"),
         amount: totals.size === 1 ? [...totals.values()][0].amount.toString() : undefined, dataClass: "financial",
-        ...(expenseId?{personalExpenseSources}:{}),...(custodyId?{custodySources:custody?custodySources:[]}:{}),
+        ...(expenseId?{personalExpenseSources}:{}),...(custodyId?{custodySources}:{}),
         ...payment ? { guestPayment: { receiptId: payment.id, actorId: payment.createdBy, reason: payment.originalAudit.reason, provenance: payment.provenance,
           originalCollectionId: payment.originalCollectionId, receivedAt: payment.receivedAt,
           fundingSources: [{ type: "financial_transaction", organizationId: this.organizationId, id: payment.account.id, financialRecordId: payment.account.id,
