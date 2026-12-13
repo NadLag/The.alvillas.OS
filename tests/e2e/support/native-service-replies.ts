@@ -37,7 +37,7 @@ async function captureWithPlaywright(route: Route): Promise<APIResponse> {
 /** Keep the original HTTP reply available after the client cancels a completed read.
  * Forward each observed browser POST once, with its actual cookies and headers;
  * return that exact server response to the UI without changing its body or status. */
-export async function nativeServiceReplies(page:Page,family:"catalog"|"orders",freshConnectionFor?:"financial"){
+export async function nativeServiceReplies(page:Page,family:"catalog"|"orders",freshConnectionFor?:"financial"|"chefTask"){
  const path = family==="catalog" ? "/api/services/catalog/" : "/api/services/orders/";
  return observeNativeReplies<NativeReply>(page, path, (route, operation) =>
   operation===freshConnectionFor ? captureOnFreshConnection(route) : captureWithPlaywright(route));
