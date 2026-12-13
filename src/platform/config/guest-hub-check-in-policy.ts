@@ -1,10 +1,8 @@
 import { z } from "zod";
+import { guestHubCheckInReadinessSchema, guestHubCheckInRequirementSchema } from "./guest-hub-disclosed-information";
 
 export const guestHubCheckInPolicyKey = "guest_hub.check_in";
-
-export const guestHubCheckInRequirementSchema = z.enum([
-  "PROFILE", "ARRIVAL_DETAILS", "DEPARTURE_DETAILS", "HOUSE_RULES", "IDENTITY_DOCUMENTS", "SIGNED_AGREEMENT"
-]);
+export { guestHubCheckInReadinessSchema, guestHubCheckInRequirementSchema };
 export type GuestHubCheckInRequirement = z.infer<typeof guestHubCheckInRequirementSchema>;
 
 export const guestHubCheckInPolicySchema = z.object({
@@ -16,8 +14,4 @@ export const guestHubCheckInPolicySchema = z.object({
   path: ["required_forms"], message: "enabled_guest_check_in_requires_explicit_forms"
 });
 
-export const guestHubCheckInReadinessSchema = z.object({
-  ready: z.boolean(),
-  requirements: z.array(z.object({ form: guestHubCheckInRequirementSchema, complete: z.boolean() }).strict())
-}).strict();
 export type GuestHubCheckInReadiness = z.infer<typeof guestHubCheckInReadinessSchema>;
