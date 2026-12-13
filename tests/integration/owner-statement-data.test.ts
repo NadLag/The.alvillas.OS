@@ -27,6 +27,9 @@ import { identityActorContextFromSession } from "@/modules/identity/application/
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { totpCode } from "@/platform/auth/totp";
 import { prepareAccountantExport } from "@/modules/finance/application/accountant-export-service";
+import { comparePilotMonth } from "@/modules/finance/domain/pilot-month";
+import { parseCsv } from "@/platform/imports/csv";
+import { spreadsheetCsvCell } from "@/platform/exports/spreadsheet-cell";
 import { exportAccountantFile, type AccountantExportLabels } from "@/modules/finance/application/accountant-file-export";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { accountantExportFixtureAuthority } from "./support/accountant-export";
@@ -389,6 +392,34 @@ describe("native shared statement generation", () => {
     expect(rendered).toBe(true); expect(await facts(f.org)).toEqual(original);
     expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.accountant_export.generated" } }))).toBe(0);
   });
+  it("compares a full legacy month against the authorized original ledger and rejects a superseded template", async () => {
+    const f = await fixture(), actor = await exporter(f);
+    await append(f, "EUR", "9007199254740993.07", "2024-10-31T23:30:00Z");
+    await append(f, "EUR", "0.03", "2024-11-02T12:00:00Z", "DEBIT");
+    const original = await facts(f.org);
+    const input = { kind: "OWNER_STATEMENTS", format: "CSV", locale: "en", fromOn: "2024-11-01", toOn: "2024-11-30", currency: "EUR",
+      ownerId: f.owner.id, propertyId: f.property.id, reason: "Compare the historical owner month to the legacy book" };
+    const compare = (csv: string | null) => prepareAccountantExport(actor, input,
+      (document, limit) => comparePilotMonth(document, limit, csv, en.AccountantExports.pilot), { db });
+    const [header, ...rows] = parseCsv((await compare(null)).csv);
+    expect(rows.map(row => [row[2], row[5]])).toEqual([
+      ["2024-11-01", "0.00"], ["2024-11-30", "9007199254740993.04"],
+      ["2024-11-01", "9007199254740993.07"], ["2024-11-02", "-0.03"]
+    ]);
+    rows.forEach((row, index) => row.splice(7, 3, "external-" + index, row[2], row[5]));
+    rows[2][9] = "9007199254740993.00";
+    const file = [header, ...rows].map(row => row.map((value, column) => spreadsheetCsvCell(value, column === 5 || column === 9)).join(",")).join("\n");
+    const review = await compare(file);
+    expect(review).toMatchObject({ equal: 3, open: 1, explained: 0 });
+    expect(parseCsv(review.csv)[3][11]).toBe("0.07");
+    expect(await facts(f.org)).toEqual(original);
+    await append(f, "EUR", "0.01", "2024-11-03T12:00:00Z");
+    const updated = await facts(f.org);
+    await expect(compare(file)).rejects.toThrow(AccountantExportChangedError);
+    expect(await facts(f.org)).toEqual(updated);
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.accountant_export.generated" } }))).toBe(2);
+  });
+
   it("shares the financial calendar and exact source totals between owner portal and real CSV/PDF exports", async () => {
     const f = await fixture(), actor = await exporter(f);
     await append(f, "EUR", "9007199254740993.07", "2026-11-01T23:30:00Z");

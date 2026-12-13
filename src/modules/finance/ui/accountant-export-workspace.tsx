@@ -46,6 +46,8 @@ function NativeChoice({ kind, locale, currency, value, onChange, onDenied, disab
 }
 
 export function AccountantExportWorkspace({ locale }: { locale: AppLocale }) {
+  const [pilotRequest, setPilotRequest] = useState(false);
+  const [comparison, setComparison] = useState<{ equal: number; open: number; explained: number } | null>(null);
   const t = useTranslations("AccountantExports"), [data, setData] = useState<AccountantExportEditor | null>(null), [state, setState] = useState<State>("loading"), [reload, setReload] = useState(0),
     [kind, setKind] = useState<AccountantReportKind>("TRANSACTIONS"), [format, setFormat] = useState<AccountantExportFormat>("CSV"), [currency, setCurrency] = useState(""),
     [fromOn, setFromOn] = useState(""), [toOn, setToOn] = useState(""), [reason, setReason] = useState(""), [property, setProperty] = useState<Choice | null>(null), [owner, setOwner] = useState<Choice | null>(null), [bank, setBank] = useState<Choice | null>(null),
@@ -63,12 +65,27 @@ export function AccountantExportWorkspace({ locale }: { locale: AppLocale }) {
   useEffect(() => { const offline = () => { wipe(); setState("offline"); }; window.addEventListener("offline", offline); return () => { window.removeEventListener("offline", offline); command.current?.abort(); if (downloadUrl.current) URL.revokeObjectURL(downloadUrl.current); }; }, [wipe]);
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    setComparison(null);
+    const mode = (event.nativeEvent as SubmitEvent).submitter?.dataset.pilot;
+    setPilotRequest(!!mode);
+    const file = (event.currentTarget.elements.namedItem("comparison") as HTMLInputElement | null)?.files?.[0];
     const filtered = ["TRANSACTIONS", "INCOME", "EXPENSES", "OWNER_STATEMENTS"].includes(kind), parsed = accountantExportInputSchema.safeParse({ kind, format, locale, currency, fromOn, toOn, reason,
       ...(filtered && property ? { propertyId: property.id } : {}), ...(kind === "OWNER_STATEMENTS" && owner ? { ownerId: owner.id } : {}), ...(kind === "BANK_RECONCILIATION" && bank ? { accountId: bank.id } : {}) });
     if (!parsed.success) { setState("validation"); return; } if (!navigator.onLine) { wipe(); setState("offline"); return; }
     const controller = new AbortController(); command.current?.abort(); command.current = controller; setState("sending");
     try {
-      const response = await fetch("/api/finance/accountant-exports/download", { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body: JSON.stringify(parsed.data), signal: controller.signal });
+      let csv: string | null = null;
+      if (mode === "review") {
+        if (!file?.size) throw new ExportHttpError("validation");
+        if (file.size > 4 * 1024 * 1024) throw new ExportHttpError("capacity_exceeded");
+        try { csv = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()); }
+        catch { throw new ExportHttpError("validation"); }
+      }
+      if (controller.signal.aborted) return;
+      const body = JSON.stringify(mode ? { selection: parsed.data, csv } : parsed.data);
+      if (mode && new Blob([body]).size > 4 * 1024 * 1024) throw new ExportHttpError("capacity_exceeded");
+      const response = await fetch(mode ? "/api/finance/accountant-exports/pilot" : "/api/finance/accountant-exports/download",
+        { method: "POST", credentials: "same-origin", cache: "no-store", headers: { "Content-Type": "application/json" }, body, signal: controller.signal });
       if (controller.signal.aborted) return; if (!response.ok) await failure(response);
       const extension = format === "EXCEL" ? "xlsx" : format.toLowerCase(), expected = format === "CSV" ? "text/csv" : format === "EXCEL" ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" : "application/pdf";
       const name = /filename="([^"]+)"/u.exec(response.headers.get("content-disposition") ?? "")?.[1];
@@ -76,12 +93,16 @@ export function AccountantExportWorkspace({ locale }: { locale: AppLocale }) {
       const blob = await response.blob(); if (controller.signal.aborted) return; if (downloadUrl.current) URL.revokeObjectURL(downloadUrl.current);
       const url = URL.createObjectURL(blob); downloadUrl.current = url; const link = document.createElement("a"); link.href = url; link.download = name; document.body.append(link); link.click(); link.remove(); setReason(""); setState("success");
       setTimeout(() => { URL.revokeObjectURL(url); if (downloadUrl.current === url) downloadUrl.current = null; }, 1000);
+      if (mode === "review") {
+        const count = (name: string) => Number(response.headers.get("X-Pilot-" + name));
+        setComparison({ equal: count("Equal"), open: count("Open"), explained: count("Explained") });
+      }
     } catch (error) { if (!controller.signal.aborted) { const code = error instanceof ExportHttpError ? error.code : navigator.onLine ? "unavailable" : "offline"; if (code === "forbidden" || code === "offline") wipe(); setState(code); } }
     finally { if (command.current === controller) command.current = null; }
   }
   if (!data) return <section className="resource-form"><p role={state === "loading" ? "status" : "alert"} data-testid="accountant-export-result">{t(state)}</p>{state !== "loading" ? <button type="button" className="secondary-button" onClick={() => { setState("loading"); setReload(value => value + 1); }}>{t("reload")}</button> : null}</section>;
   const busy = state === "sending", propertyEnabled = ["TRANSACTIONS", "INCOME", "EXPENSES", "OWNER_STATEMENTS"].includes(kind);
-  return <form className="resource-form" onSubmit={event => { void submit(event); }} data-testid="accountant-export-form"><p>{t("calendar", { timezone: data.timezone })}</p>
+  return <form className="resource-form" onChange={() => setComparison(null)} onSubmit={event => { void submit(event); }} data-testid="accountant-export-form"><p>{t("calendar", { timezone: data.timezone })}</p>
     <fieldset className="form-grid" disabled={busy}><legend>{t("reportSettings")}</legend>
       <label className="field"><span>{t("report")}</span><select data-testid="accountant-report" value={kind} onChange={event => { setKind(event.target.value as AccountantReportKind); setState("ready"); }}>{data.reports.map(value => <option key={value} value={value}>{t(`reports.${value}`)}</option>)}</select></label>
       <label className="field"><span>{t("format")}</span><select data-testid="accountant-format" value={format} onChange={event => { setFormat(event.target.value as AccountantExportFormat); setState("ready"); }}>{data.formats.map(value => <option key={value} value={value} disabled={value === "PDF" && locale === "ar" && !data.arabicPdfAvailable}>{t(`formats.${value}`)}</option>)}</select></label>
@@ -95,6 +116,18 @@ export function AccountantExportWorkspace({ locale }: { locale: AppLocale }) {
     {locale === "ar" && !data.arabicPdfAvailable ? <p>{t("arabicPdfUnavailable")}</p> : null}
     <label className="field"><span>{t("reason")}</span><textarea data-testid="accountant-reason" value={reason} required minLength={6} maxLength={1000} dir="auto" disabled={busy} onChange={event => { setReason(event.target.value); setState("ready"); }} /></label>
     <button className="primary-button" type="submit" disabled={busy || format === "PDF" && locale === "ar" && !data.arabicPdfAvailable} data-testid="accountant-download">{t(busy ? "sending" : "download")}</button>
-    {!["ready", "sending"].includes(state) ? <p role={state === "success" ? "status" : "alert"} data-testid="accountant-export-result">{t(state)}</p> : null}
+    {format === "CSV" && (kind === "OWNER_STATEMENTS" || kind === "BANK_RECONCILIATION") ?
+      <details key={[kind, currency, fromOn, toOn, property?.id, owner?.id, bank?.id].join("/")} className="resource-form">
+        <summary data-testid="pilot-month">{t("pilot.title")}</summary>
+        <p>{t(kind === "OWNER_STATEMENTS" ? "pilot.ownerHelp" : "pilot.bankHelp")}</p>
+        <button className="secondary-button" type="submit" data-pilot="template" disabled={busy}>{t("pilot.template")}</button>
+        <p>{t("pilot.instructions")}</p>
+        <label className="field"><span>{t("pilot.upload")}</span>
+          <input type="file" name="comparison" accept=".csv,text/csv" disabled={busy} />
+        </label>
+        <button className="secondary-button" type="submit" data-pilot="review" disabled={busy}>{t("pilot.compare")}</button>
+        {comparison && state === "success" ? <p role="status" data-testid="pilot-summary">{t("pilot.summary", comparison)}</p> : null}
+      </details> : null}
+    {!["ready", "sending"].includes(state) ? <p role={state === "success" ? "status" : "alert"} data-testid="accountant-export-result">{t(pilotRequest && state === "validation" ? "pilot.invalid" : state)}</p> : null}
   </form>;
 }
