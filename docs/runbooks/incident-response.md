@@ -1,5 +1,19 @@
 # Incident response
 
+## Release monitor
+
+Run the monitor from a trusted operator host outside the deployment. Set the expected full commit from the approved release record and choose time limits in milliseconds for the probe and clock skew. Use an independent scheduler at the agreed interval. Keep the previous expected commit until promotion is authorized.
+
+```sh
+npm run ops:monitor -- --target staging --expected "$RELEASE_SHA" --timeout-ms "$PROBE_TIMEOUT_MS" --freshness-ms "$FRESHNESS_MS"
+```
+
+The command accepts only the pinned staging and production origins. For a protected origin, inject its own `VERCEL_AUTOMATION_BYPASS_SECRET` from the scheduler's secret store. Redirects fail the probe. Repeat `--require email` with each provider name required by the release. The monitor checks the database, time zone data and all required dependencies even without these flags.
+
+Exit 0 means all three probes agree. Exit 1 indicates a failed probe. Exit 2 indicates an invalid invocation or unavailable alert delivery. Route both nonzero exits and a missing scheduler heartbeat to the on-call operator. Preserve the request ID and endpoint findings in the private incident record.
+
+Enable `--alert` only for an approved destination with `SENTRY_DSN` injected for that environment. One failed run attempts one redacted event. During the supervised drill, use a deliberately different expected commit on staging, correlate the event with its request ID, record human acknowledgment, restore the correct commit and check that the next invocation exits 0. Confirm escalation separately if the provider cannot accept an event.
+
 ## Open and contain
 
 Assign one incident lead and one evidence keeper. Record the environment, deployment SHA, first observed time in UTC, affected functions and request or run IDs in the private incident record. Keep guest details, credentials and raw financial data in their existing access-controlled systems.

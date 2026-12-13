@@ -139,7 +139,10 @@ test.describe("retained guest service requests", () => {
     await requestGuestServiceReview(page, orders);
     const review = orders.getByTestId("guest-service-order-review");
     await review.getByRole("checkbox", { name: ar.GuestServiceOrders.acknowledge }).check();
+    const admission = page.waitForResponse(response =>
+      response.request().method() === "POST" && response.url().endsWith("/service-orders/admit"));
     await review.getByRole("button", { name: ar.GuestServiceOrders.submit }).click();
+    expect((await admission).status()).toBe(200);
     await expect(orders.getByTestId("guest-service-order-receipt")).toBeVisible();
 
     const current = new URL(page.url());
