@@ -1,0 +1,63 @@
+name: Qualified public workspace mobile Lighthouse
+on:
+  push:
+    branches: [work/F-PRF-03-release-browser-dec13]
+    paths: [.github/workflows/isolated-public-lighthouse.yml]
+permissions: {}
+jobs:
+  public-mobile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.23.3
+          package-manager-cache: false
+      - name: Verify the staging alias and all mobile public budgets
+        shell: bash
+        run: |
+          set -euo pipefail
+          export STAGE='https://the-alvillas-os-staging.vercel.app'
+          export REVISION='333a005067d0ee05e913788474d64fbdb6ae9ce9'
+          export DEPLOYMENT='dpl_2MQjxDysfWADW8o1iwh7e14x3HaQ'
+          check_release(){
+            node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          const res = await fetch(process.env.STAGE + "/api/version", { redirect: "error", signal: AbortSignal.timeout(20000) });
+          assert.equal(res.status, 200);
+          const stage = await res.json();
+          assert.equal(stage.version, process.env.REVISION);
+          assert.equal(stage.deploymentId, process.env.DEPLOYMENT);
+          console.log("Qualified staging release", stage.version, stage.deploymentId);
+          NODE
+          }
+          check_release
+          google-chrome --version
+          npm install --prefix "$RUNNER_TEMP/browser" --no-fund --no-audit --ignore-scripts --save-exact lighthouse@13.0.0
+          runner="$RUNNER_TEMP/browser/node_modules/lighthouse/cli/index.js"
+          test "$(node "$runner" --version)" = "13.0.0"
+          result=0
+          for locale in en fr ar; do
+            check_release
+            export PAGE="$STAGE/$locale" REPORT="$RUNNER_TEMP/public-$locale.json"
+            node "$runner" "$PAGE" --quiet --chrome-flags="--headless --disable-extensions --no-first-run" --only-categories=performance,accessibility,seo --output=json --output-path="$REPORT"
+            node --input-type=module <<'NODE' || result=1
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          const report = JSON.parse(readFileSync(process.env.REPORT, "utf8"));
+          assert(!report.runtimeError);
+          assert.equal(report.lighthouseVersion, "13.0.0");
+          assert.equal(report.configSettings.formFactor, "mobile");
+          assert.equal(report.configSettings.throttlingMethod, "simulate");
+          assert.equal(report.finalDisplayedUrl, process.env.PAGE);
+          const audits = report.audits;
+          const metrics = Object.fromEntries(["largest-contentful-paint","total-blocking-time","cumulative-layout-shift","first-contentful-paint"].map(k=>[k,audits[k].numericValue]));
+          const scores = Object.fromEntries(["performance","accessibility","seo"].map(k=>[k,report.categories[k].score]));
+          const resources = audits["network-requests"].details.items;
+          const thirdParty = resources.filter(r => r.url.startsWith("http") && new URL(r.url).origin !== process.env.STAGE);
+          console.log(JSON.stringify({page: process.env.PAGE, version:report.lighthouseVersion, scores, metrics, thirdParty: thirdParty.length, bytes: resources.reduce((n,r)=>n+r.transferSize,0)}));
+          for(const [key, score] of Object.entries(scores)) assert(Number.isFinite(score) && score >= 0.90, key);
+          NODE
+          done
+          check_release
+          exit "$result"
