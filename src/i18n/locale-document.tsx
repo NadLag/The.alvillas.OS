@@ -3,6 +3,7 @@ import { NextIntlClientProvider } from "next-intl";
 import { getMessages, getTranslations, setRequestLocale } from "next-intl/server";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
+import { WorkspaceMessages } from "./workspace-messages";
 import { defaultTimeZone } from "@/i18n/format";
 import { localeDirection, routing, type AppLocale } from "@/i18n/routing";
 
@@ -30,18 +31,21 @@ export async function LocaleDocument({ children, params, messageScopes }: Locale
 
   const appLocale = locale as AppLocale;
   setRequestLocale(appLocale);
-  const messages = await getMessages({ locale: appLocale });
-  const clientMessages = messageScopes
-    ? Object.fromEntries(messageScopes.map(scope => [scope, messages[scope]]))
-    : messages;
+  const content = <main className="shell">{children}</main>;
+  let localized;
+  if (messageScopes) {
+    const messages = await getMessages({ locale: appLocale });
+    const scoped = Object.fromEntries(messageScopes.map(scope => [scope, messages[scope]]));
+    localized = <NextIntlClientProvider locale={appLocale} messages={scoped} timeZone={defaultTimeZone}>
+      {content}
+    </NextIntlClientProvider>;
+  } else {
+    localized = <WorkspaceMessages locale={appLocale} timeZone={defaultTimeZone}>{content}</WorkspaceMessages>;
+  }
 
   return (
     <html lang={appLocale} dir={localeDirection(appLocale)}>
-      <body>
-        <NextIntlClientProvider locale={appLocale} messages={clientMessages} timeZone={defaultTimeZone}>
-          <main className="shell">{children}</main>
-        </NextIntlClientProvider>
-      </body>
+      <body>{localized}</body>
     </html>
   );
 }

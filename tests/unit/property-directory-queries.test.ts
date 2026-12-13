@@ -11,6 +11,7 @@ const directory = vi.hoisted(() => ({
   listProperties: vi.fn()
 }));
 
+vi.mock("server-only", () => ({}));
 vi.mock("next-intl/server", () => ({
   getTranslations: () => Promise.resolve((key: string) => key),
   setRequestLocale: vi.fn()
@@ -33,6 +34,7 @@ vi.mock("@/modules/organization/application/geography-service", () => ({
 
 const organizationId = "03e89589-2809-475c-b0b2-d84473f67d70";
 const actorId = "aabe3628-51fe-40cc-967e-0380ee57c83c";
+const personId = "83cbe9ed-0562-4f51-861e-67f981132bfe";
 const propertyRead = permissionKey("property", "view");
 const propertyCreate = permissionKey("property", "create");
 const ownerRead = permissionKey("owner", "view");
@@ -43,6 +45,7 @@ function actorWith(...permissions: string[]): CoreActorContext {
     actorId,
     authContext: {
       organizationId,
+      personId,
       permissions: new Set([propertyRead, ...permissions]),
       scopes: [{ organizationId }]
     }
@@ -78,6 +81,20 @@ describe("property directory reads", () => {
 
     expect(directory.listProperties).toHaveBeenCalledExactlyOnceWith(actor);
     expect(directory.listOwners).toHaveBeenCalledExactlyOnceWith(actor);
-    expect(directory.listGeography).toHaveBeenCalledExactlyOnceWith({ organizationId, actorId });
+    expect(directory.actorFromSession).toHaveBeenCalledTimes(1);
+    expect(directory.organizationFromSession).not.toHaveBeenCalled();
+    expect(directory.listGeography).toHaveBeenCalledExactlyOnceWith({ ...actor, personId });
+  });
+
+  it("does not load geography without a verified person", async () => {
+    const actor = actorWith(ownerRead, propertyCreate);
+    delete actor.authContext.personId;
+    directory.actorFromSession.mockResolvedValue(actor);
+
+    await PropertiesPage({ params: Promise.resolve({ locale: "ar" }) });
+
+    expect(directory.listProperties).toHaveBeenCalledExactlyOnceWith(actor);
+    expect(directory.organizationFromSession).not.toHaveBeenCalled();
+    expect(directory.listGeography).not.toHaveBeenCalled();
   });
 });

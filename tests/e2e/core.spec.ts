@@ -118,7 +118,11 @@ test.describe("owners and properties journey", () => {
     await page.getByTestId("owner-submit").click();
     await expect(page.getByRole("heading", { name: coOwnerName })).toBeVisible();
 
-    await page.goto("/en/app/properties");
+    const directory = await page.goto("/en/app/properties");
+    expect(directory?.status()).toBe(200);
+    const document = await directory!.text();
+    expect(document).toContain(en.Core.properties.title);
+    expect(document).not.toContain(en.BankReconciliation.configuration_unavailable);
     await expect(page.getByTestId("properties-page")).toBeVisible();
     await page.getByTestId("property-owner").selectOption({ label: ownerName });
     await page.getByTestId("property-name").fill(propertyName);

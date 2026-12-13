@@ -8,8 +8,7 @@ import { authorizeCollection } from "@/platform/authz/authorize";
 import { PropertyCreateForm } from "@/modules/core/ui/core-forms";
 import { PropertyRegisterTable } from "@/modules/core/ui/core-tables";
 import { listGeography } from "@/modules/organization/application/geography-service";
-import { organizationActorContextFromSession } from "@/modules/organization/application/organization-access";
-import { auth } from "@/platform/auth/session";
+import { renderSession } from "@/platform/auth/render-session";
 import { routing, type AppLocale } from "@/i18n/routing";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +26,7 @@ export default async function PropertiesPage({
   const appLocale = safeLocale(locale);
   setRequestLocale(appLocale);
 
-  const session = await auth();
+  const session = await renderSession();
   const ctx = await coreActorContextFromSession(session);
 
   if (!ctx) {
@@ -37,9 +36,9 @@ export default async function PropertiesPage({
   const canCreate = authorizeCollection(ctx.authContext, "create", "property")
     && authorizeCollection(ctx.authContext, "view", "owner");
   const emptyGeography = { cities: [], regions: [] };
-  const creationGeography = canCreate
-    ? organizationActorContextFromSession(session).then((organization) =>
-        organization ? listGeography(organization).catch(() => emptyGeography) : emptyGeography)
+  const personId = ctx.authContext.personId;
+  const creationGeography = canCreate && personId
+    ? listGeography({ ...ctx, personId }).catch(() => emptyGeography)
     : emptyGeography;
   const [t, dsnT, owners, properties, geography] = await Promise.all([
     getTranslations("Core"),
