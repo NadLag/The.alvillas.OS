@@ -1,0 +1,8 @@
+{
+  "width": 360,
+  "height": 800,
+  "latencyMs": 150,
+  "downKbps": 1600,
+  "upKbps": 750,
+  "cpuSlowdown": 4
+}

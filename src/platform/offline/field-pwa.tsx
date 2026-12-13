@@ -63,18 +63,15 @@ export function FieldPwa({ organizationId, userId, audience = "assigned" }: Fiel
       await queue.migrateLegacy(scope, localStorage);
       await queue.restoreSubmittedCash(scope);
       if (disposed) return queue;
-      subscription = liveQuery(async () => {
-        const [entries, assigned, supervised] = await Promise.all([queue.entries(scope), queue.readCache(scope), queue.readCache(scope, "supervised")]);
-        return { entries, tasks: [...assigned.tasks, ...supervised.tasks] };
-      }).subscribe({ next: value => {
+      subscription = liveQuery(() => queue.readQueueAgeSnapshot(scope)).subscribe({ next: value => {
         const { entries } = value; queueSnapshot = value;
         setPending(entries.filter(entry => entry.syncStatus === "pending").length);
         setFailures(entries.filter(entry => entry.syncStatus !== "pending" && !entry.resolvedByClientOpId).length);
         refreshAge();
       }, error: () => { queueSnapshot = { entries: [], tasks: [] }; refreshAge(); setNotice("unavailable"); } });
-      cacheSubscription = liveQuery(() => queue.readCache(scope, audience)).subscribe({ next: value => {
+      cacheSubscription = liveQuery(() => queue.readCacheSummary(scope, audience)).subscribe({ next: value => {
         prepared = Boolean(value.state?.snapshotAt && !value.state.invalidated);
-        if (value.state?.snapshotAt) setCached(value.tasks.length);
+        if (value.state?.snapshotAt) setCached(value.count);
         else if (value.state?.invalidated) setCached(null);
       }, error: () => setCached(null) });
       return queue;

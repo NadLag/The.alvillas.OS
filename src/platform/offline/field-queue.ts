@@ -11,7 +11,7 @@ const legacyQueueKey = "alvillas.fieldTaskQueue.v1";
 const legacyDeviceKey = "alvillas.fieldDeviceId.v1";
 export class FieldQueue extends FieldQueueStore {
   async restoreSubmittedCash(scope: FieldQueueScope) {
-    const { state } = await this.readCache(scope); if (!state) return;
+    const state = await this.readCacheState(scope); if (!state) return;
     const drafts = await this.drafts.where("[organizationId+userId]").equals([scope.organizationId, scope.userId]).toArray();
     for (const draft of drafts) if (draft.cash?.submittedDeviceId) {
       const existing = (await this.entries(scope)).some(entry => entry.operation.client_op_id === draft.cash!.clientOpId ||
