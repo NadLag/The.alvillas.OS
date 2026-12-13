@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 import { z } from "zod";
@@ -6,16 +7,30 @@ import { AdminShell,ShellHeader } from "@/design-system/shells";
 import type { AppLocale } from "@/i18n/routing";
 import { formatCurrencyAmount,formatDateTime } from "@/i18n/format";
 import { getOwnerLedger,OwnerLedgerAccessError,OwnerLedgerConfigurationError } from "../application/owner-ledger-service";
-import { ownerLedgerBuckets,ownerLedgerPath } from "../domain/owner-ledger";
+import { ownerLedgerBuckets,ownerLedgerFilters,ownerLedgerPath } from "../domain/owner-ledger";
 import { ownerLedgerActor } from "./owner-ledger-access";
+import OwnerLedgerLoading from "./owner-ledger-loading";
 import { OwnerLedgerFunds } from "./owner-ledger-funds";
 import { OwnerLedgerFilters } from "./owner-ledger-filters";
 import { ownerPayoutWorkspacePath } from "../domain/owner-payout";
 
 export type OwnerLedgerSearch={fundsPage?:string;fromOn?:string;toOn?:string;currency?:string;timezone?:string;after?:string};
-export async function OwnerLedgerView({locale,ownerId,propertyId,query}:{locale:AppLocale;ownerId:string;propertyId?:string;query:OwnerLedgerSearch}){
+type OwnerLedgerViewProps = {locale:AppLocale;ownerId:string;propertyId?:string;query:OwnerLedgerSearch};
+
+export function OwnerLedgerView({locale,ownerId,propertyId,query}:OwnerLedgerViewProps) {
+  const {fromOn,toOn,currency,timezone,after,fundsPage}=query;
+  const filters={ownerId,propertyId,fromOn,toOn,currency,timezone,after,fundsPage};
+  // Validate before the loading boundary commits the HTTP status. The service also validates every caller.
+  if(!ownerLedgerFilters.safeParse(filters).success)notFound();
+  return <Suspense fallback={<OwnerLedgerLoading/>}>
+    <OwnerLedgerContent locale={locale} filters={filters}/>
+  </Suspense>;
+}
+
+async function OwnerLedgerContent({locale,filters}:{locale:AppLocale;filters:OwnerLedgerSearch & {ownerId:string;propertyId?:string}}){
+  const {ownerId,propertyId}=filters;
   const actor=await ownerLedgerActor(locale),t=await getTranslations("OwnerLedger");let ledger;
-  try{ledger=await getOwnerLedger(actor,{ownerId,propertyId,fromOn:query.fromOn,toOn:query.toOn,currency:query.currency,timezone:query.timezone,after:query.after,fundsPage:query.fundsPage})}
+  try{ledger=await getOwnerLedger(actor,filters)}
   catch(error){
     if(error instanceof OwnerLedgerAccessError||error instanceof z.ZodError)notFound();
     if(error instanceof OwnerLedgerConfigurationError)return <AdminShell className="resource-page owner-ledger-page"><h1>{t("title")}</h1><p role="status">{t("unavailable")}</p><Link className="secondary-button" href={`/${locale}/app/finance/owner-ledgers`}>{t("back")}</Link></AdminShell>;
