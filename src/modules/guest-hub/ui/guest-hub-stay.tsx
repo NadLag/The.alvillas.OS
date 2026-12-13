@@ -6,7 +6,7 @@ import {useTranslations} from "next-intl";
 import type {z} from "zod";
 import {SkeletonBlock} from "@/design-system/shells";
 import type {AppLocale} from "@/i18n/routing";
-import type {guestHubPublicViewSchema} from "../domain/guest-hub-contract";
+import type {guestHubPublicViewSchema} from "../domain/guest-hub-public-view";
 
 function GuestSectionLoading() {
  const t=useTranslations("GuestAccess");
