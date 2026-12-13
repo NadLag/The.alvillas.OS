@@ -361,16 +361,25 @@ export class IdentityRepository {
         JOIN accounts u ON u.id=a.user_account_id CROSS JOIN checked
         WHERE a.organization_id=${this.organizationId}::uuid AND a.archived_at IS NULL AND r.archived_at IS NULL
           AND a.valid_from<=checked.at AND (a.valid_to IS NULL OR a.valid_to>checked.at)
+      ), assigned_permissions AS MATERIALIZED (
+        SELECT rp.organization_id, rp.role_id, rp.permission_id
+        FROM (SELECT DISTINCT role_id FROM grants) selected
+        JOIN role_permission rp ON rp.role_id=selected.role_id
+        WHERE rp.organization_id=${this.organizationId}::uuid
+      ), role_keys AS MATERIALIZED (
+        SELECT rp.role_id, jsonb_agg(jsonb_build_object('permission',jsonb_build_object('key',p.key)) ORDER BY p.key) AS permissions
+        FROM assigned_permissions rp
+        JOIN permission p ON p.organization_id=rp.organization_id AND p.id=rp.permission_id
+        GROUP BY rp.role_id
       )
       SELECT date_trunc('milliseconds',checked.at) AS now,u.id,u.session_version AS "sessionVersion",u.mfa_required AS "mfaRequired",u.preferred_locale AS "preferredLocale",
         COALESCE((SELECT jsonb_agg(jsonb_build_object('type',c.type,'expiresAt',c.expires_at,'revokedAt',NULL) ORDER BY c.id)
           FROM auth_credential c WHERE c.organization_id=${this.organizationId}::uuid AND c.user_account_id=u.id AND c.revoked_at IS NULL),'[]'::jsonb) AS credentials,
         COALESCE((SELECT jsonb_agg(jsonb_build_object('scopeType',a.scope_type,'scopeId',a.scope_id,'conditions',a.conditions,
           'validFrom',a.valid_from,'validTo',a.valid_to,'role',jsonb_build_object('id',a.role_id,'key',a.role_key,'rolePermissions',
-            COALESCE((SELECT jsonb_agg(jsonb_build_object('permission',jsonb_build_object('key',p.key)) ORDER BY p.key)
-              FROM role_permission rp JOIN permission p ON p.id=rp.permission_id AND p.organization_id=rp.organization_id
-              WHERE rp.organization_id=${this.organizationId}::uuid AND rp.role_id=a.role_id),'[]'::jsonb))) ORDER BY a.id)
-          FROM grants a WHERE a.user_account_id=u.id),'[]'::jsonb) AS assignments
+            COALESCE(keys.permissions,'[]'::jsonb))) ORDER BY a.id)
+          FROM grants a LEFT JOIN role_keys keys ON keys.role_id=a.role_id
+          WHERE a.user_account_id=u.id),'[]'::jsonb) AS assignments
       FROM checked LEFT JOIN accounts u ON TRUE ORDER BY u.id`);
     const states = new Map(rows.filter(row => row.id !== null).map(row => {
       const assignments = row.assignments.map(assignment => ({ ...assignment, validFrom: new Date(assignment.validFrom), validTo: assignment.validTo ? new Date(assignment.validTo) : null }));
