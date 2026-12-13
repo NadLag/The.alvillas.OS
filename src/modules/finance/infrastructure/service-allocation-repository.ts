@@ -12,6 +12,19 @@ export class ServiceAllocationRepository{
  async lockProvider(kind:ServiceProviderKind,id:string){await this.tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId+':service-allocation-provider:'+kind+':'+id},0))::text`);}
  async flushGuards(){await this.tx.$executeRawUnsafe("SET CONSTRAINTS ALL IMMEDIATE");}
  sourceForCollection(cashCollectionId:string){return this.tx.serviceFinancialSource.findUnique({where:{organizationId_cashCollectionId:{organizationId:this.organizationId,cashCollectionId}}});}
+ /** Read the complete allocation authorization scope in one tenant-bound statement per checkpoint. */
+ async authority(id:string){
+  const [row]=await this.tx.$queryRaw<Array<{id:string;cashCollectionId:string;propertyId:string;reservationId:string|null;
+   taskId:string;amount:Prisma.Decimal;cityId:string|null;regionId:string|null}>>(Prisma.sql`
+    SELECT f.id,f.cash_collection_id AS "cashCollectionId",c.property_id AS "propertyId",
+           c.reservation_id AS "reservationId",c.task_id AS "taskId",c.amount,p.city_id AS "cityId",p.region_id AS "regionId"
+      FROM service_financial_source f
+      JOIN cash_collection c ON c.organization_id=f.organization_id AND c.id=f.cash_collection_id
+      JOIN property p ON p.organization_id=c.organization_id AND p.id=c.property_id
+     WHERE f.organization_id=${this.organizationId}::uuid AND f.id=${id}::uuid
+  `);
+  return row??null;
+ }
  source(id:string){return this.tx.serviceFinancialSource.findUnique({where:{organizationId_id:{organizationId:this.organizationId,id}},include:{collection:{select:{propertyId:true,reservationId:true,amount:true,currency:true,taskId:true,recordedAt:true,property:{select:{city:true,region:true,cityId:true,regionId:true,archivedAt:true}}}}}});}
  registerSource(data:Omit<Prisma.ServiceFinancialSourceUncheckedCreateInput,"organizationId">){return this.tx.serviceFinancialSource.create({data:{...data,organizationId:this.organizationId}});}
  admissionByNonce(idempotencyKey:string){return this.tx.serviceAllocationAdmission.findUnique({where:{organizationId_idempotencyKey:{organizationId:this.organizationId,idempotencyKey}},include:{source:true,providerParts:{orderBy:{componentKey:"asc"}}}});}

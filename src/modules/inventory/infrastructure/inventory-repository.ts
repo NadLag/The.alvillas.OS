@@ -13,7 +13,7 @@ export class InventoryRepository {
   async lockMovementStreams(item:InventoryItemHead,locations:readonly InventoryLocationHead[]){
     await this.lockMovementStreamBatch([{item,locations}]);
   }
-  async lockMovementStreamBatch(streams:readonly {item:InventoryItemHead;locations:readonly InventoryLocationHead[]}[]){
+  async lockMovementStreamBatch(streams:readonly {item:Pick<InventoryItemHead,"key">;locations:readonly Pick<InventoryLocationHead,"id"|"propertyId">[]}[]){
     for(const key of [...new Set(streams.map(row=>row.item.key))].sort())await this.lock("catalog:"+key,true);
     for(const key of [...new Set(streams.flatMap(row=>row.locations.map(location=>location.propertyId??location.id)))].sort())await this.lock("location:"+key,true);
     for(const key of [...new Set(streams.flatMap(row=>row.locations.map(location=>"stock:"+(location.propertyId??location.id)+":"+row.item.key)))].sort())await this.lock(key,false);

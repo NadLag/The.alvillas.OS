@@ -27,10 +27,14 @@ const resource=(organizationId:string,type="inventory_movement",id?:string):Reso
 const json=(value:unknown)=>JSON.parse(JSON.stringify(value))as Prisma.InputJsonObject;
 const identity=z.object({id:z.uuid()}).strict();
 const selection=z.object({groupId:z.uuid().optional(),locationId:z.uuid().optional(),itemId:z.uuid().optional(),after:z.uuid().optional()}).strict();
+export function inventoryMovementChecks(organizationId:string,actions:readonly Action[]=["view"]){
+ const checks:CurrentAuthorityCheck[]=[...new Set(["view"as const,...actions])].map(action=>({action,organizationOnly:true,resource:resource(organizationId)}));
+ for(const type of["inventory_item","inventory_location"])checks.push({action:"view",organizationOnly:true,resource:resource(organizationId,type)});
+ return checks;
+}
 async function authority(actor:AccountActorContext,tx:TenantTransaction,actions:readonly Action[]=["view"]){
  const inventory=new InventoryRepository(tx,actor.organizationId),[stored,now]=await Promise.all([authContextForAccountInTransaction(tx,actor.organizationId,actor.actorId),inventory.catalogClock()]);
- const checks:CurrentAuthorityCheck[]=[...new Set(["view"as const,...actions])].map(action=>({action,organizationOnly:true,resource:resource(actor.organizationId)}));
- for(const type of["inventory_item","inventory_location"])checks.push({action:"view",organizationOnly:true,resource:resource(actor.organizationId,type)});
+ const checks=inventoryMovementChecks(actor.organizationId,actions);
  assertAccountAuthorization(actor,stored,now,checks,new InventoryCatalogAccessError());
  return{inventory,movements:new InventoryMovementRepository(tx,actor.organizationId),stored,now,checks,cap:jsonbFingerprint({held:captureAuthorizationCap(actor.authContext),current:captureAuthorizationCap(stored)})};
 }

@@ -29,6 +29,7 @@ async function prepare(ctx:FinanceActorContext,intent:Intent,tx:TenantTransactio
     recognitions=new EmployeeCompensationRecognitionRepository(tx,ctx.organizationId),periods=new AccountingPeriodRepository(tx,ctx.organizationId);
   const initial=await claims.find(id);if(!initial)throw new EmployeeCompensationRunAccessError();await recheckEmployeeSubmission(ctx,initial,tx);
   if(input)await recognitions.lockKey(input.idempotencyKey);await runs.lock(initial.runId);await claims.lock(id);
+  const version=intent.kind==="inspect"?await claims.inspectionVersion(id):null;
   const row=await claims.find(id);if(!row)throw new EmployeeCompensationRunAccessError();await recheckEmployeeSubmission(ctx,row,tx);
   if(row.withdrawal||row.run.cancellation||employeeCompensationSubmissionState(row)!=="APPROVED"||row.approval?.financialStages.some(stage=>stage.state!=="APPROVED"))throw new EmployeeCompensationRunConflictError();
   if(!row.claims.some(claim=>claim.id===claimId))throw new EmployeeCompensationRunAccessError();
@@ -46,7 +47,8 @@ async function prepare(ctx:FinanceActorContext,intent:Intent,tx:TenantTransactio
   }
   const retainedFacts=employeeCompensationRunFacts(ctx.organizationId,row.run);
   const recheck=async()=>{
-    const actual=await claims.find(id),beneficiary=await recognitions.person(retained.personId);
+    const unchanged=version!==null&&version===await claims.inspectionVersion(id);
+    const actual=unchanged?row:await claims.find(id),beneficiary=await recognitions.person(retained.personId);
     if(!actual||JSON.stringify(actual)!==JSON.stringify(row)||!beneficiary)throw new EmployeeCompensationRunAccessError();
     const facts=retainedFacts,checks:Parameters<typeof recheckFinanceAuthorization>[3][number][]=[...employeeCompensationSubmissionFinancialChecks(ctx.organizationId,actual,facts.total)];
     for(const cost of retained.costs){

@@ -4,9 +4,10 @@ import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {ReservationConfigScopeRepository} from "@/platform/config/reservation-scope-repository";
 import {nativeOrganizationTimezone} from "@/platform/config/organization-timezone";
 import {inventoryMinimumsKey} from "@/platform/config/inventory-policy";
-import {InventoryRepository} from "./inventory-repository";
+import {InventoryRepository,type InventoryItemHead,type InventoryLocationHead} from "./inventory-repository";
 import {InventoryMovementRepository} from "./movement-repository";
 import type {ConfigRuleRecord} from "@/platform/config/config-rule-repository";
+type OriginalReorderSource={kind:"MOVEMENT"|"STOCKTAKE"|"CONFIGURATION";id:string;locationId:string;itemId:string;revision:string};
 export type NativeInventorySuggestionRow={id:string;propertyId:string|null;locationId:string;itemId:string;quantity:string;title:unknown;createdAt:Date;nativeSource:{eventId:string;signal:unknown};automation:{configs:unknown;rule:unknown}|null};
 export class InventoryReorderRepository{
  constructor(readonly tx:TenantTransaction,readonly organizationId:string){}
@@ -25,15 +26,39 @@ export class InventoryReorderRepository{
  }
  async snapshot(locationId:string,itemId:string,at:Date){
   const inventory=new InventoryRepository(this.tx,this.organizationId),[location,item]=await Promise.all([inventory.locationCatalogById(locationId),inventory.catalogItemById(itemId)]);if(!location||!item)return null;
+  return this.snapshotForCatalog(location,item,at);
+ }
+ async snapshotForCatalog(location:InventoryLocationHead,item:InventoryItemHead,at:Date){
+  const locationId=location.id,itemId=item.id;
   const scopes=location.propertyId?await new ReservationConfigScopeRepository(this.tx,this.organizationId).scopes({propertyId:location.propertyId,asOf:at}):[{scopeType:"organization",scopeId:null}],rule=await new ConfigRuleRepository(this.tx,this.organizationId).resolve({key:inventoryMinimumsKey,scopes,asOf:at});
   if(!rule)return null;
   const [position,timezone]=await Promise.all([new InventoryMovementRepository(this.tx,this.organizationId).position(locationId,itemId),location.propertyId?this.propertyTimezone(location.propertyId):nativeOrganizationTimezone(this.tx,this.organizationId)]);
   if(!timezone)return null;return{location,item,position,rule,scopes,timezone};
  }
  private async propertyTimezone(id:string){const row=await this.tx.property.findFirst({where:{organizationId:this.organizationId,id},select:{timezone:true}});return row?.timezone??null;}
- async originalSource(input:{kind:"MOVEMENT"|"STOCKTAKE"|"CONFIGURATION";id:string;locationId:string;itemId:string;revision:string}){
-  if(input.kind==="MOVEMENT")return(await this.tx.$queryRaw<Array<{actorId:string;recordedAt:Date}>>(Prisma.sql`SELECT actor_id AS "actorId",created_at AS "recordedAt" FROM inventory_movement WHERE organization_id=${this.organizationId}::uuid AND movement_group_id=${input.id}::uuid AND location_id=${input.locationId}::uuid AND item_id=${input.itemId}::uuid AND revision=${input.revision}::bigint`))[0]??null;
-  if(input.kind==="STOCKTAKE")return(await this.tx.$queryRaw<Array<{actorId:string;recordedAt:Date}>>(Prisma.sql`SELECT actor_id AS "actorId",received_at AS "recordedAt" FROM inventory_stocktake WHERE organization_id=${this.organizationId}::uuid AND id=${input.id}::uuid AND location_id=${input.locationId}::uuid AND item_id=${input.itemId}::uuid AND revision=${input.revision}::bigint`))[0]??null;
-  return(await this.tx.$queryRaw<Array<{actorId:string|null;recordedAt:Date}>>(Prisma.sql`SELECT created_by AS "actorId",created_at AS "recordedAt" FROM config_rule WHERE organization_id=${this.organizationId}::uuid AND id=${input.id}::uuid AND key=${inventoryMinimumsKey}`))[0]??null;
+ private originalSourceSql(input:OriginalReorderSource) {
+  if(input.kind==="MOVEMENT")return Prisma.sql`SELECT actor_id AS "actorId",created_at AS "recordedAt" FROM inventory_movement WHERE organization_id=${this.organizationId}::uuid AND movement_group_id=${input.id}::uuid AND location_id=${input.locationId}::uuid AND item_id=${input.itemId}::uuid AND revision=${input.revision}::bigint`;
+  if(input.kind==="STOCKTAKE")return Prisma.sql`SELECT actor_id AS "actorId",received_at AS "recordedAt" FROM inventory_stocktake WHERE organization_id=${this.organizationId}::uuid AND id=${input.id}::uuid AND location_id=${input.locationId}::uuid AND item_id=${input.itemId}::uuid AND revision=${input.revision}::bigint`;
+  return Prisma.sql`SELECT created_by AS "actorId",created_at AS "recordedAt" FROM config_rule WHERE organization_id=${this.organizationId}::uuid AND id=${input.id}::uuid AND key=${inventoryMinimumsKey}`;
+ }
+ async originalSource(input:OriginalReorderSource){
+  return (await this.tx.$queryRaw<Array<{actorId:string|null;recordedAt:Date}>>(this.originalSourceSql(input)))[0]??null;
+ }
+
+ /** Re-read origin, current catalog identity and property scope together. No stock calculation here. */
+ async authorizationSource(input:OriginalReorderSource){
+  const rows=await this.tx.$queryRaw<{
+   actorId:string|null; key:string; category:string; unit:string|null; kind:string; propertyId:string|null;
+   propertyCity:string|null; propertyRegion:string|null; cityId:string|null; regionId:string|null; now:Date
+  }[]>(Prisma.sql`
+   SELECT original."actorId",i.key,i.category,i.unit,l.kind,l.property_id AS "propertyId",
+    COALESCE(p.city_id::text,p.city) AS "propertyCity", COALESCE(p.region_id::text,p.region) AS "propertyRegion",
+    p.city_id AS "cityId", p.region_id AS "regionId",clock_timestamp() AS now
+   FROM (${this.originalSourceSql(input)}) original
+   JOIN inventory_item i ON i.organization_id=${this.organizationId}::uuid AND i.id=${input.itemId}::uuid
+   JOIN inventory_location l ON l.organization_id=i.organization_id AND l.id=${input.locationId}::uuid
+   LEFT JOIN property p ON p.organization_id=l.organization_id AND p.id=l.property_id
+   WHERE l.property_id IS NULL OR (p.id IS NOT NULL AND p.archived_at IS NULL)`);
+  return rows.length===1?rows[0]:null;
  }
 }
