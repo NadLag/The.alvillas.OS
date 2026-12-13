@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import type { getWebsiteAssessmentForm } from "@/modules/crm/application/lead-capture-service";
 import type { LeadCaptureInput } from "@/modules/crm/domain/lead-capture";
 import { websiteAssessmentFields } from "@/modules/crm/domain/lead-field-limits";
@@ -10,12 +10,17 @@ type FormConfig = NonNullable<Awaited<ReturnType<typeof getWebsiteAssessmentForm
 type Choice = FormConfig["sources"][number];
 type Status = "idle" | "sending" | "accepted" | "validation" | "rateLimited" | "failed" | "changed";
 
+const subscribeReady = () => () => {};
+const clientReady = () => true;
+const serverReady = () => false;
+
 function textValue(data: FormData, key: string) {
   const value = data.get(key);
   return typeof value === "string" ? value.trim() || undefined : undefined;
 }
 
 export function AssessmentForm({ form, labels }: { form: FormConfig; labels: Record<string, string> }) {
+  const ready = useSyncExternalStore(subscribeReady, clientReady, serverReady);
   const [status, setStatus] = useState<Status>("idle");
   const confirmation = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
@@ -98,7 +103,7 @@ export function AssessmentForm({ form, labels }: { form: FormConfig; labels: Rec
 
   return (
     <form className={`resource-form ${styles.assessmentForm}`} method="post" action="/api/public/assessment-requests" onSubmit={event => { void submit(event); }} aria-busy={busy}>
-      <fieldset disabled={busy || status === "changed"} className={styles.assessmentFields}>
+      <fieldset disabled={!ready || busy || status === "changed"} className={styles.assessmentFields}>
         <div className={styles.assessmentGrid}>
           <label className="field"><span>{labels.ownerContact}</span>
             <input name="ownerContact" autoComplete="name" required={required("ownerContact")} maxLength={websiteAssessmentFields.ownerContact} dir="auto" />
@@ -143,7 +148,7 @@ export function AssessmentForm({ form, labels }: { form: FormConfig; labels: Rec
       {status !== "idle" && status !== "sending" && <p className="form-error" role="alert">{labels[status]}</p>}
       <div>
         {status === "changed" ? <a className="secondary-button" href={`/${form.locale}/assessment`}>{labels.reload}</a> :
-          <button className="primary-button" disabled={busy} type="submit">{labels[busy ? "sending" : "submit"]}</button>}
+          <button className="primary-button" disabled={!ready || busy} type="submit">{labels[busy ? "sending" : "submit"]}</button>}
       </div>
     </form>
   );
