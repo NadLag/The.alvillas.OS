@@ -1,4 +1,4 @@
-name: Isolated 500-property qualification
+name: Isolated 500-property history extension
 
 on:
   push:
@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: isolated-500-property-qualification-scoped-journal-checks
@@ -37,52 +38,30 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: application/.nvmrc
-      - name: Generate the first 30 months of public demo history
+      - name: Verify the original 30-month public demo checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "NadLag/The.alvillas.OS"
+          archive="$RUNNER_TEMP/original-demo.zip"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/16681617962/zip" > "$archive"
+          printf '%s  %s\n' 97be766d974ab21aa5705db00aa7d3ede67e9cadfc58510ea6a806875e737b90 "$archive" | sha256sum --check --strict
+          directory="$RUNNER_TEMP/alvillas-demo"
+          mkdir "$directory"
+          unzip -q "$archive" demo.dump initial-trigger-count.txt history-progress.txt -d "$directory"
+          test "$(wc -l < "$directory/history-progress.txt")" -eq 6
+          grep -Fxq 'Loaded 30 of 60 months, 10100815539 logical PostgreSQL bytes' "$directory/history-progress.txt"
+          echo "ALVILLAS_FIXTURE_SHA=$(sha256sum "$directory/demo.dump" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - name: Generate the last 30 months of the same public demo history
         id: demo
         run: |
-          bash rehearsal/scripts/load/isolated-qualification/run.sh generate
-          echo "checkpoint=demo-months-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          bash rehearsal/scripts/load/isolated-qualification/run.sh extend
+          echo "checkpoint=demo-full-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: demo-months-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/alvillas-demo/
+          name: demo-full-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/alvillas-demo-full/
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
-  synthetic-capacity:
-    needs: synthetic-history
-    runs-on: ubuntu-24.04
-    timeout-minutes: 355
-    env:
-      ALVILLAS_FIXTURE_SHA: ${{ needs.synthetic-history.outputs.digest }}
-      ALVILLAS_LOAD_EXPECTED_SHA: 89355795ddc4bf51523903ccc06f50b4b94fadcd
-      ALVILLAS_LOAD_PROJECTION_MIGRATION: 20261211191700_company_posting_daily_projection
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          path: rehearsal
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.ALVILLAS_LOAD_EXPECTED_SHA }}
-          persist-credentials: false
-          path: application
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: application/.nvmrc
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ needs.synthetic-history.outputs.checkpoint }}
-          path: ${{ runner.temp }}/alvillas-demo/
-      - name: Run the exact application with the authenticated isolated profile
-        run: bash rehearsal/scripts/load/isolated-qualification/run.sh qualify
-      - name: Retain workload counts, timings and the exact revision
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: isolated-500-property-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/alvillas-capacity-evidence/*.txt
-            ${{ runner.temp }}/alvillas-capacity-evidence/*.json
-          if-no-files-found: error
-          retention-days: 30

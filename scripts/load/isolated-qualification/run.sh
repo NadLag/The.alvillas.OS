@@ -12,7 +12,7 @@ mount_image="$RUNNER_TEMP/alvillas-compressed-fixture.img"
 capacity_reserve=4600
 profile=500
 mode="$1"
-[[ "$mode" == generate || "$mode" == qualify ]]
+[[ "$mode" == generate || "$mode" == extend || "$mode" == qualify ]]
 test "$ALVILLAS_LOAD_EXPECTED_SHA" = "89355795ddc4bf51523903ccc06f50b4b94fadcd"
 test "$ALVILLAS_LOAD_PROJECTION_MIGRATION" = "20261211191700_company_posting_daily_projection"
 checkpoint="$RUNNER_TEMP/alvillas-demo"
@@ -159,6 +159,9 @@ node --import tsx .tmp/hosted-load-bootstrap.ts > "$evidence/bootstrap.log" 2>&1
   printf 'Native demo export and restore passed before generating history.\n'
   begin=0
   end=29
+elif [[ "$mode" == extend ]]; then
+  begin=30
+  end=59
 else
 ubuntu_packages npx playwright install --with-deps chromium > "$evidence/browser-install.log" 2>&1
 
@@ -223,9 +226,16 @@ for ((first=begin; first<=end; first+=5)); do
   bytes=$(psql -XqwAt -c 'SELECT pg_database_size(current_database())')
   printf 'Loaded %s of 60 months, %s logical PostgreSQL bytes\n' "$((last+1))" "$bytes" | tee -a "$evidence/history-progress.txt"
 done
-if [[ "$mode" == generate ]]; then
+if [[ "$mode" == generate || "$mode" == extend ]]; then
   phase=export-demo-only
-  psql -XqAtw --file "$rehearsal/checkpoint.sql" > "$checkpoint/initial-trigger-count.txt"
+  proof_sql="$rehearsal/checkpoint.sql"
+  if [[ "$mode" == extend ]]; then
+    proof_sql="$rehearsal/checkpoint-full.sql"
+    checkpoint="$RUNNER_TEMP/alvillas-demo-full"
+    mkdir "$checkpoint"
+  fi
+  psql -XqAtw --file "$proof_sql" > "$checkpoint/initial-trigger-count.txt"
+  if [[ "$mode" == extend ]]; then cmp "$evidence/restored-trigger-count.txt" "$checkpoint/initial-trigger-count.txt"; fi
   cp "$evidence/history-progress.txt" "$checkpoint/history-progress.txt"
   # This process has only run public migrations and the public demo seed.
   # The logical export includes no roles, runtime identities or database credentials.
@@ -282,8 +292,13 @@ for attempt in $(seq 1 30); do
 done
 node -e 'if (require(process.argv[1]).version !== process.env.ALVILLAS_LOAD_EXPECTED_SHA) process.exit(1)' "$evidence/running-application.json"
 cp "$rehearsal/authenticated.ts" .tmp/hosted-load-authenticated.ts
-node --import tsx .tmp/hosted-load-authenticated.ts "$evidence/volume.attestation.json" "$evidence/authenticated-summary.json" | tee "$evidence/authenticated.log"
+workload_status=0
+node --import tsx .tmp/hosted-load-authenticated.ts "$evidence/volume.attestation.json" "$evidence/authenticated-summary.json" | tee "$evidence/authenticated.log" || workload_status=$?
 
 # Measure only after the timed application workload so EXPLAIN cannot warm its cache.
 phase=report-plans
 python3 "$rehearsal/report-plans.py" > "$evidence/company-posting-plans.json"
+if ((workload_status)); then
+  printf 'The authenticated workload failed with status %s. Query plans were retained.\n' "$workload_status" > "$evidence/failure.txt"
+  exit "$workload_status"
+fi
