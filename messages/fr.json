@@ -3443,7 +3443,8 @@
       "TRANSFER": "Transfert",
       "ADVANCE": "Avance au personnel",
       "RETURN": "Retour d’avance",
-      "CUSTODY_HANDOVER": "Remise des espèces en garde"
+      "CUSTODY_HANDOVER": "Remise des espèces en garde",
+      "CUSTODY_RETENTION": "Espèces conservées pour les dépenses"
     },
     "amount": "Montant",
     "currency": "Devise",
@@ -3472,7 +3473,9 @@
     "error": "Le transfert n’a pas pu être effectué. Les informations saisies restent disponibles pour réessayer.",
     "loading": "Chargement des transferts…",
     "retry": "Réessayer",
-    "custodyAvailable": "Espèces restantes pour ce reçu : {amount} {currency}. Enregistrez uniquement le montant réellement remis.",
+    "custodyAvailable": "Il reste {amount} {currency} sur cet encaissement. Sélectionnez le compte de dépôt ou le portefeuille de la personne qui a encaissé les fonds pour les dépenses autorisées.",
+    "retentionWallet": "{name} · Réserve pour dépenses",
+    "confirmRetention": "J’autorise la personne qui a encaissé les fonds à conserver ce montant pour des dépenses. Chaque dépense devra être enregistrée et soumise aux validations requises.",
     "recover": "Retrouver le résultat de la remise"
   },
   "OwnerLedger": {
