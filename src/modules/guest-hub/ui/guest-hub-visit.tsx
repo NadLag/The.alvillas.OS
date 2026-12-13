@@ -6,27 +6,33 @@ import {GuestHubStay} from "./guest-hub-stay";
 import {SkeletonBlock} from "@/design-system/shells";
 import type {AppLocale} from "@/i18n/routing";
 import type {GuestHubCheckInRequirement} from "@/platform/config/guest-hub-check-in-policy";
-import {guestHubPublicViewSchema,guestHubTokenTextSchema} from "../domain/guest-hub-contract";
+import {guestHubPublicViewSchema,guestHubTokenMaximumBytes,guestHubTokenPattern} from "../domain/guest-hub-public-view";
 import {guestHubRequest,GuestHubBrowserError,type GuestHubBrowserState} from "./guest-hub-browser";
 import {GuestHubCheckInRefresh} from "./guest-hub-check-in-refresh";
 
 type View=z.infer<typeof guestHubPublicViewSchema>;
 type VisitLoad = "initial" | "foreground" | "check-in";
+type InitialGuestVisit = { controller: AbortController; response: Promise<Response|null> };
+
+function takeInitialGuestVisit(token: string) {
+ const browser = window as Window & { alvillasInitialGuestVisit?: (token: string) => InitialGuestVisit | undefined };
+ return browser.alvillasInitialGuestVisit?.(token);
+}
 export function GuestHubVisit({locale,initialLinkId}:{locale:AppLocale;initialLinkId?:string}){
  const t=useTranslations("GuestAccess"),[view,setView]=useState<View|null>(null),[state,setState]=useState<GuestHubBrowserState>("loading"),controller=useRef<AbortController|null>(null),epoch=useRef(0),token=useRef<string|null>(null),linkId=useRef(initialLinkId);
  // Invalidate the live request generation, including requests started by focus/visibility handlers.
  const invalidate=useCallback(()=>{controller.current?.abort();epoch.current++;},[]);
- const load=useCallback(async(mode: VisitLoad = "initial")=>{
+ const load=useCallback(async(mode: VisitLoad = "initial", initialVisit?: InitialGuestVisit)=>{
   if (controller.current && !controller.current.signal.aborted) {
    if (mode !== "check-in") return;
    controller.current.abort();
   }
-  const selected=new AbortController();controller.current=selected;const own=++epoch.current;
+  const selected=initialVisit?.controller??new AbortController();controller.current=selected;const own=++epoch.current;
   if (mode === "initial") { setView(null); setState("loading"); }
   if (mode === "foreground") setState(current => current === "ready" ? current : "loading");
   try{
    const original=token.current,path=original||!linkId.current?"visit":"links/"+linkId.current+"/visit",input=original||!linkId.current?{token:original??""}:{};
-   const result=guestHubPublicViewSchema.parse(await guestHubRequest(path,input,selected.signal));if(own!==epoch.current||selected.signal.aborted)return;
+   const result=guestHubPublicViewSchema.parse(await guestHubRequest(path,input,selected.signal,undefined,{initialVisit:initialVisit?.response}));if(own!==epoch.current||selected.signal.aborted)return;
    if(!original&&linkId.current&&result.id!==linkId.current)throw new GuestHubBrowserError("link_unavailable");
    token.current=null;linkId.current=result.id;history.replaceState(history.state,"","/"+locale+"/guest/"+result.id);setView(result);setState("ready");
   }catch(error){if(own!==epoch.current||selected.signal.aborted)return;setView(null);setState(error instanceof GuestHubBrowserError?error.state:"unavailable");}finally{if(own===epoch.current)controller.current=null;}
@@ -37,9 +43,9 @@ export function GuestHubVisit({locale,initialLinkId}:{locale:AppLocale;initialLi
   if (forms.some(form => required.includes(form))) void load("check-in");
  }, [load, requiredForms]);
  useEffect(()=>{
-  const fragment=window.location.hash.slice(1);if(fragment){history.replaceState(history.state,"",window.location.pathname);const parsed=guestHubTokenTextSchema.safeParse(fragment);token.current=parsed.success?parsed.data:null;}
+  const fragment=window.location.hash.slice(1);if(fragment){history.replaceState(history.state,"",window.location.pathname);token.current=fragment.length<=guestHubTokenMaximumBytes&&guestHubTokenPattern.test(fragment)?fragment:null;}
   let mounted = true;
-  queueMicrotask(() => { if (mounted) void load(); });
+  queueMicrotask(() => { if (mounted) void load("initial",token.current ? takeInitialGuestVisit(token.current) : undefined); });
   const focus = () => { if (document.visibilityState === "visible") void load("foreground"); };
   const offline = () => { invalidate(); setView(null); setState("offline"); };
   const visibility = () => {
