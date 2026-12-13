@@ -901,6 +901,20 @@
       "representatives": "Representatives",
       "noRepresentatives": "No representatives recorded.",
       "payoutMethods": "Payout methods",
+      "destination": {
+        "add": "إضافة طريقة دفع للمالك",
+        "hint": "اختر تسمية فريدة وأدخل رمز العملة المكوّن من ثلاثة أحرف ورمز البلد المكوّن من حرفين. ستبقى تعليمات الدفع الحالية والطريقة الافتراضية كما هي.",
+        "verified": "تحققت من هذه البيانات مع المالك.",
+        "saved": "حُفظت طريقة الدفع. يمكنك اختيارها عند إعداد دفعة جديدة.",
+        "validation": "تحقق من الرموز والبيانات واختر تسمية لم تُستخدم من قبل لهذا المالك.",
+        "types": {
+          "BANK_TRANSFER": "تحويل بنكي",
+          "WISE": "Wise",
+          "CASH": "نقدًا",
+          "CHEQUE": "شيك",
+          "OTHER": "أخرى"
+        }
+      },
       "noPayoutMethods": "No payout method recorded.",
       "defaultPayout": "Default",
       "maskedPayout": "{method} {account} in {currency}",
@@ -3507,6 +3521,13 @@
     "recover": "استعادة نتيجة التسليم"
   },
   "OwnerLedger": {
+    "views": "طرق عرض دفتر الأستاذ",
+    "funds": "المقبوضات والتحويلات",
+    "allocated": "المبلغ المخصص للمالك",
+    "charges": "مصاريف المالك ورسومه",
+    "held": "النقد الموثّق في عهدة الفريق",
+    "custodyUnknown": "لا تكفي السجلات لتحديد النقد الذي يحتفظ به الفريق لهذا المالك.",
+    "locationBasis": "يشير كل موقع إلى مكان تسجيل الحركة. يُحتسب النقد في العهدة عند نهاية الفترة المحددة.",
     "eyebrow": "مالية المالك",
     "title": "دفاتر المالكين",
     "indexDescription": "اختر دفتر المالك ضمن صلاحياتك المالية.",

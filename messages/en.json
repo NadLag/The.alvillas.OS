@@ -901,6 +901,20 @@
       "representatives": "Representatives",
       "noRepresentatives": "No representatives recorded.",
       "payoutMethods": "Payout methods",
+      "destination": {
+        "add": "Add payout method",
+        "hint": "Use a unique label and enter the three-letter currency and two-letter country codes. Existing payout instructions and the default method stay unchanged.",
+        "verified": "I verified these details with the owner.",
+        "saved": "Payout method saved. Select it when preparing a new payout.",
+        "validation": "Check the codes and details. Choose a label that this owner has never used.",
+        "types": {
+          "BANK_TRANSFER": "Bank transfer",
+          "WISE": "Wise",
+          "CASH": "Cash",
+          "CHEQUE": "Cheque",
+          "OTHER": "Other"
+        }
+      },
       "noPayoutMethods": "No payout method recorded.",
       "defaultPayout": "Default",
       "maskedPayout": "{method} {account} in {currency}",
@@ -3507,6 +3521,13 @@
     "recover": "Recover handover result"
   },
   "OwnerLedger": {
+    "views": "Ledger views",
+    "funds": "Collections and payouts",
+    "allocated": "Allocated to the owner",
+    "charges": "Owner expenses and fees",
+    "held": "Verified field cash",
+    "custodyUnknown": "The records do not establish how much field cash belongs to this owner.",
+    "locationBasis": "Each location shows where the movement was recorded. Cash in custody is measured at the end of the selected period.",
     "eyebrow": "Owner finances",
     "title": "Owner ledgers",
     "indexDescription": "Choose an owner ledger within your financial access.",

@@ -170,7 +170,7 @@ export function presentAuditHistoryRow(
     const now = new Date(), allowed = financialRuleAccess(ctx.authContext, action, now, "finance.tax") &&
       authorizeOrganizationSource(ctx.authContext, action, { type: "config_rule", organizationId: ctx.organizationId, dataClass: "financial" }, now);
     return present({ ...ctx.authContext, visibleDataClasses: new Set(allowed ? ["financial"] : []) }, action,
-      { type: auditLogResource, organizationId: ctx.organizationId, data: row },
+      { type: auditLogResource, organizationId: ctx.organizationId, propertyId: row.propertyScopeId, data: row },
       { before: { dataClass: "financial" }, after: { dataClass: "financial" }, reason: { dataClass: "financial" } }) as AuditHistoryRow;
   }
   // Source-specific workflow history rechecks every original financial or task restriction.

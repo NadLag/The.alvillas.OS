@@ -99,10 +99,15 @@ export async function submitEmployeeCompensation(ctx:FinanceActorContext,raw:unk
     const source=await repository.create({runId:run.id,submittedBy:ctx.actorId,idempotencyKey:input.idempotencyKey,requestFingerprint:fingerprint,costOn:new Date(input.costOn+"T00:00:00Z"),
       emergency:input.emergency,reason:input.reason,snapshot:json({...plan.snapshot,stages:plan.stages})});
     const claims=await repository.createClaims(source.id,plan.costs.map(cost=>cost.personId)),byPerson=new Map(claims.map(claim=>[claim.personId,claim.id]));
-    await repository.createCosts(plan.costs.map(cost=>({submissionId:source.id,claimId:byPerson.get(cost.personId)!,runLineId:cost.runLineId,completionEventId:cost.completionEventId,
+    const inserted=await repository.createCosts(plan.costs.map(cost=>({submissionId:source.id,claimId:byPerson.get(cost.personId)!,runLineId:cost.runLineId,completionEventId:cost.completionEventId,
       propertyId:cost.propertyId,reservationId:cost.reservationId,amount:cost.amount.amount,currency:cost.amount.currency,category:cost.category,costCenter:cost.costCenter,note:cost.note,timezone:cost.timezone,policySnapshot:json(cost.policy)})));
-    let saved=await repository.find(source.id);if(!saved)throw new EmployeeCompensationRunConflictError();
-    const byLine=new Map(saved.costs.map(cost=>[cost.runLineId,cost]));
+    // INSERT RETURNING has no ordering guarantee. Bind each approval and
+    // notice to its actual cost before reloading the complete, sealed claim.
+    const byLine=new Map(inserted.map(cost=>[cost.runLineId,cost]));
+    if(inserted.length!==plan.costs.length||byLine.size!==inserted.length||plan.costs.some(cost=>{
+      const row=byLine.get(cost.runLineId);
+      return !row||row.submissionId!==source.id||row.claimId!==byPerson.get(cost.personId);
+    }))throw new EmployeeCompensationRunConflictError();
     if(plan.stages.length){
       const stages=plan.stages.map(stage=>{const cost=byLine.get(stage.runLineId);if(!cost)throw new EmployeeCompensationRunConflictError();return{...stage,employeeCostId:cost.id,
         sourceSnapshot:json(invoiceApprovalSourceSnapshotSchema.parse({lineId:cost.id,note:cost.note,category:cost.category,occurredOn:input.costOn,timezone:cost.timezone,createdBy:ctx.actorId}))};});
@@ -119,6 +124,6 @@ export async function submitEmployeeCompensation(ctx:FinanceActorContext,raw:unk
       after:{submissionId:source.id,noticeCount,ownerApprovalBypassed:true},reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:await finance.clock()});
     await repository.event(source.id,"EmployeeCompensationSubmitted");await plan.recheck();await repository.flushGuards();await plan.recheck();
     if(emergencyNotices.length)try{await notifications.recheckEmployeeCostEmergencyNotices(source.id,emergencyNotices);}catch(error){if(error instanceof NotificationAudienceUnavailableError)throw new ExpensePolicyUnavailableError("Required employee owner notice audience changed");throw error;}
-    saved=await repository.find(source.id);if(!saved)throw new EmployeeCompensationRunConflictError();await recheckEmployeeSubmission(ctx,saved,tx,"edit");return receipt(saved,false);
+    const saved=await repository.find(source.id);if(!saved)throw new EmployeeCompensationRunConflictError();await recheckEmployeeSubmission(ctx,saved,tx,"edit");return receipt(saved,false);
   },{timeout:120000});
 }

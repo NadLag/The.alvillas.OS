@@ -1,6 +1,7 @@
 import type {VarianceSourceAuthority} from "@/modules/finance/application/variance-workflow-service";
 import type {VarianceFacts} from "@/modules/finance/domain/variance-facts";
-import {VarianceWorkflowSourceError,VarianceWorkflowConflictError} from "@/modules/finance/domain/variance-workflow";
+import {VarianceWorkflowSourceError,VarianceWorkflowConflictError,VarianceWorkflowConfigurationError} from "@/modules/finance/domain/variance-workflow";
+import {DocumentConfigurationError} from "@/modules/documents/domain/document-command";
 import {FinanceRepository} from "@/modules/finance/infrastructure/finance-repository";
 import {assertSupplierInvoiceAuthority,SupplierInvoiceAccessError} from "@/modules/finance/application/supplier-invoice-access";
 import {ActualLaundryInvoiceRepository} from "@/modules/inventory/infrastructure/actual-laundry-invoice-repository";
@@ -15,6 +16,7 @@ import type {TenantTransaction} from "@/platform/db/tenant";
 
 function translate(error:unknown):never{
  if(error instanceof InventoryCatalogAccessError||error instanceof SupplierInvoiceAccessError)throw new VarianceWorkflowSourceError();
+ if(error instanceof DocumentConfigurationError)throw new VarianceWorkflowConfigurationError();
  if(error instanceof InventoryCatalogConflictError)throw new VarianceWorkflowConflictError();
  throw error;
 }

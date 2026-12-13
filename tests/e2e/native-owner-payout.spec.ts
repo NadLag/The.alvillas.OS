@@ -1,3 +1,4 @@
+import { centerResponse, chooseCenterProvider, findCenterSource } from "./support/variance-center";
 import { randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
 import { PrismaClient } from "@prisma/client";
@@ -119,9 +120,31 @@ for(const locale of ["en","fr","ar"] as const)test(`Native owner payout review, 
     await expect(operator.locator("html")).toHaveAttribute("dir",locale==="ar"?"rtl":"ltr");
     await operator.screenshot({path:info.outputPath(`native-owner-payout-${locale}.png`),fullPage:true});
     await operator.getByTestId("payout-ledger-link").click();await expect(operator.getByTestId("owner-ledger-closing")).toHaveText(formatCurrencyAmount(locale,"9499.75","MAD"));
+    const verifyPayoutVariance = async (status: "MATCHED" | "SOURCE_CHANGED", actual: string, variance: string) => {
+      await operator.goto(`${origin}/${locale}/app/finance/variances`);
+      await chooseCenterProvider(operator, "OWNER_PAYOUT");
+      const filtered = operator.waitForResponse(reply => centerResponse(reply, { provider: "OWNER_PAYOUT", status }));
+      await operator.getByTestId("variance-center-status").selectOption(status);
+      expect((await filtered).ok()).toBe(true);
+      const link = await findCenterSource(operator, "OWNER_PAYOUT", id);
+      await expect(link).toContainText(purpose);
+      const item = link.locator("..");
+      await expect(item.getByTestId("variance-center-expected")).toHaveText(formatCurrencyAmount(locale, "500.25", "MAD"));
+      await expect(item.getByTestId("variance-center-actual")).toHaveText(formatCurrencyAmount(locale, actual, "MAD"));
+      await expect(item.getByTestId("variance-center-variance")).toHaveText(formatCurrencyAmount(locale, variance, "MAD"));
+      await link.click();
+      await expect(operator.getByTestId("variance-variance")).toHaveText(formatCurrencyAmount(locale, variance, "MAD"));
+      await expect(operator.getByTestId("variance-actual")).toHaveText(formatCurrencyAmount(locale, actual, "MAD"));
+      await expect(operator.getByTestId("variance-detail")).not.toContainText("****6789");
+      await expect(operator.getByTestId("variance-detail")).not.toContainText(`QA-MANUAL-TRANSFER-${suffix}`);
+      expect(await operator.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+      expect((await new AxeBuilder({ page: operator }).include("main").analyze()).violations).toEqual([]);
+    };
+    await verifyPayoutVariance("MATCHED", "500.25", "0.00");
     await operator.goto(`${origin}/${locale}/app/payouts/${id}`);const reversal=operator.getByTestId("payout-reverse-form");await reversal.locator("xpath=ancestor::details").locator("summary").click();
     await operator.getByTestId("payout-reverse-reason").fill("Dedicated native exact payment reversal");await operator.getByTestId("payout-reverse").click();await expect(operator.getByTestId("payout-reverse-form")).toHaveCount(0);
     await operator.getByTestId("payout-ledger-link").click();await expect(operator.getByTestId("owner-ledger-closing")).toHaveText(formatCurrencyAmount(locale,"10000.00","MAD"));
+    await verifyPayoutVariance("SOURCE_CHANGED", "0.00", "-500.25");
     await operator.goto(`${origin}${workspace}`);await expect(operator.getByTestId("payout-row")).toHaveCount(1);
     await withTenant(db,org,async tx=>{
       const row=await tx.ownerPayout.findUniqueOrThrow({where:{id},include:{transaction:{include:{postings:true}},reversalTransaction:{include:{postings:true}}}});

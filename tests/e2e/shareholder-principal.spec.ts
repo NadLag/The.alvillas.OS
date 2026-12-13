@@ -138,8 +138,16 @@ test("Shareholder approval reconciles original bank evidence and confirms the Pe
     await expect(importer.locator('select[name="bankLineId"] option')).toHaveCount(1);
 
     const review = async (locale: keyof typeof copy, key: string, reversal?: string) => {
-      await page.goto(path(locale));
+      const response = await page.goto(path(locale));
       const t = copy[locale].ShareholderPrincipal;
+      // Capture the actual HTML before React has attached the review handler.
+      expect(response?.ok()).toBe(true);
+      const initialReview = await page.evaluate(html => {
+        const initial = new DOMParser().parseFromString(html, "text/html");
+        return initial.querySelector<HTMLButtonElement>('button[name="command"][value="review"]')?.disabled;
+      }, await response!.text());
+      expect(initialReview).toBe(true);
+      await expect(page.getByRole("button", { name: t.review, exact: true })).toBeEnabled();
       await expect(page.getByTestId("shareholder-principal-page").getByRole("heading", { name: t.title })).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
       const scrollWidth = await page.locator("html").evaluate((element: { scrollWidth: number }) => element.scrollWidth);
