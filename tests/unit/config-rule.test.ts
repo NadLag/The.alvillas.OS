@@ -134,6 +134,7 @@ describe("config rule registry", () => {
       "ops.reservation_task_templates",
       "ops.task_policy",
       "ops.workflows",
+      "privacy.guest_contact",
       "reservation.sync_policy",
       "services.ordering",
       "services.pricing",

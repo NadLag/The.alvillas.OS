@@ -13,6 +13,7 @@ import { getReservationDetail } from "@/modules/reservations/application/reserva
 import { ReservationAuthorizationError, ReservationNotFoundError } from "@/modules/reservations/application/reservation-service";
 import { canTransition, reservationStates, terminalStates } from "@/modules/reservations/domain/reservation";
 import { ManagementForm } from "@/modules/reservations/ui/management-form";
+import { canReviewGuestContacts } from "@/modules/reservations/application/guest-privacy-access";
 
 export const dynamic = "force-dynamic";
 export default async function ReservationDetail({ params, searchParams }: { params: Promise<{ locale: string; reservationId: string }>; searchParams: Promise<{ guestSearch?: string }> }) {
@@ -40,6 +41,8 @@ export default async function ReservationDetail({ params, searchParams }: { para
   return <ManagerShell className="resource-page reservation-management-page" testId="reservation-detail-page">
     <ShellHeader eyebrow={t("eyebrow")} title={r.reference!} subtitle={`${r.property?.name} · ${r.guestName || t("unknownGuest")}`} actions={<><Link className="secondary-button" href={`/${locale}/app/reservations/calendar?start=${r.checkIn!.toISOString().slice(0, 10)}&end=${r.checkOut!.toISOString().slice(0, 10)}&property=${r.propertyId}`}>{t("calendar")}</Link>{detail.canSeeGuests&&authorizeCollection(ctx.authContext,"view","guest_hub")&&<Link className="secondary-button" href={`/${locale}/app/reservations/${reservationId}/guest-access`} data-testid="reservation-guest-access">{t("guestAccess")}</Link>}</>} />
     {["inventory_movement","inventory_item","inventory_location","config_rule"].every(type=>authorizeOrganizationSource(ctx.authContext,"view",{type,organizationId:ctx.organizationId,dataClass:"operational"},new Date()))?<Link className="secondary-button" data-testid="inventory-stay-requirements" prefetch={false} href={`/${locale}/app/inventory/stays?reservation=${reservationId}`}>{(await getTranslations("InventoryStayConsumption"))("title")}</Link>:null}
+    {detail.canSeeGuests && r.guestId && canReviewGuestContacts(ctx.authContext, new Date()) &&
+      <Link prefetch={false} className="secondary-button" data-testid="guest-privacy-link" href={`/${locale}/app/reservations/${reservationId}/privacy`}>{(await getTranslations("GuestPrivacy"))("title")}</Link>}
     <div className="resource-layout"><section className="workspace-main">
       <dl className="reservation-summary"><div><dt>{t("status")}</dt><dd data-testid="reservation-status">{t(`states.${status}`)}</dd></div><div><dt>{t("arrival")}</dt><dd>{date(r.checkIn!)}</dd></div><div><dt>{t("departure")}</dt><dd>{date(r.checkOut!)}</dd></div><div><dt>{t("revision")}</dt><dd data-testid="reservation-version">{version}</dd></div><div><dt>{t("guest")}</dt><dd>{r.guestName || t("unknownGuest")}</dd></div>{r.guestEmail ? <div><dt>{t("email")}</dt><dd>{r.guestEmail}</dd></div> : null}</dl>
       {r.cancellationSuspectedAt ? <p role="alert">{t("suspectedCancellation")}</p> : null}
