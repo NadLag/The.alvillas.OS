@@ -11,6 +11,12 @@ mount_path="$RUNNER_TEMP/alvillas-compressed-fixture"
 mount_image="$RUNNER_TEMP/alvillas-compressed-fixture.img"
 capacity_reserve=4600
 profile=500
+mode="$1"
+[[ "$mode" == generate || "$mode" == qualify ]]
+test "$ALVILLAS_LOAD_EXPECTED_SHA" = "89355795ddc4bf51523903ccc06f50b4b94fadcd"
+test "$ALVILLAS_LOAD_PROJECTION_MIGRATION" = "20261211191700_company_posting_daily_projection"
+checkpoint="$RUNNER_TEMP/alvillas-demo"
+
 app_pid=
 database_started=false
 phase=capacity
@@ -77,6 +83,8 @@ export AUTH_URL=http://localhost:55515 APP_URL=http://localhost:55515 AUTH_TRUST
 export PLAYWRIGHT_TEST_BASE_URL="$AUTH_URL" VERCEL_GIT_COMMIT_SHA="$ALVILLAS_LOAD_EXPECTED_SHA"
 export RESERVATION_ADAPTER_MODE=none NEXT_TELEMETRY_DISABLED=1
 projection_migration="${ALVILLAS_LOAD_PROJECTION_MIGRATION:-}"
+if [[ "$mode" == generate ]]; then
+  mkdir "$checkpoint"
 if [[ -n "$projection_migration" ]]; then
   test "$projection_migration" = "20261211191700_company_posting_daily_projection"
   test -f "prisma/migrations/$projection_migration/migration.sql"
@@ -93,9 +101,21 @@ if [[ -n "$projection_migration" ]]; then
 else
   node node_modules/prisma/build/index.js migrate deploy > "$evidence/migrations.log" 2>&1
 fi
+else
+  phase=verified-restore
+  [[ "$ALVILLAS_FIXTURE_SHA" =~ ^[a-f0-9]{64}$ ]]
+  printf '%s  %s\n' "$ALVILLAS_FIXTURE_SHA" "$checkpoint/demo.dump" | sha256sum --check --strict
+  docker exec -i -u postgres "$container" pg_restore --exit-on-error --dbname="$database" < "$checkpoint/demo.dump"
+  psql -XqAtw --file "$rehearsal/checkpoint.sql" > "$evidence/restored-trigger-count.txt"
+  cmp "$checkpoint/initial-trigger-count.txt" "$evidence/restored-trigger-count.txt"
+  cp "$checkpoint/history-progress.txt" "$evidence/history-progress.txt"
+  mkdir -p .tmp
+fi
 balance_scope=$(psql -XqAtw -c "SELECT position('organization_id = checked_organization_id' IN pg_get_functiondef('public.app_assert_financial_transaction_balanced()'::regprocedure)) > 0")
 test "$balance_scope" = t
 printf 'The tenant-and-journal predicate is active before fixture loading.\n' > "$evidence/journal-balance-scope.txt"
+if [[ "$mode" == generate ]]; then
+  phase=bootstrap
 mkdir -p .tmp
 node --input-type=module <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -105,6 +125,9 @@ if (original === scoped) throw new Error('The existing fictional bootstrap seed 
 writeFileSync('.tmp/hosted-load-bootstrap.ts', scoped, { flag: 'wx' });
 NODE
 node --import tsx .tmp/hosted-load-bootstrap.ts > "$evidence/bootstrap.log" 2>&1
+  begin=0
+  end=29
+else
 npx playwright install --with-deps chromium > "$evidence/browser-install.log" 2>&1
 
 curl --fail --silent --show-error --location \
@@ -148,10 +171,11 @@ fi
 git diff --exit-code -- next.config.mjs
 cp .next/BUILD_ID "$evidence/build-id.txt"
 
+  begin=30
+  end=59
+fi
+
 phase=fixture-history
-# The first month creates the shared properties, ownership and accounts. Then
-# use two sessions with disjoint month prefixes. Each still executes the same
-# native inserts, transaction checks and per-month commit in history.sql.
 load_months() {
   local first="$1" last="$2"
   if ! psql -Xw --set first_month="$first" --set last_month="$last" \
@@ -161,24 +185,23 @@ load_months() {
     return 1
   fi
 }
-load_months 0 0
-for first in $(seq 1 6 59); do
-  last=$((first + 5))
-  if ((last > 59)); then last=59; fi
-  load_months "$first" "$((first + 2))" &
-  earlier=$!
-  load_months "$((first + 3))" "$last" &
-  later=$!
-  failed=0
-  wait "$earlier" || failed=1
-  wait "$later" || failed=1
-  if ((failed)); then
-    cp "$evidence/seed-failure.txt" "$evidence/failure.txt"
-    exit 1
-  fi
+for ((first=begin; first<=end; first+=5)); do
+  last=$((first+4))
+  load_months "$first" "$last"
   bytes=$(psql -XqwAt -c 'SELECT pg_database_size(current_database())')
-  printf 'Loaded %s of 60 months, %s logical PostgreSQL bytes\n' "$((last + 1))" "$bytes" | tee -a "$evidence/history-progress.txt"
+  printf 'Loaded %s of 60 months, %s logical PostgreSQL bytes\n' "$((last+1))" "$bytes" | tee -a "$evidence/history-progress.txt"
 done
+if [[ "$mode" == generate ]]; then
+  phase=export-demo-only
+  psql -XqAtw --file "$rehearsal/checkpoint.sql" > "$checkpoint/initial-trigger-count.txt"
+  cp "$evidence/history-progress.txt" "$checkpoint/history-progress.txt"
+  # This process has only run public migrations and the public demo seed.
+  # The logical export includes no roles, runtime identities or database credentials.
+  docker exec -u postgres "$container" pg_dump --format=custom --compress=3 --dbname="$database" > "$checkpoint/demo.dump"
+  digest=$(sha256sum "$checkpoint/demo.dump" | cut -d' ' -f1)
+  printf 'fixture_sha=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+  exit 0
+fi
 if [[ -n "$projection_migration" ]]; then
   phase=populated-projection-migration
   snapshot_sql="SELECT relname, pg_relation_filenode(oid) FROM pg_class WHERE oid IN ('posting'::regclass, 'financial_transaction'::regclass, 'audit_log'::regclass) ORDER BY relname"
