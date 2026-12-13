@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import {sourceTuple as tuple} from "./source-tuple";
 import type { TenantTransaction } from "@/platform/db/tenant";
 import { employeeCompensationRunLineFields } from "./employee-compensation-run-repository";
 
@@ -20,6 +21,62 @@ export class EmployeeCompensationClaimRepository{
   async lockKey(key:string){await this.tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId+":employee-submission-key:"+key},0))::text`);}
   async lock(id:string){await this.tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId+":employee-submission:"+id},0))::text`);}
   async lockSources(ids:readonly string[]){for(const id of [...new Set(ids)].sort())await this.tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId+":employee-earned-source:"+id},0))::text`);}
+  /**
+   * Compare tuple identities only inside the calling transaction, before reusing a typed read.
+   * Cover the entire submission include above. Hourly and percentage witnesses have additional
+   * nested sources, so those submissions always load the full graph again.
+   */
+  async inspectionVersion(id:string):Promise<string|null>{
+    const org=this.organizationId;
+    const [row]=await this.tx.$queryRaw<Array<{version:string|null}>>(Prisma.sql`
+      WITH submission AS (
+        SELECT id,run_id,${tuple} AS ref FROM employee_compensation_submission s
+        WHERE organization_id=${org}::uuid AND id=${id}::uuid
+      ), lines AS (
+        SELECT id,property_id,source_city_id,source_region_id,${tuple} AS ref
+        FROM employee_compensation_run_line s
+        WHERE organization_id=${org}::uuid AND run_id=(SELECT run_id FROM submission)
+      ), costs AS (
+        SELECT property_id,${tuple} AS ref FROM employee_compensation_cost s
+        WHERE organization_id=${org}::uuid AND submission_id=(SELECT id FROM submission)
+      ), contracts AS (
+        SELECT compensation_id,config_rule_id,${tuple} AS ref FROM employee_compensation_contract_witness s
+        WHERE organization_id=${org}::uuid AND run_line_id IN (SELECT id FROM lines)
+      ), approvals AS (
+        SELECT id,${tuple} AS ref FROM approval_request s
+        WHERE organization_id=${org}::uuid AND employee_submission_id=(SELECT id FROM submission)
+      ), members AS (
+        SELECT ref FROM submission UNION ALL SELECT ref FROM lines UNION ALL SELECT ref FROM costs
+        UNION ALL SELECT ref FROM contracts UNION ALL SELECT ref FROM approvals
+        UNION ALL SELECT ${tuple} FROM employee_compensation_run s
+          WHERE organization_id=${org}::uuid AND id=(SELECT run_id FROM submission)
+        UNION ALL SELECT ${tuple} FROM employee_compensation_run_cancellation s
+          WHERE organization_id=${org}::uuid AND run_id=(SELECT run_id FROM submission)
+        UNION ALL SELECT ${tuple} FROM employee_compensation_claim s
+          WHERE organization_id=${org}::uuid AND submission_id=(SELECT id FROM submission)
+        UNION ALL SELECT ${tuple} FROM employee_compensation_withdrawal s
+          WHERE organization_id=${org}::uuid AND submission_id=(SELECT id FROM submission)
+        UNION ALL SELECT ${tuple} FROM approval_stage s
+          WHERE organization_id=${org}::uuid AND approval_id IN (SELECT id FROM approvals)
+        UNION ALL SELECT ${tuple} FROM property s
+          WHERE organization_id=${org}::uuid AND id IN (SELECT property_id FROM lines UNION SELECT property_id FROM costs)
+        UNION ALL SELECT ${tuple} FROM city s
+          WHERE organization_id=${org}::uuid AND id IN (SELECT source_city_id FROM lines)
+        UNION ALL SELECT ${tuple} FROM region s
+          WHERE organization_id=${org}::uuid AND id IN (SELECT source_region_id FROM lines)
+        UNION ALL SELECT ${tuple} FROM team_compensation s
+          WHERE organization_id=${org}::uuid AND id IN (SELECT compensation_id FROM contracts)
+        UNION ALL SELECT ${tuple} FROM config_rule s
+          WHERE organization_id=${org}::uuid AND id IN (SELECT config_rule_id FROM contracts)
+      )
+      SELECT CASE WHEN EXISTS (SELECT FROM employee_compensation_hourly_witness
+               WHERE organization_id=${org}::uuid AND run_line_id IN (SELECT id FROM lines))
+          OR EXISTS (SELECT FROM employee_compensation_percentage_witness
+               WHERE organization_id=${org}::uuid AND run_line_id IN (SELECT id FROM lines))
+        THEN NULL ELSE string_agg(ref,',' ORDER BY ref) END AS version FROM members
+    `);
+    return row?.version??null;
+  }
   async find(id:string){return withRunSources(await this.tx.employeeCompensationSubmission.findFirst({where:{organizationId:this.organizationId,id},include}));}
   async byKey(key:string){return withRunSources(await this.tx.employeeCompensationSubmission.findUnique({where:{organizationId_idempotencyKey:{organizationId:this.organizationId,idempotencyKey:key}},include}));}
   listForRun(runId:string,after?:string){return this.tx.employeeCompensationSubmission.findMany({where:{organizationId:this.organizationId,runId,...(after?{id:{lt:after}}:{})},orderBy:{id:"desc"},take:25,
