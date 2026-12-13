@@ -48,7 +48,8 @@ export default async function OwnerFundsPage({ params, searchParams }: {
       <div><dt>{t("allocated")}</dt><dd className="money">{formatCurrency(locale, value.allocated)}</dd></div>
       <div><dt>{t("charges")}</dt><dd className="money">{formatCurrency(locale, value.charges)}</dd></div>
       <div><dt>{t("transferred")}</dt><dd className="money">{formatCurrency(locale, value.payments)}</dd></div>
-      <div><dt>{t("direct")}</dt><dd>{t("directUnavailable")}</dd></div>
+      <div><dt>{t("direct")}</dt><dd data-testid="portal-direct-payments">{value.direct ? formatCurrency(locale, value.direct) : t("directUnavailable")}</dd></div>
+      {value.unverified && <div><dt>{t("rails.PLATFORM_PENDING")}</dt><dd>{formatCurrency(locale, value.unverified)}</dd></div>}
       <div><dt>{t("custody")}</dt><dd className={value.heldFieldCash ? "money" : undefined}>
         {value.heldFieldCash ? formatCurrency(locale, value.heldFieldCash) : t("custodyUnavailable")}
       </dd>{value.heldFieldCash ? <dd className="field-hint">{t("custodyBasis")}</dd> : null}</div>
@@ -68,7 +69,7 @@ export default async function OwnerFundsPage({ params, searchParams }: {
           {row.reservationReference ? <small>{t.rich("reservationSource", { reference: () => <bdi>{row.reservationReference}</bdi> })}</small> : null}
           {row.serviceTitle ? <small dir="auto">{localizedText(row.serviceTitle, locale)}</small> : null}
           {row.location ? <small>{t("movementLocation", { location: t("locations." + row.location) })}</small> : null}
-          {row.rail !== "ALVILLAS_PAYOUT" ? <Link href={property + "/activity?" + period + "&posting=" + row.id} prefetch={false}>
+          {!["ALVILLAS_PAYOUT", "DIRECT_PLATFORM", "PLATFORM_PENDING"].includes(row.rail) ? <Link href={property + "/activity?" + period + "&posting=" + row.id} prefetch={false}>
             {t("openPosting")}
           </Link> : null}</span>
         <span className="money">{formatCurrency(locale, row.amount)}</span>

@@ -87,6 +87,7 @@ export async function getOwnerLedger(ctx:FinanceActorContext,raw:unknown,deps:De
       page: input.fundsPage!, more: funds.more,
       allocated: funds.allocated.toJSON().amount, charges: funds.charges.toJSON().amount,
       payments: funds.payments.toJSON().amount, heldFieldCash: funds.heldFieldCash?.toJSON().amount ?? null,
+      direct: funds.direct?.toJSON().amount ?? null, unverified: funds.unverified?.toJSON().amount ?? null,
       collected: funds.collected.map(([rail, amount]) => ({rail, amount: amount.toJSON().amount})),
       movements: funds.movements.map(({id, occurredAt, rail, amount, reversal, location, reservationReference, serviceTitle}) => ({
         id, occurredAt: occurredAt.toISOString(), rail, amount: amount.toJSON().amount, reversal, location, reservationReference, serviceTitle

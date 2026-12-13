@@ -42,6 +42,8 @@ export async function readOwnerMoneyMovementSnapshot(
   });
   return { propertyName: statement.propertyName, from: statement.fromOn, to: statement.toOn, timezone: statement.timezone,
     currency: statement.currency, currencies: statement.currencies, payable: statement.closingBalance, allocated, charges, heldFieldCash,
-    payments: totals.get("ALVILLAS_PAYOUT") ?? zero, collected: [...totals].filter(([rail]) => rail !== "ALVILLAS_PAYOUT"),
+    payments: totals.get("ALVILLAS_PAYOUT") ?? zero, direct: totals.get("DIRECT_PLATFORM") ?? null,
+    unverified: totals.get("PLATFORM_PENDING") ?? null,
+    collected: [...totals].filter(([rail]) => !["ALVILLAS_PAYOUT", "DIRECT_PLATFORM", "PLATFORM_PENDING"].includes(rail)),
     movements, more: history.more };
 }
