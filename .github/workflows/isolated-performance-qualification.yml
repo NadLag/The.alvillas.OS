@@ -18,6 +18,7 @@ jobs:
   synthetic-history:
     outputs:
       digest: ${{ steps.demo.outputs.fixture_sha }}
+      checkpoint: ${{ steps.demo.outputs.checkpoint }}
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
@@ -38,7 +39,9 @@ jobs:
           node-version-file: application/.nvmrc
       - name: Generate the first 30 months of public demo history
         id: demo
-        run: bash rehearsal/scripts/load/isolated-qualification/run.sh generate
+        run: |
+          bash rehearsal/scripts/load/isolated-qualification/run.sh generate
+          echo "checkpoint=demo-months-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
           name: demo-months-${{ github.run_id }}-${{ github.run_attempt }}
@@ -69,7 +72,7 @@ jobs:
           node-version-file: application/.nvmrc
       - uses: actions/download-artifact@v4
         with:
-          name: demo-months-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ needs.synthetic-history.outputs.checkpoint }}
           path: ${{ runner.temp }}/alvillas-demo/
       - name: Run the exact application with the authenticated isolated profile
         run: bash rehearsal/scripts/load/isolated-qualification/run.sh qualify

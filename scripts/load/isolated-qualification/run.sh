@@ -35,9 +35,21 @@ trap 'printf "The %s step failed at line %s.\n" "$phase" "$LINENO" > "$evidence/
 test "$(git -C "$application" rev-parse HEAD)" = "$ALVILLAS_LOAD_EXPECTED_SHA"
 printf '%s\n' "$ALVILLAS_LOAD_EXPECTED_SHA" > "$evidence/application-revision.txt"
 df -h "$RUNNER_TEMP" > "$evidence/storage-initial.txt"
+ubuntu_packages() (
+  # Isolate this command from optional third-party package feeds.
+  test -s /etc/apt/sources.list.d/ubuntu.sources
+  config=$(sudo mktemp /etc/apt/apt.conf.d/99alvillasXXXXXX)
+  trap 'sudo rm -f -- "$config"' EXIT
+  sudo tee "$config" >/dev/null <<'APT'
+Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";
+Dir::Etc::sourceparts "-";
+APT::Update::Error-Mode "any";
+APT
+  "$@"
+)
 if ! command -v mkfs.btrfs >/dev/null || ! command -v psql >/dev/null; then
-  sudo apt-get update -qq
-  sudo apt-get install -y --no-install-recommends btrfs-progs postgresql-client
+  ubuntu_packages sudo apt-get update -qq
+  ubuntu_packages sudo apt-get install -y --no-install-recommends btrfs-progs postgresql-client
 fi
 free_mib=$(df -BM --output=avail "$RUNNER_TEMP" | awk 'NR==2{sub(/M$/, ""); print $1}')
 fixture_mib=$((free_mib - capacity_reserve))
@@ -63,7 +75,7 @@ phase=postgresql
 docker run --rm --detach --name "$container" --network host \
   --env "POSTGRES_PASSWORD=$PGPASSWORD" --env "POSTGRES_DB=$database" \
   --mount "type=bind,src=$mount_path/postgres,dst=/var/lib/postgresql/data" \
-  --shm-size 1g postgres:17-alpine -p 55550 -c listen_addresses=127.0.0.1 \
+  --shm-size 1g postgres:17-alpine -p "$PGPORT" -c listen_addresses=127.0.0.1 \
   -c max_wal_size=512MB -c shared_buffers=512MB -c checkpoint_timeout=10min >/dev/null
 database_started=true
 for attempt in $(seq 1 45); do
@@ -71,7 +83,19 @@ for attempt in $(seq 1 45); do
   sleep 2
 done
 test "$(psql -XqAtw -c 'SELECT current_database()')" = "$database"
+test "$(psql -XqAtw -c 'SHOW port')" = "$PGPORT"
 psql -XqAtw -c 'SHOW server_version' > "$evidence/postgresql-version.txt"
+
+# docker exec does not inherit the host client's PGPORT. Use the same
+# PostgreSQL 17 utilities and socket for the rehearsal and both job boundaries.
+dump_demo() {
+  docker exec -u postgres "$container" pg_dump --port="$PGPORT" --no-password \
+    --format=custom --compress=3 --dbname="$database"
+}
+restore_demo() {
+  docker exec -i -u postgres "$container" pg_restore --port="$PGPORT" --no-password \
+    --exit-on-error --dbname="$1"
+}
 
 cd "$application"
 phase=dependencies
@@ -105,7 +129,7 @@ else
   phase=verified-restore
   [[ "$ALVILLAS_FIXTURE_SHA" =~ ^[a-f0-9]{64}$ ]]
   printf '%s  %s\n' "$ALVILLAS_FIXTURE_SHA" "$checkpoint/demo.dump" | sha256sum --check --strict
-  docker exec -i -u postgres "$container" pg_restore --exit-on-error --dbname="$database" < "$checkpoint/demo.dump"
+  restore_demo "$database" < "$checkpoint/demo.dump"
   psql -XqAtw --file "$rehearsal/checkpoint.sql" > "$evidence/restored-trigger-count.txt"
   cmp "$checkpoint/initial-trigger-count.txt" "$evidence/restored-trigger-count.txt"
   cp "$checkpoint/history-progress.txt" "$evidence/history-progress.txt"
@@ -125,10 +149,18 @@ if (original === scoped) throw new Error('The existing fictional bootstrap seed 
 writeFileSync('.tmp/hosted-load-bootstrap.ts', scoped, { flag: 'wx' });
 NODE
 node --import tsx .tmp/hosted-load-bootstrap.ts > "$evidence/bootstrap.log" 2>&1
+  phase=checkpoint-rehearsal
+  probe=alvillas_demo_roundtrip
+  docker exec -u postgres "$container" createdb --port="$PGPORT" --no-password "$probe"
+  dump_demo | restore_demo "$probe"
+  proof="SELECT count(*) FROM _prisma_migrations WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL"
+  test "$(psql -XqAtw --dbname="$probe" -c "$proof")" = 348
+  test "$(psql -XqAtw --dbname="$probe" -c "SELECT count(*) FROM organization WHERE name = 'ALVILLAS Demo'")" = 1
+  printf 'Native demo export and restore passed before generating history.\n'
   begin=0
   end=29
 else
-npx playwright install --with-deps chromium > "$evidence/browser-install.log" 2>&1
+ubuntu_packages npx playwright install --with-deps chromium > "$evidence/browser-install.log" 2>&1
 
 curl --fail --silent --show-error --location \
   https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-linux-amd64.tar.gz \
@@ -197,7 +229,7 @@ if [[ "$mode" == generate ]]; then
   cp "$evidence/history-progress.txt" "$checkpoint/history-progress.txt"
   # This process has only run public migrations and the public demo seed.
   # The logical export includes no roles, runtime identities or database credentials.
-  docker exec -u postgres "$container" pg_dump --format=custom --compress=3 --dbname="$database" > "$checkpoint/demo.dump"
+  dump_demo > "$checkpoint/demo.dump"
   digest=$(sha256sum "$checkpoint/demo.dump" | cut -d' ' -f1)
   printf 'fixture_sha=%s\n' "$digest" >> "$GITHUB_OUTPUT"
   exit 0
