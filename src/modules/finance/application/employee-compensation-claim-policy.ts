@@ -77,8 +77,8 @@ export async function prepareEmployeeCompensationClaimPolicy(ctx:FinanceActorCon
     const audiences=await new NotificationRepository(tx,ctx.organizationId).viewerAudiences(pendingNotices.map(row=>({routing:row.notice.routing,resource:row.resource})));
     for(const[index,row]of pendingNotices.entries()){if(!audiences[index].length)throw new ExpensePolicyUnavailableError("Emergency approval has no authorized owner notice recipient");row.notice.recipients.push(...audiences[index]);}
     for(const cost of costs)cost.policy=json({...cost.policy,postHocNotices:cost.postHocNotices});
-    const final=await repository.find(run.id),finalSources=await repository.claimSources(run.id);
-    if(JSON.stringify(final)!==JSON.stringify(run)||JSON.stringify(finalSources)!==JSON.stringify(sources))throw new EmployeeCompensationRunAccessError();
+    const currentReview=await repository.currentClaimReview(run.id);
+    if(!currentReview||JSON.stringify(currentReview.run)!==JSON.stringify(run)||JSON.stringify(currentReview.sources)!==JSON.stringify(sources))throw new EmployeeCompensationRunAccessError();
     const latest=await authContextForAccountInTransaction(tx,ctx.organizationId,ctx.actorId),at=await finance.clock();
     if(roleChecks.some(check=>JSON.stringify(check.roles)!==JSON.stringify(financePolicyRoleKeys(ctx,check.resource,at,[ctx.authContext,latest]))))throw new EmployeeCompensationRunAccessError();
     await recheckWork();await recheckFinanceAuthorization(ctx,tx,await finance.clock(),checks,new EmployeeCompensationRunAccessError());await recheckEmployeeCompensationRun(ctx,tx,await finance.clock(),facts,"edit");

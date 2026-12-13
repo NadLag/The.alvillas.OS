@@ -7,6 +7,12 @@ export const employeeCompensationRunLineFields = { ...employeeCompensationAuthor
   completionEventId: true, propertyId: true, recordedCompletionAt: true, rate: true, amount: true, currency: true,
   property: { select: { cityId: true, regionId: true } } } as const;
 const lineFields=employeeCompensationRunLineFields;
+const claimLineFields={
+  ...lineFields,
+  property:{select:{id:true,timezone:true,cityId:true,regionId:true}},
+  task:{select:{propertyId:true,reservationId:true,reservation:{select:{id:true,propertyId:true,status:true,createdBy:true}}}},
+  completionEvent:{select:{id:true,organizationId:true,taskId:true,version:true,actorId:true,after:true}}
+} as const satisfies Prisma.EmployeeCompensationRunLineSelect;
 const include = { lines: { orderBy: { id: "asc" as const }, select: lineFields }, cancellation: true } satisfies Prisma.EmployeeCompensationRunInclude;
 export type CompensationRunRecord = Prisma.EmployeeCompensationRunGetPayload<{ include: typeof include }>;
 type PersistedDisplaySource=Awaited<ReturnType<EmployeeCompensationRunRepository["displayLines"]>>[number];
@@ -89,8 +95,23 @@ export class EmployeeCompensationRunRepository {
   }
   claimSources(runId:string){
     return this.tx.employeeCompensationRunLine.findMany({where:{organizationId:this.organizationId,runId},orderBy:{id:"asc"},
-      select:{...lineFields,property:{select:{id:true,timezone:true,cityId:true,regionId:true}},
-        task:{select:{propertyId:true,reservationId:true,reservation:{select:{id:true,propertyId:true,status:true,createdBy:true}}}},
-        completionEvent:{select:{id:true,organizationId:true,taskId:true,version:true,actorId:true,after:true}}}});
+      select:claimLineFields});
+  }
+  /** After source authorization, compare both original views with one fresh
+   * read of the run, its cancellation, and every ordered line and witness. */
+  async currentClaimReview(id:string){
+    const result=await this.tx.employeeCompensationRun.findFirst({
+      where:{organizationId:this.organizationId,id},
+      include:{...include,lines:{...include.lines,select:claimLineFields}}
+    });
+    if(!result)return null;
+    const lines:CompensationRunRecord["lines"]=[];
+    for(const {task,completionEvent,...line} of result.lines){
+      if(task && task.propertyId!==line.propertyId)return null;
+      if(completionEvent && (completionEvent.organizationId!==this.organizationId ||
+        completionEvent.taskId!==line.taskId || completionEvent.id!==line.completionEventId))return null;
+      lines.push({...line,property:line.property && {cityId:line.property.cityId,regionId:line.property.regionId}});
+    }
+    return {run:{...result,lines},sources:result.lines};
   }
 }
