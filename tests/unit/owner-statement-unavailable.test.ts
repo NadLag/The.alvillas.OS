@@ -16,7 +16,8 @@ describe("owner statement availability", () => {
     expect(handleStatementError(new LedgerCalendarConfigurationError())).toBeNull();
     for (const error of [new OwnerPortalNotFoundError(), new OwnerPortalAuthorizationError()]) {
       try { notFound(); } catch (missing) {
-        expect(() => handleStatementError(error)).toThrow(missing as Error);
+        if (!(missing instanceof Error)) throw missing;
+        expect(() => handleStatementError(error)).toThrow(missing);
       }
     }
     const unexpected = new Error(new LedgerCalendarConfigurationError().message);
