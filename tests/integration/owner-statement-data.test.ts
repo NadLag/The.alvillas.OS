@@ -14,6 +14,7 @@ import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
 import { Money } from "@/platform/money/money";
+import { LedgerCalendarConfigurationError } from "@/platform/ledger/ledger-calendar-repository";
 import { ownerPortalActorContextFromSession } from "@/modules/owner-portal/application/owner-portal-access";
 import { getOwnerStatement, listOwnerPortalProperties, OwnerPortalAuthorizationError, OwnerPortalNotFoundError } from "@/modules/owner-portal/application/owner-portal-service";
 import { OwnerPortalRepository } from "@/modules/owner-portal/infrastructure/owner-portal-repository";
@@ -26,6 +27,9 @@ import { identityActorContextFromSession } from "@/modules/identity/application/
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { totpCode } from "@/platform/auth/totp";
 import { prepareAccountantExport } from "@/modules/finance/application/accountant-export-service";
+import { comparePilotMonth } from "@/modules/finance/domain/pilot-month";
+import { parseCsv } from "@/platform/imports/csv";
+import { spreadsheetCsvCell } from "@/platform/exports/spreadsheet-cell";
 import { exportAccountantFile, type AccountantExportLabels } from "@/modules/finance/application/accountant-file-export";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { accountantExportFixtureAuthority } from "./support/accountant-export";
@@ -44,7 +48,7 @@ beforeAll(async () => {
 });
 afterAll(async () => { await db?.$disconnect(); await admin?.$disconnect(); });
 
-async function fixture(timezone = "Europe/Paris", org = randomUUID()) {
+async function fixture(timezone: string | null = "Europe/Paris", org = randomUUID()) {
   await admin.organization.upsert({ where: { id: org }, update: {}, create: { id: org, name: "Original statement data acceptance", baseCurrency: "MAD" } });
   const f = await withTenant(db, org, async tx => {
     const person = await tx.person.create({ data: { organizationId: org, displayName: "Actual statement owner" } }),
@@ -53,7 +57,7 @@ async function fixture(timezone = "Europe/Paris", org = randomUUID()) {
       property = await tx.property.create({ data: { organizationId: org, name: "Original statement villa", addressLine1: "Native statement acceptance", city: "Marrakech", propertyType: "VILLA", bedrooms: 1, bathrooms: 1, maxGuests: 2, amenities: [], photoUrls: [] } });
     await tx.propertyOwner.create({ data: { organizationId: org, propertyId: property.id, ownerId: owner.id, shareBps: 10000, isPrimary: true } });
     await tx.ownerPortalAccess.create({ data: { organizationId: org, userAccountId: account.id, ownerId: owner.id } });
-    if (org !== bootstrapOrganizationId) await new ConfigRuleRepository(tx, org).createVersion({ key: "finance.accounting_periods", scopeType: "organization", effectiveFrom: new Date("2000-01-01"), createdBy: account.id,
+    if (timezone && org !== bootstrapOrganizationId) await new ConfigRuleRepository(tx, org).createVersion({ key: "finance.accounting_periods", scopeType: "organization", effectiveFrom: new Date("2000-01-01"), createdBy: account.id,
       value: { timezone, allow_early_close: false, max_reopen_seconds: 60 }, reason: "Explicit original financial statement calendar" });
     const finance = new FinanceRepository(tx, org), bank = await finance.ensureLedgerAccount({ code: "STATEMENT_BANK", name: "Original custody", accountType: "ASSET_LOCATION", normalSide: "DEBIT" }),
       claim = await finance.ensureLedgerAccount({ code: "OWNER_PAYABLE", name: "Original owner claim", accountType: "CLAIM_OWNERSHIP", normalSide: "CREDIT" });
@@ -101,6 +105,32 @@ async function exporter(f: Awaited<ReturnType<typeof fixture>>) {
 }
 
 describe("native shared statement generation", () => {
+  it("requires a financial calendar after checking ownership and recovers on the configured civil date without rewriting history", async () => {
+    const f = await fixture(null), other = await fixture();
+    await append(f, "MAD", "20.03", "2026-11-01T23:30:00Z");
+    const original = await facts(f.org), input = { from: "2026-11-02", to: "2026-11-02", currency: "MAD" };
+    const deps = { db, requestId: randomUUID() };
+    const labels = { date: "Date", bucket: "Category", reference: "Reference", amount: "Amount", currency: "Currency",
+      opening: "Opening", credits: "Credits", debits: "Debits", closing: "Closing", bucketName: (bucket: string) => bucket };
+    await expect(getOwnerStatement(f.ctx, other.property.id, input, deps)).rejects.toThrow(OwnerPortalAuthorizationError);
+    for (const read of [
+      () => getOwnerStatement(f.ctx, f.property.id, input, deps),
+      () => getOwnerMoneyMovements(f.ctx, f.property.id, input, 1, deps),
+      () => getOwnerPayoutHistory(f.ctx, f.property.id, input, 1, deps),
+      () => getOwnerFinancialActivity(f.ctx, f.property.id, input, deps),
+      () => getOwnerFinancialReport(f.ctx, f.property.id, "2026", "MAD", deps),
+      () => downloadOwnerStatement(f.ctx, f.property.id, input, "en", "csv", labels, deps)
+    ]) await expect(read()).rejects.toThrow(LedgerCalendarConfigurationError);
+    await withTenant(db, f.org, tx => tx.organizationProfile.create({
+      data: { organizationId: f.org, brandName: "Explicit owner calendar", timezone: "Europe/Paris" }
+    }));
+    const view = await getOwnerStatement(f.ctx, f.property.id, input, deps);
+    expect(view.openingBalance.toJSON().amount).toBe("0.00");
+    expect(view.periodCreditTotal.toJSON().amount).toBe("20.03");
+    expect(view.closingBalance.toJSON().amount).toBe("20.03");
+    expect(await facts(f.org)).toEqual(original);
+  });
+
   it("onboards an invited owner only while canonical contact and scope match", async () => {
     const f = await fixture("Europe/Paris", bootstrapOrganizationId);
     const email = "owner-onboarding-" + randomUUID() + "@example.test", phone = "+2127" + Date.now().toString().slice(-8);
@@ -362,6 +392,34 @@ describe("native shared statement generation", () => {
     expect(rendered).toBe(true); expect(await facts(f.org)).toEqual(original);
     expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.accountant_export.generated" } }))).toBe(0);
   });
+  it("compares a full legacy month against the authorized original ledger and rejects a superseded template", async () => {
+    const f = await fixture(), actor = await exporter(f);
+    await append(f, "EUR", "9007199254740993.07", "2024-10-31T23:30:00Z");
+    await append(f, "EUR", "0.03", "2024-11-02T12:00:00Z", "DEBIT");
+    const original = await facts(f.org);
+    const input = { kind: "OWNER_STATEMENTS", format: "CSV", locale: "en", fromOn: "2024-11-01", toOn: "2024-11-30", currency: "EUR",
+      ownerId: f.owner.id, propertyId: f.property.id, reason: "Compare the historical owner month to the legacy book" };
+    const compare = (csv: string | null) => prepareAccountantExport(actor, input,
+      (document, limit) => comparePilotMonth(document, limit, csv, en.AccountantExports.pilot), { db });
+    const [header, ...rows] = parseCsv((await compare(null)).csv);
+    expect(rows.map(row => [row[2], row[5]])).toEqual([
+      ["2024-11-01", "0.00"], ["2024-11-30", "9007199254740993.04"],
+      ["2024-11-01", "9007199254740993.07"], ["2024-11-02", "-0.03"]
+    ]);
+    rows.forEach((row, index) => row.splice(7, 3, "external-" + index, row[2], row[5]));
+    rows[2][9] = "9007199254740993.00";
+    const file = [header, ...rows].map(row => row.map((value, column) => spreadsheetCsvCell(value, column === 5 || column === 9)).join(",")).join("\n");
+    const review = await compare(file);
+    expect(review).toMatchObject({ equal: 3, open: 1, explained: 0 });
+    expect(parseCsv(review.csv)[3][11]).toBe("0.07");
+    expect(await facts(f.org)).toEqual(original);
+    await append(f, "EUR", "0.01", "2024-11-03T12:00:00Z");
+    const updated = await facts(f.org);
+    await expect(compare(file)).rejects.toThrow(AccountantExportChangedError);
+    expect(await facts(f.org)).toEqual(updated);
+    expect(await withTenant(db, f.org, tx => tx.auditLog.count({ where: { action: "finance.accountant_export.generated" } }))).toBe(2);
+  });
+
   it("shares the financial calendar and exact source totals between owner portal and real CSV/PDF exports", async () => {
     const f = await fixture(), actor = await exporter(f);
     await append(f, "EUR", "9007199254740993.07", "2026-11-01T23:30:00Z");

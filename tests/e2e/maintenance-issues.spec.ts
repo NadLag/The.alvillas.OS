@@ -13,6 +13,7 @@ import {MaintenanceIssueContextRepository} from "@/modules/maintenance/infrastru
 import {maintenanceIssueLinkPublishedSchema} from "@/modules/maintenance/domain/issue-context";
 import {workOrderRegistrationPublishedSchema} from "@/modules/maintenance/domain/work-order";
 import {WorkOrderRepository} from "@/modules/maintenance/infrastructure/work-order-repository";
+import {postBrowserJsonOnce} from "./support/forward-browser-post";
 import {nativePrivateReplies} from "./support/native-service-replies";
 import {acknowledgementBarrier} from "./support/acknowledgement-barrier";
 import {e2eEmail,ensureE2EAccount,waitForE2EAdminLoginWindow,completeE2EAdminMfa} from "./support/auth";
@@ -100,7 +101,13 @@ for(const locale of["en","fr","ar"]as const)test("Native maintenance context, im
   await expect(orders.getByText(m.finance.approvalStates.APPROVED, { exact: true })).toBeVisible();expect(await withTenant(db,bootstrapOrganizationId,tx=>tx.operationTask.count({where:{organizationId:bootstrapOrganizationId,propertyId:f.propertyId,type:"MAINTENANCE"}}))).toBe(1);expect(await withTenant(db,bootstrapOrganizationId,tx=>new WorkOrderRepository(tx,bootstrapOrganizationId).original(f.workOrderTaskId))).toMatchObject({taskId:f.workOrderTaskId,intent:{issueId:f.issueId}});expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);await page.screenshot({path:info.outputPath("maintenance-work-order-"+locale+".png"),fullPage:true});
   await page.context().setOffline(true);await expect(panel).toContainText(m.states.offline);await expect(panel.getByTestId("maintenance-issue-detail")).toHaveCount(0);await expect(history).toHaveCount(0);await page.context().setOffline(false);await expect(panel.getByTestId("maintenance-issue-detail")).toContainText(f.title);
   await withTenant(db,bootstrapOrganizationId,tx=>tx.roleAssignment.update({where:{id:f.supplierGrantId},data:{archivedAt:new Date()}}));await panel.getByRole("button",{name:m.refresh,exact:true}).click();await expect(panel.getByTestId("maintenance-issue-sources")).toContainText(m.maskedSource);await expect(panel).not.toContainText(f.supplierLabel);await panel.getByRole("button",{name:m.showHistory,exact:true}).click();await expect(history.getByRole("listitem")).toHaveCount(3);await expect(history).not.toContainText(reason);await expect(history).not.toContainText(f.supplierLabel);
-  const scope=bootstrapOrganizationId+"."+account.id;expect((await page.request.post("/api/maintenance/issues/read",{data:{issueId:f.issueId},headers:{"x-alvillas-inventory-scope":scope,Origin:"https://foreign.invalid"}})).status()).toBe(403);
+  const scope=bootstrapOrganizationId+"."+account.id;
+  const foreign=await postBrowserJsonOnce(page,"/api/maintenance/issues/read",{
+    targetOrigin:new URL(page.url()).origin,
+    data:{issueId:f.issueId},
+    headers:{"x-alvillas-inventory-scope":scope,origin:"https://foreign.invalid"}
+  });
+  expect(foreign.status()).toBe(403);
   const retained=await withTenant(db,bootstrapOrganizationId,async tx=>({financialCount:await tx.financialTransaction.count({where:{organizationId:bootstrapOrganizationId}}),stockCount:await tx.inventoryMovement.count({where:{organizationId:bootstrapOrganizationId}}),original:z.record(z.string(),z.unknown()).parse(JSON.parse(JSON.stringify(await tx.operationIssue.findUniqueOrThrow({where:{id:f.issueId}})))),history:await new MaintenanceIssueContextRepository(tx,bootstrapOrganizationId).history(f.issueId)}));expect(retained.original).toEqual(f.original);expect(retained.financialCount).toBe(f.financialCount);expect(retained.stockCount).toBe(f.stockCount);expect(retained.history).toHaveLength(3);
   await withTenant(db,bootstrapOrganizationId,tx=>tx.roleAssignment.updateMany({where:{organizationId:bootstrapOrganizationId,userAccountId:account.id},data:{archivedAt:new Date()}}));const denied=reply("read");await panel.getByRole("button",{name:m.refresh,exact:true}).click();expect((await denied).status()).toBe(403);await expect(panel).toContainText(m.states.forbidden);await expect(panel.getByTestId("maintenance-issue-detail")).toHaveCount(0);const storage=await page.evaluate(()=>JSON.stringify({local:{...localStorage},session:{...sessionStorage}}));expect(storage).not.toContain(reason);expect(storage).not.toContain(f.supplierLabel);expect(errors).toEqual([]);
  }finally{await page.context().setOffline(false);await page.context().unrouteAll({behavior:"wait"});await db.$disconnect();}

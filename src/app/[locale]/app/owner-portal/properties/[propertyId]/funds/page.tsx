@@ -9,7 +9,7 @@ import { safeLocale } from "@/i18n/routing";
 import { auth } from "@/platform/auth/session";
 import { ownerPortalActorContextFromSession } from "@/modules/owner-portal/application/owner-portal-access";
 import { getOwnerMoneyMovements } from "@/modules/owner-portal/application/owner-money-movements";
-import { OwnerPortalAuthorizationError, OwnerPortalNotFoundError } from "@/modules/owner-portal/application/owner-portal-service";
+import { handleStatementError, StatementUnavailable } from "../statement-unavailable";
 import { statementPeriodSelectionSchema } from "@/modules/owner-portal/domain/owner-statement";
 
 export default async function OwnerFundsPage({ params, searchParams }: {
@@ -24,10 +24,8 @@ export default async function OwnerFundsPage({ params, searchParams }: {
     getTranslations("OwnerPortal.funds"), getTranslations("OwnerPortal")]);
   const filters = statementPeriodSelectionSchema.safeParse(query), page = z.coerce.number().int().positive().safeParse(pageParam ?? 1);
   if (!actor || !filters.success || !page.success) notFound();
-  const value = await getOwnerMoneyMovements(actor, propertyId, filters.data, page.data).catch((error: unknown) => {
-    if (error instanceof OwnerPortalAuthorizationError || error instanceof OwnerPortalNotFoundError) notFound();
-    throw error;
-  });
+  const value = await getOwnerMoneyMovements(actor, propertyId, filters.data, page.data).catch(handleStatementError);
+  if (!value) return <StatementUnavailable locale={locale} propertyId={propertyId} />;
   const property = `/${locale}/app/owner-portal/properties/${propertyId}`;
   const period = new URLSearchParams({ from: value.from, to: value.to, currency: value.currency }).toString();
   return <OwnerShell className="resource-page" testId="owner-funds">

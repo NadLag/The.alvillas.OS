@@ -9,6 +9,8 @@ import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repo
 import { accountantExportPolicyKey } from "@/modules/finance/domain/accountant-export-policy";
 import { accountantReportKinds } from "@/modules/finance/domain/accountant-export";
 import { Money } from "@/platform/money/money";
+import { parseCsv } from "@/platform/imports/csv";
+import { spreadsheetCsvCell } from "@/platform/exports/spreadsheet-cell";
 import { openFieldFixture } from "./support/field-fixture";
 
 for(const locale of ["en","fr","ar"] as const)test(`Complete original accountant downloads preserve exact money and private access in ${locale}`,async({page,browser},info)=>{
@@ -30,6 +32,12 @@ for(const locale of ["en","fr","ar"] as const)test(`Complete original accountant
     const amount=Money.of(value,"MAD"),facts=bucket==="OWNER_REVENUE"?{...dimensions,owner_id:owner.id}:dimensions;
     await finance.createFinancialTransaction({reference:"ACCOUNTANT-BROWSER:"+randomUUID(),occurredAt:new Date("2031-05-03T12:00:00Z"),description:'=Original browser evidence <&> '+suffix,idempotencyKey:randomUUID(),createdBy:actorId,postings:[{ledgerAccountId:debit,side:"DEBIT",amount,bucket,dimensions:facts},{ledgerAccountId:credit,side:"CREDIT",amount,bucket,dimensions:facts}]});
    }
+   const pilotAmount = Money.of("31.27", "MAD"), pilotDimensions = { ...dimensions, owner_id: owner.id };
+   await finance.createFinancialTransaction({ reference: "PILOT-MONTH:" + randomUUID(), occurredAt: new Date("2024-02-29T12:00:00Z"),
+     description: "Original pilot month control", idempotencyKey: randomUUID(), createdBy: actorId, postings: [
+       { ledgerAccountId: bank.id, side: "DEBIT", amount: pilotAmount, bucket: "OWNER_REVENUE", dimensions: pilotDimensions },
+       { ledgerAccountId: claim.id, side: "CREDIT", amount: pilotAmount, bucket: "OWNER_REVENUE", dimensions: pilotDimensions }
+     ] });
    return{actorId,property,owner,bank};
   });
   const original=()=>withTenant(f.db,f.organizationId,tx=>tx.$queryRaw`SELECT 'journal' AS kind,id::text,xmin::text FROM financial_transaction WHERE organization_id=${f.organizationId}::uuid UNION ALL SELECT 'posting',id::text,xmin::text FROM posting WHERE organization_id=${f.organizationId}::uuid ORDER BY kind,id`),before=await original();
@@ -56,10 +64,48 @@ for(const locale of ["en","fr","ar"] as const)test(`Complete original accountant
   for(const kind of accountantReportKinds){const selected={...input,kind,...kind==="OWNER_STATEMENTS"?{ownerId:source.owner.id}:{}};if(["BANK_RECONCILIATION","SUPPLIER_PAYMENTS","STAFF_PAYMENTS"].includes(kind))delete(selected as {propertyId?:string}).propertyId;const response=await page.request.post(downloadPath,{headers,data:selected});expect(response.status()).toBe(200);expect(response.headers()["cache-control"]).toBe("private, no-store");expect(response.headers()["x-content-type-options"]).toBe("nosniff");const text=await response.text();expect(text).toContain("2031-05-01");if(kind==="OWNER_STATEMENTS")expect(text).toContain('"0.07"');}
   await page.getByTestId("accountant-format").selectOption("CSV");await page.getByTestId("accountant-report").selectOption("OWNER_STATEMENTS");await page.getByTestId("accountant-owner-choices").locator("input").fill(source.owner.displayName);await page.getByTestId("accountant-owner-selection").selectOption(source.owner.id);
   await page.getByTestId("accountant-reason").fill(input.reason);const ownerDownload=page.waitForEvent("download");await page.getByTestId("accountant-download").click();const ownerFile=await ownerDownload,ownerPath=info.outputPath("actual-owner-statement.csv");await ownerFile.saveAs(ownerPath);expect(await readFile(ownerPath,"utf8")).toContain('"0.07"');
+  const pilot = "/api/finance/accountant-exports/pilot";
+  const selection = { ...input, kind: "OWNER_STATEMENTS", ownerId: source.owner.id, fromOn: "2024-02-01", toOn: "2024-02-29" };
+  expect((await anonymous.request.post(pilot, { headers, data: { selection, csv: null } })).status()).toBe(401);
+  await page.getByTestId("accountant-from").fill(selection.fromOn);
+  await page.getByTestId("accountant-to").fill(selection.toOn);
+  await page.getByTestId("pilot-month").click();
+  const pilotDownload = async (mode: "template" | "review") => {
+    await page.getByTestId("accountant-reason").fill(input.reason);
+    const [response, file] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith(pilot)), page.waitForEvent("download"),
+      page.locator('[data-pilot="' + mode + '"]').click()
+    ]);
+    expect(response.status()).toBe(200);
+    expect(response.headers()["cache-control"]).toContain("no-store");
+    const path = info.outputPath("pilot-" + mode + ".csv");
+    await file.saveAs(path);
+    return parseCsv(await readFile(path, "utf8"));
+  };
+  const [titles, ...lines] = await pilotDownload("template");
+  expect(lines.map(line => line[5])).toEqual(["0.00", "31.27", "31.27"]);
+  lines.forEach((line, index) => line.splice(7, 3, "book-" + index, line[2], index === 2 ? "31.20" : line[5]));
+  const csv = [titles, ...lines].map(row => row.map(value => spreadsheetCsvCell(value)).join(",")).join("\n");
+  await form.locator('input[type="file"]').setInputFiles({ name: "external.csv", mimeType: "text/csv", buffer: Buffer.from(csv) });
+  const review = await pilotDownload("review");
+  expect(review[3][11]).toBe("0.07");
+  await expect(page.getByTestId("pilot-summary")).toBeVisible();
+  expect((await new AxeBuilder({page}).include("main").analyze()).violations).toEqual([]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByTestId("accountant-from").fill(input.fromOn);
+  await page.getByTestId("accountant-to").fill(input.toOn);
   await page.getByTestId("accountant-report").selectOption("BANK_RECONCILIATION");await page.getByTestId("accountant-bank-choices").locator("input").fill(source.bank.code);await page.getByTestId("accountant-bank-selection").selectOption(source.bank.id);
   await page.getByTestId("accountant-reason").fill(input.reason);const bankDownload=page.waitForEvent("download");await page.getByTestId("accountant-download").click();const bankFile=await bankDownload,bankPath=info.outputPath("actual-bank-statement.csv");await bankFile.saveAs(bankPath);expect(await readFile(bankPath,"utf8")).toContain("9007199254740993.07");
   expect((await new AxeBuilder({page}).include("main").analyze()).violations).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true);expect(pageErrors).toEqual([]);await page.screenshot({path:info.outputPath("accountant-export.png"),fullPage:true});expect(await original()).toEqual(before);
+  const bankPilot = await page.request.post(pilot, { headers, data: { csv: null, selection: {
+    ...selection, kind: "BANK_RECONCILIATION", ownerId: undefined, propertyId: undefined, accountId: source.bank.id
+  } } });
+  expect(bankPilot.status()).toBe(200);
+  expect(parseCsv(await bankPilot.text())[1].slice(4, 7)).toEqual(["MAD", "31.27", "UNMATCHED"]);
   await withTenant(f.db,f.organizationId,tx=>tx.roleAssignment.updateMany({where:{userAccountId:source.actorId,archivedAt:null},data:{archivedAt:new Date()}}));
+  const revoked = await page.request.post(pilot, { headers, data: { selection, csv } });
+  expect(revoked.status()).toBe(403);
+  expect(revoked.headers()["content-disposition"]).toBeUndefined();
   const denied=await page.request.post(downloadPath,{headers,data:input});expect(denied.status()).toBe(403);expect(denied.headers()["content-disposition"]).toBeUndefined();expect((await page.request.post(editorPath,{headers,data:{locale}})).status()).toBe(403);
   await page.getByTestId("accountant-reason").fill(input.reason);await page.getByTestId("accountant-download").click();await expect(form).toHaveCount(0);await expect(page.getByTestId("accountant-export-result")).toBeVisible();expect(await original()).toEqual(before);
  }finally{await anonymous.close();await f.db.$disconnect();}
