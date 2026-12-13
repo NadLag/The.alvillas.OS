@@ -8,6 +8,8 @@ import {activateNativeOnboardingProperty} from "@/platform/onboarding/property-a
 import {operationIdentity} from "@/platform/idempotency/operation-identity";
 import type {PropertyOnboardingActivationRequest} from "@prisma/client";
 import {OnboardingActivationRepository} from "../infrastructure/onboarding-activation-repository";
+import {compileOnboardingWorkflows} from "../domain/onboarding-activation-workflows";
+import {ownerPackageRuleMetadata} from "./onboarding-owner-package-rules";
 import {onboardingActivationDraftSchema,onboardingActivationCommandSchema,onboardingActivationReviewInputSchema,onboardingActivationReceiptSchema,type OnboardingActivationCommand} from "../domain/onboarding-activation";
 import {onboardingActivationEffects} from "../domain/onboarding-activation-policy";
 import {onboardingActivationSourceSchema,onboardingActivationRequested,encryptOnboardingActivationPayload,decryptOnboardingActivationPayload} from "../domain/onboarding-activation-payload";
@@ -1179,10 +1181,27 @@ async function activationDraftContext(actor:AccountActorContext,tx:TenantTransac
  return{...base,review,source,sourceFingerprint,reviewFingerprint,activationPolicy};
 }
 export async function reviewOnboardingActivation(actor:AccountActorContext,raw:unknown,deps:OnboardingDependencies){
- const ctx=actorContext(actor),{includeEffectOrder,...draft}=onboardingActivationReviewInputSchema.parse(raw);await spendRead(ctx,deps,draft.sessionId);return withTenant(deps.db,ctx.organizationId,async tx=>{
+ const ctx=actorContext(actor),{includeEffectOrder,includePreparation,...draft}=onboardingActivationReviewInputSchema.parse(raw);await spendRead(ctx,deps,draft.sessionId);return withTenant(deps.db,ctx.organizationId,async tx=>{
   const base=await activationDraftContext(ctx,tx,draft,deps);await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"onboarding.activation_reviewed",resourceType:"onboarding",resourceId:draft.sessionId,propertyScopeId:draft.target.propertyId,after:{reviewRevisionId:base.review.id,reviewFingerprint:base.reviewFingerprint,sourceFingerprint:base.sourceFingerprint},requestId:deps.requestId??randomUUID(),occurredAt:await base.repository.clock()});
   const final=await activationDraftContext(ctx,tx,draft,deps);if(final.reviewFingerprint!==base.reviewFingerprint)throw new OnboardingConflictError();
   const review={draft,reviewFingerprint:final.reviewFingerprint};
+  if(includePreparation){
+   // Use the authorized values from the final recheck. Only the two conclusions leave this transaction.
+   let workflowCatalogReady=false,ownerPackageRulesAvailable=false;
+   try{
+    compileOnboardingWorkflows(ctx.organizationId,final.property.id,final.originalSources?.workflows.ruleValues["ops.workflows"]);
+    workflowCatalogReady=true;
+   }catch(error){if(!(error instanceof OnboardingConfigurationError))throw error;}
+   if(final.agreementId)try{
+    await ownerPackageRuleMetadata(ctx,tx,{propertyId:final.property.id,ownerId:final.review.ownerId,
+     city:final.property.cityId,region:final.property.regionId,agreementId:final.agreementId});
+    ownerPackageRulesAvailable=true;
+   }catch(error){
+    // A missing grant and an unavailable policy have the same response.
+    if(!(error instanceof OnboardingConfigurationError||error instanceof OnboardingAccessError))throw error;
+   }
+   return{...review,effectOrder:final.activationPolicy.effects,preparation:{workflowCatalogReady,ownerPackageRulesAvailable}};
+  }
   return includeEffectOrder?{...review,effectOrder:final.activationPolicy.effects}:review;
  });
 }

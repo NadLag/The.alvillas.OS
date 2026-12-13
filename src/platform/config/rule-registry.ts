@@ -38,6 +38,7 @@ import { documentArchivePolicyKey, documentArchivePolicySchema } from "@/modules
 import { documentSignaturePolicyKey, documentSignaturePolicySchema } from "@/modules/documents/domain/document-signature-policy";
 import { documentExpiryPolicyKey, documentExpiryPolicySchema, documentExpiryRoutingKey } from "@/modules/documents/domain/document-expiry-policy";
 import { documentRetentionPolicyKey, documentRetentionPolicySchema } from "@/modules/documents/domain/document-retention-policy";
+import { guestPrivacyPolicyKey, guestPrivacyPolicySchema } from "@/modules/reservations/domain/guest-privacy";
 import {serviceTaxAssessmentConfigSchema} from "./service-tax-policy";
 import {accountantExportPolicyKey,accountantExportPolicySchema} from "@/modules/finance/domain/accountant-export-policy";
 import {serviceAllocationPolicyKey,serviceAllocationPolicySchema} from "./service-allocation-policy";
@@ -400,6 +401,7 @@ export const configRuleSchemas = {
   [documentSignaturePolicyKey]: documentSignaturePolicySchema,
   [documentExpiryPolicyKey]: documentExpiryPolicySchema,
   [documentRetentionPolicyKey]: documentRetentionPolicySchema,
+  [guestPrivacyPolicyKey]: guestPrivacyPolicySchema,
   [documentExpiryRoutingKey]: explicitNotificationRoutingSchema,
   [accountantExportPolicyKey]:accountantExportPolicySchema,
   [receivableReminderPolicyKey]:receivableReminderPolicySchema,

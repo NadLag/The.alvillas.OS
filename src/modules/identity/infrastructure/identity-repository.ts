@@ -363,13 +363,17 @@ export class IdentityRepository {
           AND a.valid_from<=checked.at AND (a.valid_to IS NULL OR a.valid_to>checked.at)
       ), assigned_permissions AS MATERIALIZED (
         SELECT rp.organization_id, rp.role_id, rp.permission_id
-        FROM (SELECT DISTINCT role_id FROM grants) selected
-        JOIN role_permission rp ON rp.role_id=selected.role_id
+        FROM role_permission rp
         WHERE rp.organization_id=${this.organizationId}::uuid
+          AND rp.role_id=ANY(ARRAY(SELECT DISTINCT role_id FROM grants))
       ), role_keys AS MATERIALIZED (
         SELECT rp.role_id, jsonb_agg(jsonb_build_object('permission',jsonb_build_object('key',p.key)) ORDER BY p.key) AS permissions
         FROM assigned_permissions rp
-        JOIN permission p ON p.organization_id=rp.organization_id AND p.id=rp.permission_id
+        -- Keep the lookup correlated. Flattening this join can rescan every grant for each catalog entry under RLS.
+        CROSS JOIN LATERAL (
+          SELECT key FROM permission WHERE id=rp.permission_id AND organization_id=rp.organization_id
+          OFFSET 0
+        ) p
         GROUP BY rp.role_id
       )
       SELECT date_trunc('milliseconds',checked.at) AS now,u.id,u.session_version AS "sessionVersion",u.mfa_required AS "mfaRequired",u.preferred_locale AS "preferredLocale",
