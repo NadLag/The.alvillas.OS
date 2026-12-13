@@ -31,7 +31,7 @@ import {GuestDepositAuthorizationError,GuestDepositConfigurationError,GuestDepos
 import {BankStatementAccessError,BankStatementConfigurationError,BankStatementConflictError,BankStatementValidationError,BankStatementStorageError} from "../domain/bank-statement";
 import {BankReconciliationAccessError,BankReconciliationConflictError,BankReconciliationConfigurationError} from "../domain/bank-reconciliation";
 import {ReconciliationSourceError,ReconciliationBudgetError} from "../domain/reconciliation";
-import { VarianceWorkflowSourceError, VarianceWorkflowConflictError } from "../domain/variance-workflow";
+import { VarianceWorkflowSourceError, VarianceWorkflowConflictError, VarianceWorkflowConfigurationError } from "../domain/variance-workflow";
 import { VarianceCenterAccessError, VarianceCenterCursorError } from "../domain/variance-center";
 import { TaxHookAccessError, TaxHookConfigurationError, TaxHookChangedError } from "../domain/tax-hook";
 import { AccountantExportAccessError, AccountantExportConfigurationError, AccountantExportSourceError, AccountantExportChangedError, AccountantExportCapacityError, AccountantExportRateLimitError } from "../domain/accountant-export";
@@ -79,6 +79,7 @@ export async function compensationHttp<T extends Promise<unknown>>(request:NextR
     if(error instanceof VarianceCenterAccessError)return failure("forbidden",403);
     if(error instanceof VarianceCenterCursorError)return failure("validation",400);
     if(error instanceof VarianceWorkflowSourceError)return failure("forbidden",403);
+    if(error instanceof VarianceWorkflowConfigurationError)return failure("configuration_unavailable",409);
     if(error instanceof VarianceWorkflowConflictError)return failure("conflict",409);
     if(error instanceof BankReconciliationAccessError)return failure("forbidden",403);
     if(error instanceof BankReconciliationConfigurationError)return failure("configuration_unavailable",409);
