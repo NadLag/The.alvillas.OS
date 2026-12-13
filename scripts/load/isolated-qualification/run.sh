@@ -13,7 +13,7 @@ capacity_reserve=4600
 profile=500
 mode="$1"
 [[ "$mode" == generate || "$mode" == extend || "$mode" == qualify ]]
-test "$ALVILLAS_LOAD_EXPECTED_SHA" = "324f2f202c57af7475cf012939d9b35f1f029bbd"
+test "$ALVILLAS_LOAD_EXPECTED_SHA" = "885e903ef8a8dd9ab8e88dab10ead88d13ce1f9b"
 test "$ALVILLAS_LOAD_PROJECTION_MIGRATION" = "20261211191700_company_posting_daily_projection"
 checkpoint="$RUNNER_TEMP/alvillas-demo"
 

@@ -24,7 +24,7 @@ sql = extract(pathlib.Path(path).read_text(encoding='utf-8'))
 tenant = "018f0a0b-0000-7000-9000-000000000001"
 assert os.environ["PGHOST"] == "127.0.0.1" and os.environ["PGPORT"] == "55550"
 assert os.environ["PGDATABASE"] == "alvillas_load_hosted_qa_dec11"
-assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "324f2f202c57af7475cf012939d9b35f1f029bbd"
+assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "885e903ef8a8dd9ab8e88dab10ead88d13ce1f9b"
 assert 'company_posting_day' in sql and 'bounds AS NOT MATERIALIZED' in sql
 types=','.join(['','uuid','timestamptz','timestamptz','text'][i] for i in parameters)
 args=','.join(['',f"'{tenant}'","'2026-10-31 23:00:00+00'","'2026-11-30 23:00:00+00'","'MAD'"][i] for i in parameters)
