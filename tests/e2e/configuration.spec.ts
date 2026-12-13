@@ -234,7 +234,8 @@ test.describe("configuration engine journey", () => {
     await completeE2EAdminMfa(page, ownerEmail);
     await expect(page).toHaveURL(/\/en\/app/u);
 
-    await page.goto(`/en/app/owner-portal/properties/${financeSetup.propertyId}`);
+    const statement = await page.goto(`/en/app/owner-portal/properties/${financeSetup.propertyId}`);
+    expect(statement?.status()).toBe(200);
     await expect(page.getByTestId("owner-statement-closing")).toHaveAttribute("data-amount", "750.00");
   });
 });

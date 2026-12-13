@@ -9,6 +9,7 @@ import {
 import { hashPassword } from "@/platform/auth/password";
 import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
 import { AccountingPeriodRepository } from "@/modules/finance/infrastructure/accounting-period-repository";
+import { ensureStatementCalendar } from "./statement-calendar";
 
 type OwnerPortalScenario = {
   ownerEmail: string;
@@ -62,8 +63,7 @@ export async function ensureOwnerPortalScenario(input: {
 
   try {
     return await prisma.$transaction(async (tx) => {
-      await tx.organizationProfile.upsert({ where: { organizationId: bootstrapOrganizationId }, update: {},
-        create: { organizationId: bootstrapOrganizationId, brandName: "Actual original owner statement fixture", timezone: "UTC" } });
+      await ensureStatementCalendar(tx);
       const periods = new AccountingPeriodRepository(tx, bootstrapOrganizationId);
       while (!await periods.postingOpen(openingDate)) {
         const closed = await periods.postingPeriod(openingDate);
