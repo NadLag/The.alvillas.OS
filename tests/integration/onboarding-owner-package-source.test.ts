@@ -18,7 +18,7 @@ import {downloadDocumentVersion,readDocumentHistory} from "@/modules/documents/a
 import {DocumentAccessError,DocumentConflictError,DocumentConfigurationError} from "@/modules/documents/domain/document-command";
 import {onboardingServicesRuleKey} from "@/platform/onboarding/contracts";
 import {readDocumentSources} from "@/modules/documents/application/document-workspace";
-import {reviewOnboardingConfiguration,admitOnboardingConfiguration} from "@/modules/onboarding/application/onboarding-service";
+import {reviewOnboardingConfiguration,admitOnboardingConfiguration,reviewOnboardingActivation} from "@/modules/onboarding/application/onboarding-service";
 import * as audit from "@/platform/audit/audit-writer";
 import {nativeDocumentObjectFixture} from "./support/document-object-store-fixture";
 import {nativeOnboardingOwnerPackageFixture} from "./support/onboarding-owner-package-fixture";
@@ -36,6 +36,24 @@ const withdraw=(f:Fixture,key:string)=>withTenant(db,f.organizationId,tx=>tx.rol
 const configure=(f:Fixture,key:string,value:unknown)=>withTenant(db,f.organizationId,tx=>new ConfigRuleRepository(tx,f.organizationId).createVersion({key,scopeType:"property",scopeId:f.review.propertyId!,createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),value,reason:"Explicit actual current owner package source correction"}));
 const generationDraft=(f:Fixture)=>({templateVersionId:f.definitions[0].versionId,variantVersionIds:f.definitions.map(row=>row.versionId),source:{kind:"ONBOARDING"as const,id:f.review.id},title:"Actual complete approved native owner report",effectiveFrom:null});
 describe("native owner package sources use actual Review, approved wording, documents and access",()=>{
+ it("denies activation review entirely when original financial export authority is withdrawn",async()=>{
+  const f=await fixture(),request={...f.activationDraft,includeEffectOrder:true,includePreparation:true};
+  const original=await reviewOnboardingActivation(f.ctx,request,f.deps);
+  expect(original).toMatchObject({preparation:{ownerPackageRulesAvailable:true}});
+  await withdraw(f,"financial_transaction:export");
+  await expect(reviewOnboardingActivation(f.ctx,request,f.deps)).rejects.toBeInstanceOf(OnboardingAccessError);
+ });
+ it("reports current package retirement without changing the approval fingerprint or disclosing rule identities",async()=>{
+  const f=await fixture(),request={...f.activationDraft,includeEffectOrder:true,includePreparation:true};
+  const original=await reviewOnboardingActivation(f.ctx,request,f.deps);
+  expect(original).toMatchObject({preparation:{workflowCatalogReady:false,ownerPackageRulesAvailable:true}});
+  await withTenant(db,f.organizationId,tx=>new ConfigRuleRepository(tx,f.organizationId).createVersion({
+   key:onboardingOwnerPackagePolicyKey,scopeType:"property",scopeId:f.review.propertyId!,createdBy:f.account.id,
+   effectiveFrom:f.rule.effectiveFrom,value:f.packagePolicy,lifecycle:"RETIRED",reason:"Retire the package policy before approval"
+  }));
+  const result=await reviewOnboardingActivation(f.ctx,request,f.deps);
+  expect(result).toEqual({...original,preparation:{workflowCatalogReady:false,ownerPackageRulesAvailable:false}});
+ });
  it("maps current native Team withdrawal to document denial before admitting a report",async()=>{const f=await fixture();await withdraw(f,"team_member:view");await expect(reviewDocumentGeneration(f.ctx,generationDraft(f),f.deps)).rejects.toBeInstanceOf(DocumentAccessError);expect(await withTenant(db,f.organizationId,tx=>tx.documentInstance.count())).toBe(0);});
  it("maps a real later service-price correction to a document source conflict",async()=>{const f=await fixture(),selected=f.original.validation.facts.services?.rule;if(!selected)throw Error("Actual reviewed service rule required");await withTenant(db,f.organizationId,async tx=>{const repository=new ConfigRuleRepository(tx,f.organizationId),original=await repository.sourceMetadataWitness(selected.id);if(!original)throw Error("Actual original service rule required");await repository.createVersion({key:onboardingServicesRuleKey,scopeType:selected.scopeType,scopeId:selected.scopeId,createdBy:f.account.id,effectiveFrom:original.effectiveFrom,value:{services:[{key:"actual_corrected_service",name:{en:"Actual corrected service",fr:"Service réellement corrigé"},available:true,pricing_model:"FIXED",amount:"999.00",currency:"MAD"}]},reason:"Append a correction at the actual reviewed service rule scope and effective date"});});await expect(reviewDocumentGeneration(f.ctx,generationDraft(f),f.deps)).rejects.toBeInstanceOf(DocumentConflictError);expect(await withTenant(db,f.organizationId,tx=>tx.documentInstance.count())).toBe(0);});
  it("maps stale approved agreement wording to unavailable document configuration",async()=>{const f=await fixture();await configure(f,onboardingOwnerPackageContentKey,{...f.content,agreement_rules:f.content.agreement_rules.map((row,index)=>index?row:{...row,value_fingerprint:"0".repeat(64)})});await expect(reviewDocumentGeneration(f.ctx,generationDraft(f),f.deps)).rejects.toBeInstanceOf(DocumentConfigurationError);expect(await withTenant(db,f.organizationId,tx=>tx.documentInstance.count())).toBe(0);});

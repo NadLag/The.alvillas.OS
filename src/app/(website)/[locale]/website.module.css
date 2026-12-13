@@ -160,7 +160,13 @@
 .callout { justify-items: center; text-align: center; }
 .callout h2 { max-inline-size: 25ch; }
 .footer { border-block-start: 1px solid var(--border-subtle); }
-.legalNavigation { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-5); }
+.legalNavigation {
+  display: flex;
+  flex-wrap: wrap;
+  min-inline-size: 0;
+  gap: var(--space-3) var(--space-5);
+}
+.legalNavigation a { min-inline-size: 0; overflow-wrap: anywhere; }
 .legalArticle { max-inline-size: 72ch; overflow-wrap: anywhere; }
 .legalArticle h1 { margin-block: var(--space-6); }
 .legalArticle h2 { font-size: var(--font-size-xl); margin-block: var(--space-6) var(--space-3); }

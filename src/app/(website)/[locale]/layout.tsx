@@ -10,6 +10,10 @@ import { publicAnalyticsEnabled } from "@/platform/website/website-environment";
 import { PageViewCounter } from "./page-view-counter";
 import { WebsiteLegalLinks } from "./website-legal";
 
+// Even when the public tenant is only bound at runtime the marketing pages
+// need to revisit the footer. Keep the landing pages statically generated.
+export const revalidate = 60;
+
 export function generateStaticParams() {
   return appLocales.map(locale => ({ locale }));
 }
