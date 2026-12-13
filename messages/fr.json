@@ -901,6 +901,20 @@
       "representatives": "Representants",
       "noRepresentatives": "Aucun representant renseigne.",
       "payoutMethods": "Methodes de paiement",
+      "destination": {
+        "add": "Ajouter un mode de versement",
+        "hint": "Choisissez un libellé unique et saisissez le code de la devise à trois lettres et celui du pays à deux lettres. Les instructions existantes et le mode par défaut restent inchangés.",
+        "verified": "J’ai vérifié ces informations auprès du propriétaire.",
+        "saved": "Mode de versement enregistré. Sélectionnez-le lors de la préparation d’un nouveau versement.",
+        "validation": "Vérifiez les codes et les coordonnées. Choisissez un libellé inédit pour ce propriétaire.",
+        "types": {
+          "BANK_TRANSFER": "Virement bancaire",
+          "WISE": "Wise",
+          "CASH": "Espèces",
+          "CHEQUE": "Chèque",
+          "OTHER": "Autre"
+        }
+      },
       "noPayoutMethods": "Aucune methode de paiement renseignee.",
       "defaultPayout": "Par defaut",
       "maskedPayout": "{method} {account} en {currency}",

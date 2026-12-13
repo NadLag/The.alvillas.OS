@@ -4,7 +4,8 @@ import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 import { AdminShell, ShellHeader } from "@/design-system/shells";
 import { coreActorContextFromSession } from "@/modules/core/application/core-access";
-import { CoreAuthorizationError, CoreNotFoundError, getOwner } from "@/modules/core/application/core-service";
+import { OwnerDestinationForm } from "@/modules/core/ui/core-forms";
+import { canRegisterOwnerPayoutMethod, CoreAuthorizationError, CoreNotFoundError, getOwner } from "@/modules/core/application/core-service";
 import { revokeOwnerRepresentativeAction } from "@/modules/core/application/core-actions";
 import { authorize } from "@/platform/authz/authorize";
 import { auth } from "@/platform/auth/session";
@@ -148,7 +149,7 @@ export default async function OwnerDetailPage({
                   </dt>
                   <dd>
                     {t("owners.maskedPayout", {
-                      method: method.methodType,
+                      method: t(`owners.destination.types.${method.methodType}`),
                       account: method.maskedAccount,
                       currency: method.currency
                     })}
@@ -158,6 +159,26 @@ export default async function OwnerDetailPage({
             </dl>
           ) : (
             <p className="field-hint">{t("owners.noPayoutMethods")}</p>
+          )}
+          {canRegisterOwnerPayoutMethod(ctx, owner.id) && (
+            <OwnerDestinationForm locale={appLocale} ownerId={owner.id} commandId={crypto.randomUUID()}
+              labels={{
+                saving: t("common.saving"), validation: t("owners.destination.validation"),
+                unauthorized: t("forms.unauthorized"), forbidden: t("forms.forbidden"),
+                notFound: t("forms.notFound"), generic: t("forms.generic"),
+                payoutLabel: t("owners.form.payoutLabel"), payoutMethodType: t("owners.form.payoutMethodType"),
+                payoutAccountHolderName: t("owners.form.payoutAccountHolderName"),
+                payoutCurrency: t("owners.form.payoutCurrency"), payoutCountryCode: t("owners.form.payoutCountryCode"),
+                payoutDetails: t("owners.form.payoutDetails"), add: t("owners.destination.add"),
+                hint: t("owners.destination.hint"), verified: t("owners.destination.verified"),
+                saved: t("owners.destination.saved"),
+                types: {
+                  BANK_TRANSFER: t("owners.destination.types.BANK_TRANSFER"), WISE: t("owners.destination.types.WISE"),
+                  CASH: t("owners.destination.types.CASH"), CHEQUE: t("owners.destination.types.CHEQUE"),
+                  OTHER: t("owners.destination.types.OTHER")
+                }
+              }}
+            />
           )}
         </div>
       </section>
