@@ -19,7 +19,7 @@ import {authorizeNativeInventoryVarianceBrowsing} from "@/platform/inventory/var
 import {authorizeLaundryVarianceBrowsing} from "@/platform/inventory/laundry-variance-source";
 
 type Deps = { db: TenantTransactionRunner; authorizeSource: VarianceSourceAuthority; requestId?: string; env?: NodeJS.ProcessEnv };
-const roots: Record<VarianceCenterProvider, readonly string[]> = { OTA: ["financial_transaction"], BANK: ["bank_statement", "financial_transaction"],
+const roots: Record<VarianceCenterProvider, readonly string[]> = { OTA: ["financial_transaction"], OWNER_PAYOUT: ["financial_transaction"], BANK: ["bank_statement", "financial_transaction"],
   STAFF: ["employee_payable", "staff_compensation", "financial_transaction", "expense"], INVENTORY: ["task"], LAUNDRY:["supplier_invoice"] };
 
 async function gate(ctx: FinanceActorContext, provider: VarianceCenterProvider, tx: TenantTransaction) {
