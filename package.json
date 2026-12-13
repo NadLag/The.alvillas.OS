@@ -9,6 +9,7 @@
   },
   "scripts": {
     "ops:infrastructure-costs": "tsx scripts/infrastructure-costs.ts",
+    "ops:monitor": "tsx scripts/monitor-release.ts",
     "postinstall": "prisma generate && npm run worker:build",
     "worker:build": "tsx scripts/build-field-worker.ts",
     "predev": "npm run worker:build",
@@ -41,6 +42,7 @@
     "progress:report": "tsx tests/scripts/progress-report.ts",
     "progress:set": "tsx tests/scripts/set-progress-note.ts",
     "rehearse:restore": "tsx scripts/rehearse-backup-restore.ts",
+    "rehearse:pitr": "node scripts/rehearse-point-in-time.mjs",
     "ops:object-storage": "tsx scripts/object-storage-recovery.ts",
     "verify": "npm run lint && npm run typecheck && npm run check:i18n && npm run check:rtl-css && npm run check:design-system && npm run check:boundaries && npm run check:organization-id && npm run check:ledger && npm run check:audit && npm run check:progress && npm run test:unit && npm run build"
   },
