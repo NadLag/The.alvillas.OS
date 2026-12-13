@@ -33,8 +33,9 @@ for(const locale of["en","fr","ar"]as const)test("Actual original acquisition an
   const financial=await nativeLeadBrowserFinancial(db),sourcePrefix="analytics_"+randomUUID().replaceAll("-","").slice(0,12),sources=Array.from({length:25},(_,index)=>({key:sourcePrefix+"_"+index,label:{en:"Retained acquisition "+index,fr:"Acquisition conservée "+index,ar:"مصدر استحواذ محفوظ "+index},channels:["MANUAL"as const]}));
   const original=await withTenant(db,bootstrapOrganizationId,async tx=>{
    const lead=await tx.lead.findUniqueOrThrow({where:{id:f.lead.id}}),config=new ConfigRuleRepository(tx,bootstrapOrganizationId),rule=await config.resolve({key:"crm.lead_capture",scopes:[{scopeType:"organization",scopeId:null}],asOf:new Date()});
-   const policy=leadCapturePolicySchema.parse(rule?.parsedValue);
-   await config.createVersion({key:"crm.lead_capture",scopeType:"organization",createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),value:{...policy,sources:[...policy.sources,...sources]},reason:"Actual owned source paging fixture; retained original acquisition attribution"});
+   if(!rule?.createdBy)throw new Error("The public intake principal must own the capture policy");
+   const policy=leadCapturePolicySchema.parse(rule.parsedValue);
+   await config.createVersion({key:"crm.lead_capture",scopeType:"organization",createdBy:rule.createdBy,effectiveFrom:rule.effectiveFrom,value:{...policy,sources:[...policy.sources,...sources]},reason:"Actual owned source paging fixture; retained original acquisition attribution"});
    await config.createVersion({key:leadAnalyticsPolicyKey,scopeType:"organization",createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),value:{source:"NATIVE_LEAD_CAPTURE_AND_OWNER_CONVERSION",attribution:"ORIGINAL_CAPTURE",conversion:"NATIVE_OWNER_CONVERSION",labels:"RETAIN_CAPTURED_SOURCE_LABELS",max_range_seconds:31536000,max_source_groups:1000,read_admission:{requests:1000,window_seconds:3600}},reason:"Explicit owned acquisition analytics rule; no hosted acceptance claim"});
    return lead;
   });

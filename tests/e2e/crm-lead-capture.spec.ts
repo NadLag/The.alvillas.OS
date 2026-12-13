@@ -28,7 +28,18 @@ for(const locale of ["en","fr","ar"]as const){
       expect((await post(page,"/api/crm/leads/read",{leadId:row.id})).status).toBe(401);
       expect(await post(page,"/api/public/assessment-requests",{...input,organizationId:foreignLeadFixtureOrganizationId})).toMatchObject({status:400,body:{error:"validation"}});
       expect(foreignLeadFixtureOrganizationId).not.toBe(publicLeadFixtureOrganizationId);
-      expect(await withTenant(db,foreignLeadFixtureOrganizationId,tx=>tx.lead.count({where:{commandKey:input.idempotencyKey}}))).toBe(0);
+      // CI owns its disposable database as postgres. Exercise the same unfiltered
+      // lookup as a reader subject to RLS, with a positive control for visibility.
+      const visibleCaptures=(organizationId:string)=>withTenant(db,organizationId,async tx=>{
+        const [role]=await tx.$queryRaw<Array<{bypass:boolean}>>`SELECT rolsuper OR rolbypassrls AS bypass FROM pg_roles WHERE rolname=current_user`;
+        if(role.bypass) await tx.$executeRaw`SET LOCAL ROLE pg_read_all_data`;
+        const [guard]=await tx.$queryRaw<Array<{active:boolean}>>`SELECT row_security_active('public.lead'::regclass) AS active`;
+        expect(guard.active).toBe(true);
+        return tx.lead.count({where:{commandKey:input.idempotencyKey}});
+      });
+      expect(await visibleCaptures(publicLeadFixtureOrganizationId)).toBe(1);
+      expect(await visibleCaptures(foreignLeadFixtureOrganizationId)).toBe(0);
+      expect(await withTenant(db,foreignLeadFixtureOrganizationId,tx=>tx.lead.count({where:{organizationId:foreignLeadFixtureOrganizationId,commandKey:input.idempotencyKey}}))).toBe(0);
       const audits=await withTenant(db,publicLeadFixtureOrganizationId,tx=>tx.auditLog.findMany({where:{resourceId:row.id,action:"crm.lead_captured"}}));expect(audits).toHaveLength(1);expect(audits[0].actorId).toBeNull();expect(JSON.stringify({first,audits})).not.toContain(input.fields.email);
     }finally{await db.$disconnect();}
   });

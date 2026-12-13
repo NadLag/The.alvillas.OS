@@ -27,8 +27,15 @@ export async function verifyAcquiredBookingBank(db: PrismaClient, actor: Account
         reference: "reference", description: "description", currency: "currency", amount: "amount" } } })), encoding: "UTF-8", max_bytes: 1000000, max_rows: 5000,
       matching: { date_window_days: 0, amount_tolerance: "0.01", reference: "NONE", admission: "EXPLICIT_REVIEW", ledger_effect: "NONE" },
       source_corrections: "APPEND_AND_REOPEN_REVIEW", duplicate_csv_without_id: "RETAIN_EVERY_ROW" });
-    await new ConfigRuleRepository(tx, organizationId).createVersion({ key: "finance.bank_statements", scopeType: "organization", effectiveFrom: new Date("2020-01-01"),
+    // A preceding bank import in this browser shard can have a newer effective
+    // policy than the historical booking. Admission resolves at the bank clock.
+    const rules = new ConfigRuleRepository(tx, organizationId);
+    const now = await new FinanceRepository(tx, organizationId).clock();
+    const applied = await rules.createVersion({ key: "finance.bank_statements", scopeType: "organization", effectiveFrom: now,
       createdBy: actor.actorId, value: policy, reason: "Configure statement fields for the original synthetic receipt and repair bank accounts" });
+    const current = await rules.resolve({ key: "finance.bank_statements", scopes: [{scopeType:"organization",scopeId:null}], asOf: now });
+    expect(current?.id).toBe(applied.id);
+    expect(current?.value).toEqual(policy);
     return { receipt, repair };
   });
   const objects = new Map<string, Uint8Array>();
