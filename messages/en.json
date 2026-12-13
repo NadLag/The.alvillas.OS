@@ -3493,6 +3493,13 @@
     "recover": "Recover handover result"
   },
   "OwnerLedger": {
+    "views": "Ledger views",
+    "funds": "Collections and payouts",
+    "allocated": "Allocated to the owner",
+    "charges": "Owner expenses and fees",
+    "held": "Verified field cash",
+    "custodyUnknown": "The records do not establish how much field cash belongs to this owner.",
+    "locationBasis": "Each location shows where the movement was recorded. Cash in custody is measured at the end of the selected period.",
     "eyebrow": "Owner finances",
     "title": "Owner ledgers",
     "indexDescription": "Choose an owner ledger within your financial access.",

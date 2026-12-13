@@ -3,7 +3,7 @@ import { useState,useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
-type Props={currentPath:string;allPath?:string;properties:Array<{path:string;name:string}>;fromOn:string;toOn:string;currency:string;currencies:Array<{code:string}>;timezone:string};
+type Props={showFunds?:boolean;currentPath:string;allPath?:string;properties:Array<{path:string;name:string}>;fromOn:string;toOn:string;currency:string;currencies:Array<{code:string}>;timezone:string};
 export function OwnerLedgerFilters(props:Props){
   const t=useTranslations("OwnerLedger"),router=useRouter(),[pending,startTransition]=useTransition(),[error,setError]=useState(false);
   return <form className="resource-form owner-ledger-form" data-testid="owner-ledger-filters" aria-busy={pending} onSubmit={event=>{
@@ -11,6 +11,7 @@ export function OwnerLedgerFilters(props:Props){
     if(typeof target!=="string"||![props.allPath,...props.properties.map(property=>property.path)].includes(target))return;
     if(typeof from!=="string"||typeof to!=="string"||from>to){setError(true);return}setError(false);
     const query=new URLSearchParams();for(const key of["fromOn","toOn","currency","timezone"]){const value=data.get(key);if(typeof value==="string"&&value)query.set(key,value)}
+    if(props.showFunds&&target!==props.allPath)query.set("fundsPage","1");
     startTransition(()=>router.push(target+"?"+query.toString()));
   }}>
     {error?<p role="alert">{t("invalidRange")}</p>:null}

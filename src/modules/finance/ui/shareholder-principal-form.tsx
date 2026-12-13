@@ -5,6 +5,7 @@ import { useTranslations } from "next-intl";
 import { formatCurrencyAmount, formatDate } from "@/i18n/format";
 import type { AppLocale } from "@/i18n/routing";
 import type { readShareholderPrincipalWorkspace } from "@/modules/finance/application/shareholder-principal-service";
+import { useFinanceFormReady } from "./use-finance-form-ready";
 import { shareholderPrincipalAction, type ShareholderPrincipalFormState } from "./shareholder-principal-action";
 
 export function ShareholderPrincipalForm({ locale, selected }: {
@@ -12,6 +13,7 @@ export function ShareholderPrincipalForm({ locale, selected }: {
   selected: NonNullable<Awaited<ReturnType<typeof readShareholderPrincipalWorkspace>>["selected"]>;
 }) {
   const t = useTranslations("ShareholderPrincipal");
+  const ready = useFinanceFormReady();
   const action = shareholderPrincipalAction.bind(null, selected.category);
   const [state, submit, pending] = useActionState(action, { status: "idle" } satisfies ShareholderPrincipalFormState);
   const currency = (amount: string) => formatCurrencyAmount(locale, amount, "MAD");
@@ -30,7 +32,7 @@ export function ShareholderPrincipalForm({ locale, selected }: {
         <div><dt>{t("available")}</dt><dd>{currency(state.review.availablePrincipal.amount)}</dd></div>
       </dl>
       <p>{state.input.reason}</p>
-      <div className="form-actions"><button className="primary-button" name="command" value="approve" disabled={pending}>{t("approve")}</button></div>
+      <div className="form-actions"><button className="primary-button" name="command" value="approve" disabled={!ready || pending}>{t("approve")}</button></div>
     </form>;
   }
 
@@ -50,6 +52,6 @@ export function ShareholderPrincipalForm({ locale, selected }: {
       </option>)}
     </select></label>
     <label className="field"><span>{t("reason")}</span><textarea name="reason" required minLength={8} maxLength={2000} /></label>
-    <div className="form-actions"><button className="primary-button" name="command" value="review" disabled={pending || !selected.bankLines.length}>{t("review")}</button></div>
+    <div className="form-actions"><button className="primary-button" name="command" value="review" disabled={!ready || pending || !selected.bankLines.length}>{t("review")}</button></div>
   </form>;
 }
