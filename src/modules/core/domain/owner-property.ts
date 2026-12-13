@@ -113,6 +113,21 @@ export const ownerPayoutMethodInputSchema = z.object({
   isDefault: z.coerce.boolean().default(true)
 });
 
+export const registerPayoutMethodSchema = z.object({
+  ownerId: z.uuid(),
+  commandId: z.uuid(),
+  confirmed: z.literal(true),
+  method: ownerPayoutMethodInputSchema.omit({isDefault:true}).extend({
+    currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/u),
+    countryCode: z.string().trim().toUpperCase().regex(/^[A-Z]{2}$/u),
+    methodType: payoutMethodTypeSchema,
+    label: requiredText(120).refine(value => !/[\p{Cc}\p{Cf}]/u.test(value)),
+    detailsPlaintext: requiredText(2000)
+  }).strict()
+}).strict();
+
+export type RegisterPayoutMethod = z.infer<typeof registerPayoutMethodSchema>;
+
 export const ownerInputSchema = z.object({
   displayName: requiredText(160),
   legalName: optionalText(220),

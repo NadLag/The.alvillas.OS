@@ -2293,6 +2293,13 @@
 .notification-bell { display: inline-flex; align-items: center; gap: 8px; }
 .notification-count { min-inline-size: 24px; padding-inline: 6px; border-radius: var(--radius-lg); background: var(--color-green-700); color: var(--color-white); font-variant-numeric: tabular-nums; }
 .notification-panel { max-block-size: 65dvh; overflow-y: auto; overscroll-behavior: contain; }
+.notification-panel .secondary-button {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
 .notification-panel:focus-visible { outline: 0; box-shadow: var(--shadow-focus); }
 .notification-list { list-style: none; margin: 0; padding: 0; }
 .notification-item { padding-block: var(--space-5); border-block-end: 1px solid var(--border-subtle); }

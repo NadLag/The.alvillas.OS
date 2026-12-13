@@ -16,7 +16,8 @@ import { z } from "zod";
 import { provisionIntegrationRole } from "./support/database-role";
 import { withTenant } from "@/platform/db/tenant";
 import { authContextForAccount } from "@/platform/authz/account-context";
-import { encryptSecret } from "@/platform/auth/secret-encryption";
+import {canRegisterOwnerPayoutMethod, registerOwnerPayoutMethod, CoreAuthorizationError, CoreValidationError} from "@/modules/core/application/core-service";
+import { decryptSecret, encryptSecret } from "@/platform/auth/secret-encryption";
 import { ensureStandardIdentitySetup } from "@/modules/identity/application/identity-service";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
 import { createOwnerPayout, getOwnerPayout, submitOwnerPayout, OwnerPayoutAccessError, OwnerPayoutConflictError } from "@/modules/finance/application/owner-payout-service";
@@ -196,6 +197,65 @@ describe("native owner payout persistence on real PostgreSQL", () => {
     const review = await getApproval(receiver.actor, original.id, { db }); expect(review.canApprove).toBe(true);
     await decideApproval(receiver.actor, { id: review.id, stageId: review.stageId, decision: "APPROVED", reason: "Approve the retained actual payout source" }, { db });
     expect((await getOwnerPayout(ctx, draft.id, { db })).state).toBe("APPROVED");
+  });
+
+  it("registers one encrypted additional payout method without redirecting prior instructions", async () => {
+    const f = await fixture();
+    const deps = {db, requestId: randomUUID()};
+    const command = {ownerId: f.owner.id, commandId: randomUUID(), confirmed: true, method: {
+      label: "Separate owner instruction", methodType: "BANK_TRANSFER", currency: "mad", countryCode: "ma",
+      accountHolderName: f.owner.displayName, detailsPlaintext: "Private synthetic destination " + randomUUID() + "7403"
+    }};
+    const register = (ctx: typeof f.ctx, input: unknown = command) => registerOwnerPayoutMethod(ctx, input, deps);
+    expect(canRegisterOwnerPayoutMethod(f.ctx, f.owner.id)).toBe(false);
+    await expect(register(f.ctx)).rejects.toBeInstanceOf(CoreAuthorizationError);
+    await withTenant(db, f.org, async tx => {
+      const permissions = await tx.permission.findMany({
+        where: {organizationId: f.org, key: {in: ["owner:view", "owner:edit"]}}
+      });
+      expect(permissions).toHaveLength(2);
+      await tx.rolePermission.createMany({data: permissions.map(permission => ({
+        organizationId: f.org, roleId: f.ownerGrant.roleId, permissionId: permission.id
+      }))});
+    });
+    const ctx = {...f.ctx, authContext: await authContextForAccount(f.org, f.account.id, {db})};
+    expect(canRegisterOwnerPayoutMethod(ctx, f.owner.id)).toBe(true);
+    const denied = {...ctx, authContext: {...ctx.authContext,
+      permissions: new Set([...ctx.authContext.permissions].filter(key => !key.startsWith("financial_transaction:")))}};
+    await expect(register(denied)).rejects.toBeInstanceOf(CoreAuthorizationError);
+    await expect(register({...ctx, organizationId: randomUUID()})).rejects.toBeInstanceOf(CoreAuthorizationError);
+    await expect(register(ctx, {...command, ownerId: f.otherOwner.id})).rejects.toBeInstanceOf(CoreAuthorizationError);
+    await expect(register(ctx, {...command, confirmed: false})).rejects.toBeInstanceOf(CoreValidationError);
+    const original = await createOwnerPayout(ctx, f.input, {db});
+    const accepted = await Promise.all([register(ctx), register(ctx)]);
+    expect(accepted.map(result => result.replay).sort()).toEqual([false,true]);
+    expect(accepted.map(result => result.id)).toEqual([command.commandId, command.commandId]);
+    await expect(register(ctx, {...command, method: {...command.method, detailsPlaintext: "Attempted recipient substitution"}}))
+      .rejects.toBeInstanceOf(CoreValidationError);
+    await expect(register(ctx, {...command, commandId: randomUUID(), method: {...command.method, label: command.method.label.toLowerCase()}}))
+      .rejects.toBeInstanceOf(CoreValidationError);
+    const stored = await withTenant(db, f.org, async tx => ({
+      methods: await tx.ownerPayoutMethod.findMany({where:{organizationId:f.org, ownerId:f.owner.id}}),
+      audit: await tx.auditLog.findMany({where:{organizationId:f.org, action:"owner.payout_method.registered"}}),
+      payout: await tx.ownerPayout.findFirstOrThrow({where:{organizationId:f.org, id:original.id}}),
+      journals: await tx.financialTransaction.count({where:{organizationId:f.org}})
+    }));
+    expect(stored.methods).toHaveLength(2);
+    expect(stored.methods.find(m => m.id === f.method.id)).toEqual(f.method);
+    const added = stored.methods.find(m => m.id === command.commandId)!;
+    expect(added).toMatchObject({currency:"MAD", countryCode:"MA", maskedAccount:"**** 7403", isDefault:false, createdBy:f.account.id});
+    expect(decryptSecret(added.detailsEncrypted)).toBe(command.method.detailsPlaintext);
+    expect(stored.audit).toHaveLength(1);
+    expect(stored.audit[0].after).toEqual({ownerId:f.owner.id, payoutMethodId:command.commandId, isDefault:false});
+    expect(JSON.stringify([stored.audit, accepted, stored.methods])).not.toContain(command.method.detailsPlaintext);
+    expect(stored.payout.payoutMethodId).toBe(f.method.id);
+    expect(stored.journals).toBe(0);
+    const fresh = await createOwnerPayout(ctx, {...f.input, idempotencyKey:randomUUID(), payoutMethodId:command.commandId}, {db});
+    expect(fresh.id).not.toBe(original.id);
+    await withTenant(db, f.org, tx => tx.roleAssignment.update({
+      where:{id:f.ownerGrant.id}, data:{validTo:new Date("2020-01-02")}
+    }));
+    await expect(register(ctx)).rejects.toBeInstanceOf(CoreAuthorizationError);
   });
 
   it("stores exact draft cents and attributed reads without creating a payment or disclosing bank secrets", async () => {
