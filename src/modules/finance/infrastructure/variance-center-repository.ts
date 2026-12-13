@@ -19,7 +19,14 @@ export class VarianceCenterRepository {
       SELECT s.id,s.received_at AS source_time,i.key AS reference
       FROM inventory_stocktake s JOIN inventory_item i ON i.organization_id=s.organization_id AND i.id=s.item_id
       LEFT JOIN operation_task t ON t.organization_id=s.organization_id AND t.id=s.task_id AND t.property_id=s.property_id
-      WHERE s.organization_id=${org}::uuid AND(t.id IS NOT NULL OR(s.task_id IS NULL AND s.device_id='inventory-workspace:'||s.actor_id::text AND s.config_snapshot->>'origin'='INVENTORY_WORKSPACE'))` : provider==="LAUNDRY"?Prisma.sql`
+      WHERE s.organization_id=${org}::uuid AND(t.id IS NOT NULL OR(s.task_id IS NULL AND s.device_id='inventory-workspace:'||s.actor_id::text AND s.config_snapshot->>'origin'='INVENTORY_WORKSPACE'))` : provider === "OWNER_PAYOUT" ? Prisma.sql`
+      SELECT p.id, CASE WHEN p.state IN ('FAILED','CANCELLED') THEN least(p.scheduled_for,p.updated_at)
+        ELSE p.scheduled_for END AS source_time, p.purpose AS reference
+      FROM owner_payout p
+      WHERE p.organization_id=${org}::uuid AND p.scheduled_for IS NOT NULL AND p.approved_at IS NOT NULL
+        AND p.policy_snapshot IS NOT NULL AND p.method_snapshot_hash IS NOT NULL
+        AND (p.state IN ('PAID','RECONCILED','FAILED','CANCELLED')
+          OR (p.state='SCHEDULED' AND p.scheduled_for<=transaction_timestamp()))` : provider==="LAUNDRY"?Prisma.sql`
       SELECT e.id,e.created_at AS source_time,e.reason AS reference
       FROM laundry_expected_invoice e WHERE e.organization_id=${org}::uuid
        AND EXISTS(SELECT 1 FROM laundry_actual_invoice a WHERE a.organization_id=e.organization_id AND a.expected_invoice_id=e.id)` : Prisma.sql`
