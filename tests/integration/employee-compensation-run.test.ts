@@ -296,8 +296,18 @@ describe("persisted completed-work compensation runs on real PostgreSQL",()=>{
   });
 
   it("employee settlement appends an exact attributed reversal and restores the derived liability",async()=>{
-    const f=await settlementFixture(),paid=await postEmployeeCompensationSettlement(f.actor,f.payment,{db}),before=await withTenant(db,f.org,tx=>tx.financialTransaction.findUniqueOrThrow({where:{id:paid.paymentId},include:{postings:true}})),command={id:f.source.id,claimId:f.command.claimId,paymentId:paid.paymentId,reason:"Reverse the actual recorded employee payment with retained history"},reversed=await voidEmployeeCompensationSettlement(f.actor,command,{db});
-    expect(reversed.idempotent).toBe(false);expect(await voidEmployeeCompensationSettlement(f.actor,command,{db})).toEqual({...reversed,idempotent:true});expect(await withTenant(db,f.org,tx=>tx.financialTransaction.findUniqueOrThrow({where:{id:paid.paymentId},include:{postings:true}}))).toEqual(before);
+    const f=await settlementFixture(),paid=await postEmployeeCompensationSettlement(f.actor,f.payment,{db});
+    // PostgreSQL can return the same immutable postings in a different physical order after a reversal.
+    const originalPayment=()=>withTenant(db,f.org,tx=>tx.financialTransaction.findUniqueOrThrow({
+      where:{id:paid.paymentId},include:{postings:{orderBy:{id:"asc"}}}
+    }));
+    const before=await originalPayment();
+    expect(before.postings).toHaveLength(2);
+    const command={id:f.source.id,claimId:f.command.claimId,paymentId:paid.paymentId,reason:"Reverse the actual recorded employee payment with retained history"};
+    const reversed=await voidEmployeeCompensationSettlement(f.actor,command,{db});
+    expect(reversed.idempotent).toBe(false);
+    expect(await voidEmployeeCompensationSettlement(f.actor,command,{db})).toEqual({...reversed,idempotent:true});
+    expect(await originalPayment()).toEqual(before);
     expect((await withTenant(db,f.org,tx=>new EmployeePayableRepository(tx,f.org).outstanding({claimId:f.command.claimId,personId:f.performer.id,currency:"MAD"}))).toJSON().amount).toBe("500.25");
     await expect(voidEmployeeCompensationSettlement(f.actor,{...command,reason:"Replace the retained actual reversal reason"},{db})).rejects.toBeInstanceOf(EmployeeCompensationRunConflictError);
   });
