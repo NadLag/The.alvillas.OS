@@ -98,6 +98,8 @@ for(const locale of["en","fr","ar"]as const)test("Canonical chef menu authoring 
    }
   }
   await page.bringToFront();await page.reload();received=orders("chefTask");await panel.getByRole("button",{name:c.readRecipe,exact:true}).click();expect((await received).status()).toBe(200);
+  await expect(panel.locator("article")).toContainText(f.menu.preparation[locale]);
+  await expect(panel.getByRole("button",{name:c.refreshRecipe,exact:true})).toBeEnabled();
   await withTenant(db,f.organizationId,tx=>tx.roleAssignment.updateMany({where:{organizationId:f.organizationId,userAccountId:account.id,id:{notIn:[f.taskViewGrantId,f.emptyGrantId]}},data:{archivedAt:new Date()}}));received=orders("chefTask");await panel.getByRole("button",{name:c.refreshRecipe,exact:true}).click();expect((await received).status()).toBe(200);await expect(panel).toContainText(f.menu.preparation[locale]);await withTenant(db,f.organizationId,tx=>tx.roleAssignment.update({where:{id:f.taskViewGrantId},data:{archivedAt:new Date()}}));received=orders("chefTask");await panel.getByRole("button",{name:c.refreshRecipe,exact:true}).click();expect((await received).status()).toBe(403);await expect(panel.locator("article")).toHaveCount(0);await expect(panel).toContainText(o.states.forbidden);expect(await privateNativeLeadBrowserStorage(page)).not.toContain(reason);expect(await nativeLeadBrowserFinancial(db)).toEqual(before);expect(errors).toEqual([]);
  }finally{await db.$disconnect();}
 });
