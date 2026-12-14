@@ -13,12 +13,13 @@ function localeFor(path) {
   return locale;
 }
 
-function websiteSamples(reports, interactionReport, expectedRevision) {
+function websiteSamples(reports, interactionReport, expectedRevision, deployment) {
   if (interactionReport.source !== expectedRevision || interactionReport.formFactor !== "mobile") {
     throw new Error("Website interactions must identify the requested mobile release");
   }
 
-  return publicHomepageSamples(reports).map(({ scores, largestPaint, layoutShift, failedCategories, mobile, locale, scriptBytes }) => {
+  const homepages = publicHomepageSamples(reports);
+  const samples = homepages.map(({ scores, largestPaint, layoutShift, failedCategories, mobile, locale, scriptBytes }) => {
     if (!mobile) throw new Error("Expected a successful mobile Lighthouse measurement");
     const interactions = interactionReport.interactions?.filter((entry) => entry.locale === locale);
     if (!interactions?.length || interactions.some((entry) => !Number.isSafeInteger(entry.count) || entry.count < 1 ||
@@ -35,6 +36,28 @@ function websiteSamples(reports, interactionReport, expectedRevision) {
       failedCategories
     };
   });
+  if (deployment || interactionReport.deploymentId !== undefined) {
+    if (!deployment || interactionReport.deploymentId !== deployment ||
+        interactionReport.origin !== "https://the-alvillas-os-staging.vercel.app" ||
+        homepages.some(row => row.origin !== interactionReport.origin) ||
+        Object.entries(guestProfile).some(([key, value]) => interactionReport.profile?.[key] !== value)) {
+      throw new Error("Pass --deployment with matching mobile Website staging measurements");
+    }
+    // The mobile browser and Lighthouse each have to pass. A fast navigation cannot erase a slow one.
+    for (const row of interactionReport.interactions) {
+      const { locale, count, metrics, initialNextJavaScript } = row;
+      if (!mobileLocales.includes(locale) || !Number.isSafeInteger(count) || count < 3 ||
+          !Number.isFinite(row.responseStartMs) || row.responseStartMs <= 0 ||
+          row.width !== guestProfile.width || row.overflow !== false || row.direction !== (locale === "ar" ? "rtl" : "ltr") ||
+          !Number.isSafeInteger(initialNextJavaScript?.requests) || initialNextJavaScript.requests < 1 ||
+          !Number.isFinite(metrics?.LCP) || metrics.LCP <= 0 || metrics.INP !== row.inpUpperBoundMs) {
+        throw new Error("Missing complete Website browser evidence");
+      }
+      samples.push({ locale, LCP: metrics.LCP, INP: metrics.INP, CLS: metrics.CLS,
+        scriptBytes: initialNextJavaScript.transferBytes, responseStartMs: row.responseStartMs });
+    }
+  }
+  return samples;
 }
 
 function guestSamples(reports, expectedRevision, deployment) {
@@ -88,13 +111,13 @@ if (!["website", "guest"].includes(surface) || !/^[a-f0-9]{40}$/u.test(revision 
   throw new Error(`Pass a surface, the exact revision, a budget of 1 to ${mobileJavaScriptBytes} bytes and the mobile reports`);
 }
 if (surface === "website" && !options["website-interactions"]) throw new Error("Pass the verified Website interaction receipt");
-if (options.deployment !== undefined && (surface !== "guest" || !/^dpl_[a-zA-Z0-9]+$/u.test(options.deployment))) {
-  throw new Error("Pass a valid Guest Hub staging deployment ID");
+if (options.deployment !== undefined && !/^dpl_[a-zA-Z0-9]+$/u.test(options.deployment)) {
+  throw new Error("Pass a valid staging deployment ID");
 }
 
 const reports = files.map(readReport);
 const samples = requireAllLocales(surface === "website"
-  ? websiteSamples(reports, readReport(options["website-interactions"]), revision)
+  ? websiteSamples(reports, readReport(options["website-interactions"]), revision, options.deployment)
   : guestSamples(reports, revision, options.deployment));
 
 for (const { failedCategories = [], ...sample } of samples) {
