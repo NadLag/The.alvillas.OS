@@ -1,4 +1,4 @@
-name: Mobile first navigation with host contention measurements
+name: Staging mobile Lighthouse in three languages
 on:
   push:
     branches: [work/F-PRF-03-release-browser-dec13]
@@ -21,15 +21,15 @@ jobs:
         with:
           node-version: 22.23.3
           package-manager-cache: false
-      - name: Separate host setup and capture the first English navigation
+      - name: Check the first mobile visit to each localized public homepage
         shell: bash
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD:scripts/check-public-performance.mjs)" = "ca54d8331cbef3978550278e816a8f896ad44423"
           test "$(git rev-parse HEAD:scripts/load/guest-mobile-profile.json)" = "69aa662bc8262a27bbf623163eea0a70e4f216c5"
           export STAGE='https://the-alvillas-os-staging.vercel.app'
-          export REVISION='7184a7cba271f6eab7f8208000a1963b82693db5'
-          export DEPLOYMENT='dpl_4y7Ld7dzPM8RXc6mPDoH77EJs5M4'
+          export REVISION='bc2d274dca8a7ed8651fa2f402edd89bd4f265de'
+          export DEPLOYMENT='dpl_4EfnSBMzrsH3GTP3Btyd29eteRfR'
           check_release(){
             node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
@@ -60,7 +60,7 @@ jobs:
               pressure['total'] = sum(cpu)
               return pressure
           first = sample()
-          for n in range(1,120):
+          for n in range(1,240):
               time.sleep(1)
               now=sample()
               delta={k:now[k]-first[k] for k in first}
@@ -71,11 +71,11 @@ jobs:
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
           sleep 25
           result=0
-          for sample in 1; do
-            export SAMPLE="$sample" locale=en
+          for code in en fr ar; do
+            export SAMPLE="$code" locale="$code"
             check_release
             export PAGE="$STAGE/$locale" REPORT="$RUNNER_TEMP/public-$locale.json"
-            echo 'First site navigation'
+            echo "Cold navigation $locale"
             node "$runner" "$PAGE" --quiet --save-assets --chrome-flags="--headless --disable-extensions --no-first-run" --only-categories=performance,accessibility,seo --output=json --output-path="$REPORT"
             node --input-type=module <<'NODE' || result=1
           import assert from "node:assert/strict";
@@ -90,7 +90,7 @@ jobs:
           const {readPublicPerformance,mobileJavaScriptBytes,mobileWebVitalLimits}=await import('./scripts/check-public-performance.mjs');
           const sample=readPublicPerformance(report);
           const {readdirSync}=await import("node:fs");
-          const files=readdirSync(process.env.RUNNER_TEMP).filter(f=>f.startsWith('public-en')&&f.endsWith('-0.trace.json'));
+          const files=readdirSync(process.env.RUNNER_TEMP).filter(f=>f.startsWith('public-'+process.env.locale)&&f.endsWith('-0.trace.json'));
           assert.equal(files.length,1);
           const raw=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/'+files[0],"utf8"));
           const trace=raw.traceEvents??raw;
@@ -121,7 +121,7 @@ jobs:
           const scripts=audits["bootup-time"].details.items.map(({url,total,scripting,scriptParseCompile})=>[Math.round(total),classify(url),scripting,scriptParseCompile]).sort((a,b)=>b[0]-a[0]).slice(0,8);
           const groups=audits["mainthread-work-breakdown"].details.items.map(({group,duration})=>[group,Math.round(duration)]);
           console.log(JSON.stringify({sample:process.env.SAMPLE,js:sample.scriptBytes,tasks,scripts,groups}));
-          assert(sample.mobile&&sample.locale==="en"&&sample.scriptBytes<=mobileJavaScriptBytes);
+          assert(sample.mobile&&sample.locale===process.env.locale&&sample.origin===process.env.STAGE&&sample.scriptBytes>0&&sample.scriptBytes<=mobileJavaScriptBytes);
           assert(sample.largestPaint>=0&&sample.largestPaint<mobileWebVitalLimits.LCP&&sample.layoutShift>=0&&sample.layoutShift<mobileWebVitalLimits.CLS);
           const metrics = Object.fromEntries(["largest-contentful-paint","total-blocking-time","cumulative-layout-shift","first-contentful-paint"].map(k=>[k,audits[k].numericValue]));
           const scores = Object.fromEntries(["performance","accessibility","seo"].map(k=>[k,report.categories[k].score]));
@@ -132,4 +132,5 @@ jobs:
           NODE
           done
           check_release
+          node scripts/check-public-performance.mjs "$RUNNER_TEMP/public-en.json" "$RUNNER_TEMP/public-fr.json" "$RUNNER_TEMP/public-ar.json" || result=1
           exit "$result"
