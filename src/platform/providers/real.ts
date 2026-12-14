@@ -56,7 +56,7 @@ function baseUrl(value: string): string {
   return value.endsWith("/") ? value.slice(0, -1) : value;
 }
 
-async function signatureReceipt(transport: HttpTransport, url: string, token: string, body: unknown) {
+async function signatureReceipt<T>(transport: HttpTransport, url: string, token: string, body: unknown, schema: z.ZodType<T>) {
   let status: number | undefined;
   try {
     const response = await transport(url, {
@@ -66,7 +66,7 @@ async function signatureReceipt(transport: HttpTransport, url: string, token: st
     });
     status = response.status;
     if (!response.ok) throw new SignatureProviderError("UNCERTAIN", status);
-    return z.object({ id: signatureRequestIdSchema, success: z.literal(true).optional() }).parse(await response.json()).id;
+    return schema.parse(await response.json());
   } catch {
     // A failed reply cannot establish whether the provider applied the POST.
     throw new SignatureProviderError("UNCERTAIN", status);
@@ -238,14 +238,32 @@ export class DocumensoSignatureProvider implements SignatureProvider {
     documentId: string;
     signerEmail: string;
   }): Promise<{ requestId: string }> {
-    const parsed = z.object({ documentId: signatureRequestIdSchema, signerEmail: z.email() }).safeParse(input);
+    const parsed = z.object({ documentId: signatureRequestIdSchema, signerEmail: z.email().max(254) }).safeParse(input);
     if (!parsed.success) throw new SignatureProviderError("NONE");
     const { documentId, signerEmail: email } = parsed.data;
-    await signatureReceipt(this.transport, this.signatureEndpoint("/document/recipient/create"), this.token,
-      { documentId, email, name: email, role: "SIGNER" });
-    const requestId = await signatureReceipt(this.transport, this.signatureEndpoint("/document/distribute"), this.token,
-      { documentId });
-    return { requestId };
+    const recipient = { email, name: email, role: "SIGNER" };
+    const create = this.signatureEndpoint("/document/recipient/create");
+    const distribute = this.signatureEndpoint("/document/distribute");
+    const success = z.literal(true).optional();
+    // Documenso's document API uses a numeric secondary ID. Bind both receipts
+    // to the same envelope before returning the provider's distribution ID.
+    if (/^(?:document_)?[0-9]+$/u.test(documentId)) {
+      const digits = documentId.replace(/^document_/u, "");
+      const id = Number(digits);
+      if (!Number.isSafeInteger(id) || id < 1 || String(id) !== digits) throw new SignatureProviderError("NONE");
+      const signer = await signatureReceipt(this.transport, create, this.token, { documentId: id, recipient },
+        z.object({ id: z.number().int().positive(), envelopeId: signatureRequestIdSchema,
+          email: z.email().toLowerCase().pipe(z.literal(email.toLowerCase())), role: z.literal("SIGNER"), success }));
+      const receipt = await signatureReceipt(this.transport, distribute, this.token, { documentId: id },
+        z.object({ id: z.literal(id), envelopeId: z.literal(signer.envelopeId), deletedAt: z.null(),
+          status: z.enum(["PENDING", "COMPLETED"]), success }));
+      return { requestId: String(receipt.id) };
+    }
+    // Older installations return opaque identifiers on both calls.
+    const opaque = z.object({ id: signatureRequestIdSchema, success });
+    await signatureReceipt(this.transport, create, this.token, { documentId, ...recipient }, opaque);
+    const receipt = await signatureReceipt(this.transport, distribute, this.token, { documentId }, opaque);
+    return { requestId: receipt.id };
   }
 }
 

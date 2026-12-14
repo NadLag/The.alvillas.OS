@@ -98,8 +98,39 @@ describe("real provider adapters", () => {
     expect(request?.headers?.Authorization).toBe("api_test");
   });
 
+  it("uses the document API secondary ID and nested signer, binding both replies to the envelope", async () => {
+    const env = { DOCUMENSO_URL: "https://documenso.example.test", DOCUMENSO_API_TOKEN: "api_test" };
+    const input = { documentId: "document_27", signerEmail: "Owner@example.test" };
+    const signer = { id: 13, envelopeId: "envelope_A", email: "owner@example.test", role: "SIGNER" };
+    const receipt = { id: 27, envelopeId: signer.envelopeId, status: "PENDING", deletedAt: null };
+    const calls = (first: unknown, second: unknown) => vi.fn<HttpTransport>()
+      .mockResolvedValueOnce(response({ ok: true, status: 200, body: first }))
+      .mockResolvedValueOnce(response({ ok: true, status: 200, body: second }));
+    const transport = calls(signer, receipt);
+    await expect(new DocumensoSignatureProvider(env, transport).createRequest(input)).resolves.toEqual({ requestId: "27" });
+    expect(transport.mock.calls.map(([, init]): unknown => JSON.parse(init.body ?? ""))).toEqual([
+      { documentId: 27, recipient: { email: input.signerEmail, name: input.signerEmail, role: "SIGNER" } },
+      { documentId: 27 }
+    ]);
+    for (const change of [{ role: "VIEWER" }, { email: "other@example.test" }, { id: 0 }, { envelopeId: "" }]) {
+      const rejected = calls({ ...signer, ...change }, receipt);
+      await expect(new DocumensoSignatureProvider(env, rejected).createRequest(input)).rejects.toMatchObject({ effect: "UNCERTAIN" });
+      expect(rejected).toHaveBeenCalledTimes(1);
+    }
+    for (const change of [{ id: 28 }, { envelopeId: "envelope_B" }, { status: "DRAFT" }, { deletedAt: "today" }, { success: false }]) {
+      const rejected = calls(signer, { ...receipt, ...change });
+      await expect(new DocumensoSignatureProvider(env, rejected).createRequest({ ...input, documentId: "27" })).rejects.toMatchObject({ effect: "UNCERTAIN" });
+      expect(rejected).toHaveBeenCalledTimes(2);
+    }
+    for (const documentId of ["0", "document_01", "9007199254740992"]) {
+      const blocked = calls(signer, receipt);
+      await expect(new DocumensoSignatureProvider(env, blocked).createRequest({ ...input, documentId })).rejects.toMatchObject({ effect: "NONE" });
+      expect(blocked).not.toHaveBeenCalled();
+    }
+  });
+
   it("never substitutes a recipient or document ID for positive distribution evidence", async () => {
-    const input = { documentId: "document_1", signerEmail: "owner@example.test" };
+    const input = { documentId: "doc_1", signerEmail: "owner@example.test" };
     const env = { DOCUMENSO_URL: "https://documenso.example.test", DOCUMENSO_API_TOKEN: "api_test" };
     for (const body of [{}, { success: true }, { id: "request_1", success: false }, { id: " " }, null]) {
       const transport = vi.fn<HttpTransport>()
