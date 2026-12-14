@@ -15,7 +15,7 @@ function report(locale: string) {
       direction: locale === "ar" ? "rtl" : "ltr", stayHomeVisibleMs: 2499, initialNextJavaScript: { requests: 3, transferBytes: 45678 },
       metrics: { LCP: 2499, INP: 199, CLS: 0.09 } }] };
 }
-function check(reports: ReturnType<typeof report>[], hosted = true) {
+function check(reports: ReturnType<typeof report>[], hosted = true, budget = "45678") {
   const folder = mkdtempSync(join(tmpdir(), "guest-vitals-"));
   try {
     const files = reports.map((value, index) => {
@@ -24,7 +24,7 @@ function check(reports: ReturnType<typeof report>[], hosted = true) {
       return file;
     });
     return spawnSync(process.execPath, ["scripts/load/check-web-performance.mjs", "--surface", "guest",
-      "--revision", revision, "--javascript-budget-bytes", "45678", ...(hosted ? ["--deployment", deploymentId] : []), ...files],
+      "--revision", revision, "--javascript-budget-bytes", budget, ...(hosted ? ["--deployment", deploymentId] : []), ...files],
     { encoding: "utf8", windowsHide: true });
   } finally {
     rmSync(folder, { recursive: true });
@@ -42,6 +42,16 @@ describe("mobile Guest Hub performance", () => {
     expect(check(isolated).status).toBe(1);
     reports[1].deploymentId = "dpl_Different";
     expect(check(reports).status).toBe(1);
+  });
+  it("rejects a raised transfer ceiling and counts the entire initial download", () => {
+    const reports = ["en", "fr", "ar"].map(report);
+    const ar = reports.find(row => row.route === "/ar/guest")?.samples.at(0);
+    if (!ar) throw new Error("Missing Arabic sample");
+    ar.initialNextJavaScript.transferBytes = 200000;
+    expect(check(reports, true, "200000").status).toBe(0);
+    ar.initialNextJavaScript.transferBytes++;
+    expect(check(reports, true, "200000").status).toBe(1);
+    expect(check(reports, true, "200001").status).toBe(1);
   });
   it("rejects missing refresh, route substitution, invalid request counts, mismatched mobile settings and stale versions", () => {
     for (const change of [
