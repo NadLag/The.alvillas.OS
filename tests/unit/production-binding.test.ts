@@ -7,6 +7,7 @@ const tls = "sslmode=require&sslaccept=strict";
 const direct = "postgresql://migration:fixture@" + host + "/alvillas?" + tls;
 const pooled = direct.replace("migration", "runtime").replace("example.", "example-pooler.");
 const approved = {
+  NODE_ENV: "test" as const,
   PRODUCTION_DATABASE_IDENTITY: stagingDatabaseIdentity(direct),
   STAGING_DATABASE_IDENTITY: stagingDatabaseIdentity(direct.replace("ep-example", "ep-preview")),
   PRODUCTION_RUNTIME_ROLE: "runtime", PRODUCTION_MIGRATION_ROLE: "migration"
