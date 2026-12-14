@@ -1,4 +1,4 @@
-name: Staging mobile Lighthouse in three languages
+name: Cold mobile Lighthouse with fresh memory-backed browser profiles
 on:
   push:
     branches: [work/F-PRF-03-release-browser-dec13]
@@ -70,11 +70,20 @@ jobs:
           sampler=$!
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
           sleep 25
+          test "$(stat -f -c %T /dev/shm)" = tmpfs
+          test "$(df -B1 --output=avail /dev/shm | tail -1)" -gt 536870912
           result=0
           for code in en fr ar; do
             export SAMPLE="$code" locale="$code"
             check_release
             export PAGE="$STAGE/$locale" REPORT="$RUNNER_TEMP/public-$locale.json"
+            # Keep browser profiles and browser cache on an empty ephemeral volume.
+            # Start a separate Chrome process with no prior requests for every locale.
+            TMPDIR="$(mktemp -d /dev/shm/mobile.XXXXXXXXXX)"
+            export TMPDIR
+            export XDG_CACHE_HOME="$TMPDIR/cache"
+            export XDG_CONFIG_HOME="$TMPDIR/config"
+            test -z "$(ls -A "$TMPDIR")"
             echo "Cold navigation $locale"
             node "$runner" "$PAGE" --quiet --save-assets --chrome-flags="--headless --disable-extensions --no-first-run" --only-categories=performance,accessibility,seo --output=json --output-path="$REPORT"
             node --input-type=module <<'NODE' || result=1
