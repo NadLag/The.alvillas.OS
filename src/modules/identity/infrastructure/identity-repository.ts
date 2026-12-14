@@ -343,7 +343,7 @@ export class IdentityRepository {
 
   async authorizationStates(ids:readonly string[]) {
     type Assignment = { scopeType: string; scopeId: string | null; conditions: Prisma.JsonValue; validFrom: string; validTo: string | null;
-      role: { id: string; key: string; rolePermissions: Array<{ permission: { key: string } }> } };
+      role: { id: string; key: string; permissionKeys: string[] } };
     type Credential = { type: string; expiresAt: string | null; revokedAt: null };
     // One database snapshot supplies both enrollment and grants. Separate relation reads
     // duplicate the same roles and can observe a revocation between their statements.
@@ -362,31 +362,36 @@ export class IdentityRepository {
         WHERE a.organization_id=${this.organizationId}::uuid AND a.archived_at IS NULL AND r.archived_at IS NULL
           AND a.valid_from<=checked.at AND (a.valid_to IS NULL OR a.valid_to>checked.at)
       ), assigned_permissions AS MATERIALIZED (
-        SELECT rp.organization_id, rp.role_id, rp.permission_id
+        SELECT rp.role_id, array_agg(rp.permission_id) AS permission_ids
         FROM role_permission rp
         WHERE rp.organization_id=${this.organizationId}::uuid
           AND rp.role_id=ANY(ARRAY(SELECT DISTINCT role_id FROM grants))
-      ), role_keys AS MATERIALIZED (
-        SELECT rp.role_id, jsonb_agg(jsonb_build_object('permission',jsonb_build_object('key',p.key)) ORDER BY p.key) AS permissions
-        FROM assigned_permissions rp
-        -- Keep the lookup correlated. Flattening this join can rescan every grant for each catalog entry under RLS.
-        CROSS JOIN LATERAL (
-          SELECT key FROM permission WHERE id=rp.permission_id AND organization_id=rp.organization_id
-          OFFSET 0
-        ) p
         GROUP BY rp.role_id
+      ), role_keys AS MATERIALIZED (
+        -- Resolve each assigned role once. A join across all grants can rescan the entire catalog under RLS.
+        SELECT rp.role_id, ARRAY(
+          SELECT p.key FROM permission p
+          WHERE p.organization_id=${this.organizationId}::uuid AND p.id=ANY(rp.permission_ids)
+          ORDER BY p.key
+        ) AS permissions
+        FROM assigned_permissions rp
       )
       SELECT date_trunc('milliseconds',checked.at) AS now,u.id,u.session_version AS "sessionVersion",u.mfa_required AS "mfaRequired",u.preferred_locale AS "preferredLocale",
         COALESCE((SELECT jsonb_agg(jsonb_build_object('type',c.type,'expiresAt',c.expires_at,'revokedAt',NULL) ORDER BY c.id)
           FROM auth_credential c WHERE c.organization_id=${this.organizationId}::uuid AND c.user_account_id=u.id AND c.revoked_at IS NULL),'[]'::jsonb) AS credentials,
-        COALESCE((SELECT jsonb_agg(jsonb_build_object('scopeType',a.scope_type,'scopeId',a.scope_id,'conditions',a.conditions,
-          'validFrom',a.valid_from,'validTo',a.valid_to,'role',jsonb_build_object('id',a.role_id,'key',a.role_key,'rolePermissions',
-            COALESCE(keys.permissions,'[]'::jsonb))) ORDER BY a.id)
+        COALESCE((SELECT json_agg(json_build_object('scopeType',a.scope_type,'scopeId',a.scope_id,'conditions',a.conditions,
+          'validFrom',a.valid_from,'validTo',a.valid_to,'role',json_build_object('id',a.role_id,'key',a.role_key,'permissionKeys',
+            COALESCE(keys.permissions,ARRAY[]::text[]))) ORDER BY a.id)
           FROM grants a LEFT JOIN role_keys keys ON keys.role_id=a.role_id
-          WHERE a.user_account_id=u.id),'[]'::jsonb) AS assignments
+          WHERE a.user_account_id=u.id),'[]'::json) AS assignments
       FROM checked LEFT JOIN accounts u ON TRUE ORDER BY u.id`);
     const states = new Map(rows.filter(row => row.id !== null).map(row => {
-      const assignments = row.assignments.map(assignment => ({ ...assignment, validFrom: new Date(assignment.validFrom), validTo: assignment.validTo ? new Date(assignment.validTo) : null }));
+      const assignments = row.assignments.map(({ role, ...assignment }) => ({
+        ...assignment,
+        validFrom: new Date(assignment.validFrom),
+        validTo: assignment.validTo ? new Date(assignment.validTo) : null,
+        role: { id: role.id, key: role.key, rolePermissions: role.permissionKeys.map(key => ({ permission: { key } })) }
+      }));
       return [row.id!, { account: { id: row.id!, sessionVersion: row.sessionVersion, mfaRequired: row.mfaRequired,
         person: { preferredLocale: row.preferredLocale }, roleAssignments: assignments.map(assignment => ({ role: { key: assignment.role.key } })),
         authCredentials: row.credentials.map(credential => ({ ...credential, expiresAt: credential.expiresAt ? new Date(credential.expiresAt) : null })) }, assignments }] as const;

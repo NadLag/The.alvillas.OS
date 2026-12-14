@@ -20,6 +20,39 @@ function normalized(ctx:Awaited<ReturnType<typeof authContextForAccount>>){retur
 describe.skipIf(!url)("fresh batched Identity permission simulations",()=>{
  beforeAll(async()=>{execFileSync(process.execPath,["node_modules/prisma/build/index.js","migrate","deploy"],{env:{...process.env,DATABASE_URL:url},stdio:"pipe"});admin=new PrismaClient({datasourceUrl:url});await provisionIntegrationRole(admin,"alvillas_ops_tests");const scoped=new URL(url!);scoped.username="alvillas_ops_tests";scoped.password="alvillas_ops_tests";const tracked=new PrismaClient({datasourceUrl:scoped.toString(),log:[{level:"query",emit:"event"}]});tracked.$on("query",()=>queries++);db=tracked;});
  afterAll(async()=>{vi.restoreAllMocks();await db?.$disconnect();await admin?.$disconnect();});
+ it("keeps the full permission catalog on its assigned role and an empty scoped role empty", async () => {
+  const organizationId = randomUUID();
+  await admin.organization.create({ data: { id: organizationId, name: "Directory authorization" } });
+  await ensureStandardIdentitySetup(organizationId, { db });
+  await withTenant(db, organizationId, async tx => {
+    const person = await tx.person.create({ data: { organizationId, displayName: "Directory reviewer" } });
+    const account = await tx.userAccount.create({ data: { organizationId, personId: person.id } });
+    const catalog = await tx.permission.findMany({ where: { organizationId }, orderBy: { key: "asc" } });
+    expect(catalog.length).toBeGreaterThan(500);
+    const full = randomUUID(), empty = randomUUID(), property = randomUUID();
+    await tx.role.createMany({ data: [
+      { organizationId, id: full, key: "directory_all", name: "Directory reviewer" },
+      { organizationId, id: empty, key: "directory_empty", name: "Unconfigured role" }
+    ] });
+    await tx.rolePermission.createMany({ data: catalog.map(({ id }) => ({ organizationId, roleId: full, permissionId: id })) });
+    const member = { organizationId, userAccountId: account.id, personId: person.id };
+    await tx.roleAssignment.createMany({ data: [
+      { ...member, roleId: full, scopeType: "property", scopeId: property },
+      { ...member, roleId: empty, scopeType: "organization" }
+    ] });
+
+    const repository = new IdentityRepository(tx, organizationId);
+    const { assignments } = await repository.authorizationState(account.id);
+    expect(assignments).toHaveLength(2);
+    expect(assignments.find(row => row.role.id === full)).toMatchObject({
+      scopeType: "property", scopeId: property,
+      role: { key: "directory_all", rolePermissions: catalog.map(({ key }) => ({ permission: { key } })) }
+    });
+    expect(assignments.find(row => row.role.id === empty)).toMatchObject({
+      scopeType: "organization", scopeId: null, role: { key: "directory_empty", rolePermissions: [] }
+    });
+  });
+ });
  it("resolves many separate onboarding roles without comparing every grant with the tenant permission catalog", async () => {
   const organizationId = randomUUID();
   await admin.organization.create({ data: { id: organizationId, name: "Onboarding authorization plan" } });
