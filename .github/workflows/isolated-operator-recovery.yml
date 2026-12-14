@@ -1,0 +1,45 @@
+name: Isolated operator recovery rehearsal
+
+on:
+  push:
+    branches: [work/F-SEC-06-OPR-02-isolated-recovery-dec13]
+    paths:
+      - .github/workflows/isolated-operator-recovery.yml
+      - tests/operator-recovery/**
+
+permissions:
+  contents: read
+
+jobs:
+  rotate-restore:
+    if: github.repository == 'NadLag/The.alvillas.OS'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    env:
+      APPLICATION_REVISION: e8acee067f88b85078bdfacd290cd27983e0a617
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          path: rehearsal
+          sparse-checkout: tests/operator-recovery
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.APPLICATION_REVISION }}
+          path: application
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: application/.nvmrc
+      - name: Build exact application and test both rings on the restored database
+        env:
+          REHEARSAL_HOST: ${{ runner.environment }}
+        run: bash rehearsal/tests/operator-recovery/run.sh
+      - name: Retain deployment and verification counts only
+        uses: actions/upload-artifact@v4
+        with:
+          name: operator-recovery-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/operator-recovery/verified.json
+          if-no-files-found: error
+          retention-days: 30
