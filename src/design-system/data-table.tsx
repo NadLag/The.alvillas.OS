@@ -125,19 +125,24 @@ export function DataTable<TData extends { id: string }>({
     }
   });
 
-  const tableRows = table.getRowModel().rows;
+  // Before the viewport is measured there are no cells to render. Count the
+  // input directly unless a filter can change the number of matching rows.
+  const rowCount = globalFilter ? table.getRowModel().rows.length : rows.length;
   // TanStack Virtual intentionally returns imperative measurement helpers.
   // eslint-disable-next-line react-hooks/incompatible-library
   const rowVirtualizer = useVirtualizer({
-    count: tableRows.length,
+    count: rowCount,
     estimateSize: () => 56,
     getScrollElement: () => scrollParentRef.current,
     overscan: 8
   });
 
+  const visible = rowVirtualizer.getVirtualItems();
+  const tableRows = visible.length ? table.getRowModel().rows : [];
+
   function exportCsv(): void {
     const header = columns.map((column) => escapeCsvCell(column.header)).join(",");
-    const body = tableRows
+    const body = table.getRowModel().rows
       .map((row) => columns.map((column) => escapeCsvCell(column.value(row.original))).join(","))
       .join("\n");
     const blob = new Blob([[header, body].filter(Boolean).join("\n")], {
@@ -217,7 +222,7 @@ export function DataTable<TData extends { id: string }>({
         </div>
       ) : null}
       <p className="data-table-count" data-testid={`${testId ?? storageKey}-count`}>
-        {tableRows.length} {labels.rows}
+        {rowCount} {labels.rows}
       </p>
       <div className="data-table-scroll" ref={scrollParentRef}>
         <div
@@ -246,12 +251,12 @@ export function DataTable<TData extends { id: string }>({
               </button>
             ))}
           </div>
-          {tableRows.length === 0 ? (
+          {rowCount === 0 ? (
             <div className="data-table-empty" role="row">
               <span role="cell">{labels.empty}</span>
             </div>
           ) : (
-            rowVirtualizer.getVirtualItems().map((virtualRow) => {
+            visible.map((virtualRow) => {
               const row = tableRows[virtualRow.index];
 
               return (
