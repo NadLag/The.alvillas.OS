@@ -2,25 +2,29 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import type { Browser } from "@playwright/test";
+import { describe, expect, it, vi } from "vitest";
+import { measureStagedWebsite } from "../../scripts/load/measure-website-performance";
+import { origin as staging, profile } from "../../scripts/load/mobile-browser";
 
 const revision = "c".repeat(40);
 const locales = ["en", "fr", "ar"];
 const origin = "https://website.example";
+const deploymentId = "dpl_TestRevision";
 const interactions = locales.map(locale => ({ locale, count: 2, inpUpperBoundMs: 199 }));
 
-function home(locale: string) {
+function home(locale: string, host = origin) {
   return {
-    finalDisplayedUrl: origin + "/" + locale,
+    finalDisplayedUrl: host + "/" + locale,
     configSettings: { formFactor: "mobile" },
     categories: { performance: { score: 0.9 }, accessibility: { score: 1 }, seo: { score: 0.92 } },
     audits: {
       "largest-contentful-paint": { numericValue: 2499 },
       "cumulative-layout-shift": { numericValue: 0.09 },
       "network-requests": { details: { items: [
-        { url: origin + "/_next/static/vendor.js", transferSize: 150000, statusCode: 200 },
-        { url: origin + "/_next/static/page.js?v=1", transferSize: 50000, statusCode: 200 },
-        { url: origin + "/_next/static/page.css", transferSize: 12000, statusCode: 200 }
+        { url: host + "/_next/static/vendor.js", transferSize: 150000, statusCode: 200 },
+        { url: host + "/_next/static/page.js?v=1", transferSize: 50000, statusCode: 200 },
+        { url: host + "/_next/static/page.css", transferSize: 12000, statusCode: 200 }
       ] } }
     }
   };
@@ -32,7 +36,8 @@ function pageScript(row: ReturnType<typeof home>) {
   return script;
 }
 
-function run(reports: ReturnType<typeof home>[], budget?: number, readings = interactions) {
+function run(reports: ReturnType<typeof home>[], budget?: number, readings = interactions,
+  receipt?: { origin: string; profile: typeof profile; deploymentId: string }, deployment?: string) {
   const directory = mkdtempSync(join(tmpdir(), "public-vitals-"));
   try {
     const save = (name: string, value: unknown) => {
@@ -43,9 +48,10 @@ function run(reports: ReturnType<typeof home>[], budget?: number, readings = int
     const args = budget === undefined ? ["scripts/check-public-performance.mjs"] : [
       "scripts/load/check-web-performance.mjs", "--surface", "website", "--revision", revision,
       "--javascript-budget-bytes", String(budget), "--website-interactions", save("interactions", {
-        source: revision, formFactor: "mobile", interactions: readings
+        source: revision, formFactor: "mobile", interactions: readings, ...receipt
       })
     ];
+    if (deployment) args.push("--deployment", deployment);
     return spawnSync(process.execPath, [...args, ...reports.map((value, index) => save(String(index), value))],
       { encoding: "utf8", windowsHide: true });
   } finally {
@@ -88,8 +94,61 @@ describe("mobile website transfer ceiling", () => {
   });
 
   it("keeps a second slow website interaction even after a passing first sample", () => {
-    const result = run(locales.map(home), 200000, [...interactions, { locale: "ar", count: 1, inpUpperBoundMs: 200 }]);
+    const result = run(locales.map(locale => home(locale)), 200000, [...interactions, { locale: "ar", count: 1, inpUpperBoundMs: 200 }]);
     expect(result.status).toBe(1);
     expect(result.stdout).toContain('"failed":["INP"]');
+  });
+});
+
+
+describe("staging mobile website evidence", () => {
+  const receipt = { origin: staging, profile, deploymentId };
+  const reports = locales.map(locale => home(locale, staging));
+  const measurements = () => interactions.map(row => ({
+    ...row, count: 3, responseStartMs: 200, width: profile.width, overflow: false,
+    direction: row.locale === "ar" ? "rtl" : "ltr", initialNextJavaScript: { requests: 10, transferBytes: 192000 },
+    metrics: { LCP: 2200, INP: row.inpUpperBoundMs, CLS: 0 }
+  }));
+
+  it("binds the browser, network profile and all Lighthouse origins to the requested deployment", () => {
+    const rows = measurements();
+    const result = run(reports, 200000, rows, receipt, deploymentId);
+    expect(result.status).toBe(0);
+    expect(result.stdout.match(/"failed":\[\]/gu)).toHaveLength(6);
+    expect(run(reports, 200000, rows, receipt).status).toBe(1);
+    expect(run(reports, 200000, rows, receipt, "dpl_Other").status).toBe(1);
+    expect(run(locales.map(locale => home(locale)), 200000, rows, receipt, deploymentId).status).toBe(1);
+    expect(run(reports, 200000, rows, { ...receipt, profile: { ...profile, cpuSlowdown: 1 } }, deploymentId).status).toBe(1);
+  });
+
+  it("retains a slow first response even if every Lighthouse result and subsequent interaction passes", () => {
+    const rows = measurements();
+    rows.unshift({ ...rows[0], responseStartMs: 2859, metrics: { ...rows[0].metrics, LCP: 4356 } });
+    const result = run(reports, 200000, rows, receipt, deploymentId);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain('"responseStartMs":2859,"failed":["LCP"]');
+  });
+
+  it("rejects incomplete observations and checks each browser budget", () => {
+    for (const change of [
+      { count: 2 }, { responseStartMs: 0 }, { direction: "ltr" }, { overflow: true }, { width: 1280 },
+      { inpUpperBoundMs: 8 }, { initialNextJavaScript: { requests: 1, transferBytes: 200001 } },
+      { metrics: { LCP: Number.NaN, INP: 199, CLS: 0 } }, { metrics: { LCP: 1800, INP: 199, CLS: 0.1 } }
+    ]) {
+      const rows = measurements();
+      Object.assign(rows[2], change);
+      expect(run(reports, 200000, rows, receipt, deploymentId).status).toBe(1);
+    }
+  });
+
+  it("rejects a different deployment before navigating and closes the fresh context", async () => {
+    const close = vi.fn(), newPage = vi.fn();
+    const browser = { newContext: () => ({ close, newPage, request: { get: () => ({
+      status: () => 200, json: () => ({ service: "alvillas-os", environment: "preview", commitRef: "main",
+        version: revision, deploymentId: "dpl_Different" })
+    }) } }) } as unknown as Browser;
+    await expect(measureStagedWebsite(browser, { revision, deploymentId })).rejects.toThrow("Staging release mismatch");
+    expect(newPage).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledOnce();
   });
 });
