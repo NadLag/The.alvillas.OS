@@ -12,7 +12,9 @@ assert.equal(process.env.PGPORT, "55550");
 assert.equal(process.env.PGDATABASE, "alvillas_load_hosted_qa_dec11");
 assert.equal(cluster.isPrimary, true);
 const cpus = os.availableParallelism();
-const size = cpus >= 6 ? 3 : 2;
+// The four-CPU runner averaged more than one CPU per application process under the full
+// profile. Keep the process count below the CPU count on this host.
+const size = cpus >= 4 ? 3 : 2;
 const pids = new Set();
 const started = new Set();
 const target = process.argv[2];
