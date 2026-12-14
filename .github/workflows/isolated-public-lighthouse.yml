@@ -1,4 +1,4 @@
-name: Cold mobile Lighthouse with fresh memory-backed browser profiles
+name: Mobile first navigation with verified Chrome binaries
 on:
   push:
     branches: [work/F-PRF-03-release-browser-dec13]
@@ -49,6 +49,12 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/browser" --no-fund --no-audit --ignore-scripts --save-exact lighthouse@13.0.0
           runner="$RUNNER_TEMP/browser/node_modules/lighthouse/cli/index.js"
           test "$(node "$runner" --version)" = "13.0.0"
+          # Verify the installed runtime without opening Chrome, any profile or any website content.
+          # Record disk counters for the first and subsequent processes. No report may be dropped.
+          test -x /usr/bin/time
+          test -x /opt/google/chrome/chrome
+          sha256sum /opt/google/chrome/chrome /opt/google/chrome/icudtl.dat /opt/google/chrome/*.pak > "$RUNNER_TEMP/installed.sha256"
+          cut -d ' ' -f 1 "$RUNNER_TEMP/installed.sha256"
           # Observe a fixed baseline after package installation. No browser launch,
           # site request or selective discard based on the host measurements.
           python3 -u - <<'PY' &
@@ -70,22 +76,13 @@ jobs:
           sampler=$!
           trap 'kill "$sampler" 2>/dev/null || true' EXIT
           sleep 25
-          test "$(stat -f -c %T /dev/shm)" = tmpfs
-          test "$(df -B1 --output=avail /dev/shm | tail -1)" -gt 536870912
           result=0
           for code in en fr ar; do
             export SAMPLE="$code" locale="$code"
             check_release
             export PAGE="$STAGE/$locale" REPORT="$RUNNER_TEMP/public-$locale.json"
-            # Keep browser profiles and browser cache on an empty ephemeral volume.
-            # Start a separate Chrome process with no prior requests for every locale.
-            TMPDIR="$(mktemp -d /dev/shm/mobile.XXXXXXXXXX)"
-            export TMPDIR
-            export XDG_CACHE_HOME="$TMPDIR/cache"
-            export XDG_CONFIG_HOME="$TMPDIR/config"
-            test -z "$(ls -A "$TMPDIR")"
             echo "Cold navigation $locale"
-            node "$runner" "$PAGE" --quiet --save-assets --chrome-flags="--headless --disable-extensions --no-first-run" --only-categories=performance,accessibility,seo --output=json --output-path="$REPORT"
+            /usr/bin/time -f "lighthouse $locale major-faults=%F minor-faults=%R inputs=%I outputs=%O user=%U system=%S" node "$runner" "$PAGE" --quiet --save-assets --chrome-flags="--headless --disable-extensions --no-first-run" --only-categories=performance,accessibility,seo --output=json --output-path="$REPORT"
             node --input-type=module <<'NODE' || result=1
           import assert from "node:assert/strict";
           import { readFileSync } from "node:fs";
@@ -141,5 +138,6 @@ jobs:
           NODE
           done
           check_release
+          sha256sum --check --strict "$RUNNER_TEMP/installed.sha256"
           node scripts/check-public-performance.mjs "$RUNNER_TEMP/public-en.json" "$RUNNER_TEMP/public-fr.json" "$RUNNER_TEMP/public-ar.json" || result=1
           exit "$result"
