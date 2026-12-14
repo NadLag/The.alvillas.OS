@@ -2673,6 +2673,17 @@ describe("PostgreSQL baseline", () => {
     );
 
     expect(cityScopedProperties.map((entry) => entry.id)).toEqual([property.id]);
+    expect(cityScopedProperties).toEqual([{
+      id: property.id,
+      name: property.name,
+      cityId: city.id,
+      regionId: region.id,
+      city: city.name,
+      propertyType: property.propertyType,
+      status: property.status
+    }]);
+    const fullDirectory = await listProperties(coreCtx, { db: prisma as unknown as TenantTransactionRunner });
+    expect(fullDirectory.map(entry => entry.id)).toEqual([otherProperty.id, property.id]);
 
     const geography = await listGeography(geographyCtx, { db: prisma as unknown as TenantTransactionRunner });
     const stored = await withTenant(prisma as unknown as TenantTransactionRunner, orgA.id, async (tx) => ({
