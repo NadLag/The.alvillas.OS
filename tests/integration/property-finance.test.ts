@@ -25,7 +25,7 @@ import {randomUUID} from "node:crypto";
 import {execFileSync} from "node:child_process";
 import { PrismaClient, type Prisma } from "@prisma/client";
 import {afterAll,beforeAll,describe,expect,it,vi} from "vitest";
-import {withTenant,type TenantTransaction} from "@/platform/db/tenant";
+import {withTenant,type TenantTransaction,type TenantTransactionRunner} from "@/platform/db/tenant";
 import {authContextForAccount} from "@/platform/authz/account-context";
 import {ensureStandardIdentitySetup} from "@/modules/identity/application/identity-service";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
@@ -44,7 +44,8 @@ import {cashCollectionRevision} from "@/modules/finance/domain/cash-custody";
 
 const url=process.env.TEST_DATABASE_URL;let admin:PrismaClient,db:PrismaClient;
 const keys=["property:view","property_finance:view","financial_transaction:view","company_ledger:view","owner_statement:view","expense:view","supplier_invoice:view","employee_payable:view","staff_compensation:view","wallet:view","cash_collection:view","owner:view","supplier:view","team_member:view","expense:create","expense:edit","expense:pay","expense:void","financial_transaction:create","financial_transaction:void","financial_transaction:override","audit_log:view","audit_log:export"];
-beforeAll(async()=>{const target=url?new URL(url):null;if(!target||!["127.0.0.1","localhost"].includes(target.hostname)||!(target.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&target.pathname==="/alvillas_os"))throw Error("Dedicated actual property finance acceptance database required");execFileSync(process.execPath,["node_modules/prisma/build/index.js","migrate","deploy"],{env:{...process.env,DATABASE_URL:url},stdio:"pipe"});admin=new PrismaClient({datasourceUrl:url});await provisionIntegrationRole(admin,"alvillas_ops_tests");const restricted=new URL(url!);restricted.username="alvillas_ops_tests";restricted.password="alvillas_ops_tests";db=new PrismaClient({datasourceUrl:restricted.toString()});});
+let restrictedUrl: URL;
+beforeAll(async()=>{const target=url?new URL(url):null;if(!target||!["127.0.0.1","localhost"].includes(target.hostname)||!(target.pathname.startsWith("/alvillas_automation_")||process.env.GITHUB_ACTIONS==="true"&&target.pathname==="/alvillas_os"))throw Error("Dedicated actual property finance acceptance database required");execFileSync(process.execPath,["node_modules/prisma/build/index.js","migrate","deploy"],{env:{...process.env,DATABASE_URL:url},stdio:"pipe"});admin=new PrismaClient({datasourceUrl:url});await provisionIntegrationRole(admin,"alvillas_ops_tests");const restricted=new URL(url!);restricted.username="alvillas_ops_tests";restricted.password="alvillas_ops_tests";restrictedUrl=restricted;db=new PrismaClient({datasourceUrl:restricted.toString()});});
 afterAll(async()=>{await db?.$disconnect();await admin?.$disconnect();});
 async function fixture(){
  const org=randomUUID();await admin.organization.create({data:{id:org,name:"Actual independent property finance acceptance",baseCurrency:"MAD"}});await ensureStandardIdentitySetup(org,{db});
@@ -491,6 +492,41 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    expect(new TextDecoder().decode(bytes)).toContain("1515.63");
    await expect(getCompanyPerformanceReport(f.ctx, filter, { db })).rejects.toBeInstanceOf(PerformanceReportAccessError);
    expect(await financial(f)).toEqual(original);
+ });
+
+ it("confines company report compilation settings to one authorized transaction on commit and rollback", async () => {
+   const f = await fixture(), other = await fixture(), ctx = await grantPerformanceReports(f);
+   for (const tenant of [f, other]) {
+     await withTenant(db, tenant.org, tx => tx.property.update({ where: { id: tenant.property.id }, data: { status: "ACTIVE" } }));
+   }
+   const connection = new URL(restrictedUrl);
+   connection.searchParams.set("connection_limit", "1");
+   const client = new PrismaClient({ datasourceUrl: connection.toString() });
+   const state = (tx: TenantTransaction) => tx.$queryRaw<{ pid: number; jit: string; tenant: string }[]>
+     `SELECT pg_backend_pid() AS pid, current_setting('jit') AS jit, current_setting('app.current_organization_id') AS tenant`;
+   try {
+     // Set the starting value only on this disposable, single-connection pool.
+     await client.$executeRaw`SET jit = on`;
+     const [before] = await withTenant(client, other.org, state);
+     expect(before).toMatchObject({ jit: "on", tenant: other.org });
+     const filter = { fromOn: f.on, toOn: f.on, currency: "MAD" };
+     for (const rollback of [false, true]) {
+       const observed: TenantTransactionRunner = {
+         $transaction: (read, options) => client.$transaction(async tx => {
+           const report = await read(tx);
+           expect(await state(tx)).toEqual([{ pid: before.pid, tenant: f.org, jit: "off" }]);
+           if (rollback) throw new Error("roll back observed company report");
+           return report;
+         }, options)
+       };
+       const result = getCompanyPerformanceReport(ctx, filter, { db: observed });
+       if (rollback) await expect(result).rejects.toThrow("roll back observed company report");
+       else expect((await result).properties.map(row => row.propertyId)).toEqual([f.property.id]);
+       expect(await withTenant(client, other.org, state)).toEqual([before]);
+     }
+   } finally {
+     await client.$disconnect();
+   }
  });
 
  it("preserves exact partial-day company totals and rolls back derived rows with the original journal", async () => {

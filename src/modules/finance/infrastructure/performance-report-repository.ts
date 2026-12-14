@@ -69,6 +69,16 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
     return this.nights(fromOn, toOn, scope?.propertyId ?? undefined, scope);
   }
 
+  async companyReportSources(input: { currency: string; startsAt: Date; endsAt: Date; fromOn: string; toOn: string }) {
+    // Compiling the generic plan can cost more than the whole interactive report.
+    // Set this before either read. PostgreSQL restores it when withTenant ends.
+    await this.tx.$executeRaw`SET LOCAL jit = off`;
+    const [postings, portfolio] = await Promise.all([
+      this.companyPostings(input), this.portfolioNights(input.fromOn, input.toOn)
+    ]);
+    return { postings, portfolio };
+  }
+
   async commandFinance(input: { currency: string; startsAt: Date; endsAt: Date }) {
     const [postings, accounts, payable] = await Promise.all([
       this.companyPostings(input),

@@ -11,12 +11,7 @@ export type CompanyPerformanceReport = CompanyTotals & OrganizationReportPeriod;
 const source: OrganizationReportSource<CompanySources, CompanyTotals> = {
   auditResource: "company_report",
   ...companyReportSources,
-  async capture(repository, query) {
-    const [postings, portfolio] = await Promise.all([
-      repository.companyPostings(query), repository.portfolioNights(query.fromOn, query.toOn)
-    ]);
-    return { postings, portfolio };
-  },
+  capture: (repository, query) => repository.companyReportSources(query),
   summarize: (currency, originals) => companyReportTotals(currency, originals.postings, originals.portfolio)
 };
 
