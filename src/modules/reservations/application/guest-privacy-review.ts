@@ -68,7 +68,7 @@ export async function privacyBasis(tx: TenantTransaction, actor: AccountActorCon
     if (Date.parse(expiresAt) <= at.getTime() || !latest || latest.policyId !== rule?.policyId) throw new GuestPrivacyConflict();
     return at;
   }
-  return { repo, guest, summary, rule, now, recheck, personId: current.personId };
+  return { repo, guest, summary, plan, rule, now, recheck, personId: current.personId };
 }
 
 export type PrivacyReview = NonNullable<Awaited<ReturnType<typeof privacyBasis>>>["summary"];

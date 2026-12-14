@@ -41,6 +41,22 @@ export const guestPrivacyResolution = z.strictObject({
   decision: z.enum(["APPROVE", "DECLINE"]), reference, review: fingerprint
 });
 
+const contactExport = z.strictObject({
+  displayName: z.string().optional(),
+  email: z.string().optional(),
+  phone: z.string().optional()
+});
+
+// Both the serializer and the downloaded file must match the entire approved selection.
+export function approvedContacts(input: unknown, fields: readonly (typeof guestContactFields)[number][]) {
+  const parsed = contactExport.safeParse(input);
+  if (!parsed.success || !fields.length || new Set(fields).size !== fields.length ||
+      Object.keys(parsed.data).length !== fields.length || !fields.every(field => typeof parsed.data[field] === "string")) {
+    return null;
+  }
+  return parsed.data;
+}
+
 export function contactPrivacyPlan(policy: GuestPrivacyPolicy, guest: {
   id: string;
   displayName: string | null;

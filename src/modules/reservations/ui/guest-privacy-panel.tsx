@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import { useFormatter, useTranslations } from "next-intl";
 import { useRef, useState, useSyncExternalStore, useTransition, type FormEvent } from "react";
 import type { PrivacyReview } from "../application/guest-privacy-review";
-import { guestPrivacyDecision, guestPrivacyIntent } from "../domain/guest-privacy";
+import { readBoundedResponseBytes } from "@/platform/http/read-exact-response";
+import { approvedContacts, guestPrivacyDecision, guestPrivacyExport, guestPrivacyIntent } from "../domain/guest-privacy";
 
 const subscribe = () => () => {};
 
@@ -18,7 +19,10 @@ export function GuestPrivacyPanel({ reservationId, summary }: { reservationId: s
   function send(mode: "request" | "decision" | "download", values: Record<string, unknown>) {
     if (disabled || busy.current) return;
     const input = { ...values, reservationId, review: summary.review };
-    if ((mode === "request" && !guestPrivacyIntent.safeParse(input).success) ||
+    const approval = mode === "download" ? summary.cases.find(item => item.caseId === values.caseId &&
+      item.operation === "EXPORT" && item.canDownload) : null;
+    if ((mode === "download" && (!approval || !guestPrivacyExport.safeParse(input).success)) ||
+        (mode === "request" && !guestPrivacyIntent.safeParse(input).success) ||
         (mode === "decision" && !guestPrivacyDecision.safeParse(input).success)) {
       setMessage("invalid");
       return;
@@ -32,13 +36,19 @@ export function GuestPrivacyPanel({ reservationId, summary }: { reservationId: s
         });
         if (!response.ok) throw new Error();
         if (mode === "download") {
-          if (!response.headers.get("content-disposition")?.startsWith("attachment")) throw new Error();
-          const url = URL.createObjectURL(await response.blob());
+          const cache = response.headers.get("cache-control")?.split(",").map(part => part.trim().toLowerCase());
+          if (!approval || response.status !== 200 || !cache?.includes("private") || !cache.includes("no-store") ||
+              response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" ||
+              response.headers.get("content-disposition") !== 'attachment; filename="guest-contact.json"') throw new Error();
+          const bytes = await readBoundedResponseBytes(response, 64 * 1024);
+          const contacts = approvedContacts(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)), approval.fields);
+          if (!contacts) throw new Error();
+          const url = URL.createObjectURL(new Blob([JSON.stringify(contacts)], { type: "application/json" }));
           const link = document.createElement("a");
           link.download = "guest-contact.json";
           link.href = url;
-          link.click();
-          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          try { link.click(); }
+          finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
           setMessage("downloaded");
         } else setMessage("saved");
       } catch { setMessage("failed"); }

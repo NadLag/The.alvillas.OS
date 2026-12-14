@@ -80,12 +80,25 @@ for (const locale of ["en", "fr", "ar"] as const) test("Reviewed directory priva
     await expect(review).toContainText(labels.APPROVED);
     await expect(review.getByRole("button")).toHaveCount(0);
     await page.reload();
+    const downloadButton = row.getByRole("button", { name: labels.download });
+    const unexpectedFiles: string[] = [];
+    page.on("download", file => unexpectedFiles.push(file.suggestedFilename()));
+    await page.route("**/api/reservations/guest-privacy/download", handler => handler.fulfill({
+      status: 200, headers: { "content-disposition": 'attachment; filename="guest-contact.json"',
+        "cache-control": "private, no-store", "content-type": "application/json" },
+      json: { email: "guest@example.test", phone: "000" }
+    }), { times: 1 });
+    await downloadButton.click();
+    await expect(panel.getByRole("status")).toHaveText(labels.failed);
+    await expect(downloadButton).toBeEnabled();
+    expect(unexpectedFiles).toEqual([]);
     const response = page.waitForResponse(res => res.url().endsWith("/api/reservations/guest-privacy/download"));
     const download = page.waitForEvent("download");
     await row.getByRole("button", { name: labels.download }).click();
     expect((await response).headers()["cache-control"]).toContain("no-store");
     expect(JSON.parse(await readFile(await (await download).path(), "utf8"))).toEqual({ email: stay.guestEmail });
     await expect(row).toContainText(labels.DOWNLOADED);
+    expect(unexpectedFiles).toEqual(["guest-contact.json"]);
     await expect(row.getByRole("button")).toHaveCount(0);
     const forbidden = await page.request.post("/api/reservations/guest-privacy/request", {
       data: { reservationId }, headers: { Origin: "https://unrelated.example.test" }

@@ -59,8 +59,8 @@ export async function monitorRelease(raw:unknown,options:MonitorOptions={}) {
         observation.deployment=release.deploymentId;
         if(release.environment!==(input.target==="staging"?"preview":"production") || release.commitRef!=="main")add("environment");
       }
+      if(!response.headers.get("cache-control")?.toLowerCase().split(",").some(v=>v.trim()==="no-store"))add("cache");
       if(ready){
-        if(!response.headers.get("cache-control")?.toLowerCase().split(",").some(v=>v.trim()==="no-store"))add("cache");
         const checks=new Map(ready.checks.map(c=>[c.name,c]));
         if(checks.size!==ready.checks.length)add("malformed");
         if(checks.get("database")?.status!=="ok")add("database");

@@ -28,6 +28,8 @@ export type HttpTransport = (
     headers?: Record<string, string>;
     body?: string;
     signal?: AbortSignal;
+    redirect?: "error";
+    cache?: "no-store";
   }
 ) => Promise<{
   ok: boolean;
@@ -54,29 +56,21 @@ function baseUrl(value: string): string {
   return value.endsWith("/") ? value.slice(0, -1) : value;
 }
 
-async function jsonRequest<T>(
-  transport: HttpTransport,
-  url: string,
-  init: {
-    method: "POST" | "PUT";
-    headers?: Record<string, string>;
-    body: unknown;
+async function signatureReceipt<T>(transport: HttpTransport, url: string, token: string, body: unknown, schema: z.ZodType<T>) {
+  let status: number | undefined;
+  try {
+    const response = await transport(url, {
+      method: "POST", redirect: "error", cache: "no-store", signal: AbortSignal.timeout(signatureTransportTimeoutMs),
+      headers: { "Content-Type": "application/json", Authorization: token },
+      body: JSON.stringify(body)
+    });
+    status = response.status;
+    if (!response.ok) throw new SignatureProviderError("UNCERTAIN", status);
+    return schema.parse(await response.json());
+  } catch {
+    // A failed reply cannot establish whether the provider applied the POST.
+    throw new SignatureProviderError("UNCERTAIN", status);
   }
-): Promise<T> {
-  const response = await transport(url, {
-    method: init.method,
-    headers: {
-      "Content-Type": "application/json",
-      ...init.headers
-    },
-    body: JSON.stringify(init.body)
-  });
-
-  if (!response.ok) {
-    throw new Error(`Provider request failed with ${response.status}: ${await response.text()}`);
-  }
-
-  return (await response.json()) as T;
 }
 
 export class EmailRequestError extends Error {
@@ -119,7 +113,7 @@ export class ResendEmailProvider implements EmailProvider {
     requireEmailAttachmentTransportSize(requestBody,attachments!==undefined);
     const response = await this.transport("https://api.resend.com/emails", {
       method: "POST",
-      signal: AbortSignal.timeout(10000),
+      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(10000),
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${this.apiKey}`,
@@ -244,32 +238,32 @@ export class DocumensoSignatureProvider implements SignatureProvider {
     documentId: string;
     signerEmail: string;
   }): Promise<{ requestId: string }> {
-    const headers = { Authorization: this.token };
-    const recipient = await jsonRequest<{ id?: string }>(
-      this.transport,
-      `${this.apiBaseUrl}/document/recipient/create`,
-      {
-        method: "POST",
-        headers,
-        body: {
-          documentId: input.documentId,
-          email: input.signerEmail,
-          name: input.signerEmail,
-          role: "SIGNER"
-        }
-      }
-    );
-    const distributed = await jsonRequest<{ id?: string; success?: boolean }>(
-      this.transport,
-      `${this.apiBaseUrl}/document/distribute`,
-      {
-        method: "POST",
-        headers,
-        body: { documentId: input.documentId }
-      }
-    );
-
-    return { requestId: distributed.id ?? recipient.id ?? input.documentId };
+    const parsed = z.object({ documentId: signatureRequestIdSchema, signerEmail: z.email().max(254) }).safeParse(input);
+    if (!parsed.success) throw new SignatureProviderError("NONE");
+    const { documentId, signerEmail: email } = parsed.data;
+    const recipient = { email, name: email, role: "SIGNER" };
+    const create = this.signatureEndpoint("/document/recipient/create");
+    const distribute = this.signatureEndpoint("/document/distribute");
+    const success = z.literal(true).optional();
+    // Documenso's document API uses a numeric secondary ID. Bind both receipts
+    // to the same envelope before returning the provider's distribution ID.
+    if (/^(?:document_)?[0-9]+$/u.test(documentId)) {
+      const digits = documentId.replace(/^document_/u, "");
+      const id = Number(digits);
+      if (!Number.isSafeInteger(id) || id < 1 || String(id) !== digits) throw new SignatureProviderError("NONE");
+      const signer = await signatureReceipt(this.transport, create, this.token, { documentId: id, recipient },
+        z.object({ id: z.number().int().positive(), envelopeId: signatureRequestIdSchema,
+          email: z.email().toLowerCase().pipe(z.literal(email.toLowerCase())), role: z.literal("SIGNER"), success }));
+      const receipt = await signatureReceipt(this.transport, distribute, this.token, { documentId: id },
+        z.object({ id: z.literal(id), envelopeId: z.literal(signer.envelopeId), deletedAt: z.null(),
+          status: z.enum(["PENDING", "COMPLETED"]), success }));
+      return { requestId: String(receipt.id) };
+    }
+    // Older installations return opaque identifiers on both calls.
+    const opaque = z.object({ id: signatureRequestIdSchema, success });
+    await signatureReceipt(this.transport, create, this.token, { documentId, ...recipient }, opaque);
+    const receipt = await signatureReceipt(this.transport, distribute, this.token, { documentId }, opaque);
+    return { requestId: receipt.id };
   }
 }
 
@@ -471,13 +465,14 @@ export class IcalReservationAdapter extends ICalAdapter implements ReservationAd
 
   async sync(input: { organizationId: string; sourceId: string }): Promise<{ imported: number }> {
     void input.organizationId;
-    const response = await this.transport(input.sourceId, { method: "GET" });
+    const response = await this.transport(input.sourceId, { method: "GET", redirect: "error", cache: "no-store" })
+      .catch(() => { throw new Error("iCal transport failed"); });
 
     if (!response.ok) {
-      throw new Error(`iCal sync failed with ${response.status}: ${await response.text()}`);
+      throw new Error(`iCal sync failed with ${response.status}`);
     }
 
-    const body = await response.text();
+    const body = await response.text().catch(() => { throw new Error("Invalid iCal response"); });
 
     return { imported: (body.match(/^BEGIN:VEVENT$/gmu) ?? []).length };
   }
@@ -519,18 +514,18 @@ export class HttpPdfRenderer implements PdfRenderer {
 
   async render(input: Parameters<PdfRenderer["render"]>[0]): Promise<Uint8Array> {
     const response = await this.transport(this.endpoint, {
-      method: "POST",
+      method: "POST", redirect: "error", cache: "no-store",
       headers: {
         Authorization: `Bearer ${this.token}`,
         "Content-Type": "application/json"
       },
       body: JSON.stringify(input)
-    });
+    }).catch(() => { throw new Error("PDF renderer transport failed"); });
 
     if (!response.ok) {
-      throw new Error(`PDF renderer failed with ${response.status}: ${await response.text()}`);
+      throw new Error(`PDF renderer failed with ${response.status}`);
     }
 
-    return new Uint8Array(await response.arrayBuffer());
+    return new Uint8Array(await response.arrayBuffer().catch(() => { throw new Error("Invalid PDF renderer response"); }));
   }
 }
