@@ -1,25 +1,16 @@
 import console from "node:console";
 import { readFileSync } from "node:fs";
 import process from "node:process";
-import { URL } from "node:url";
 import { parseArgs } from "node:util";
-import { mobileWebVitalLimits, readPublicPerformance } from "../check-public-performance.mjs";
+import { mobileJavaScriptBytes, mobileLocales, mobileWebVitalLimits, publicHomepageSamples, requireAllLocales } from "../check-public-performance.mjs";
 import guestProfile from "./guest-mobile-profile.json" with { type: "json" };
 
-const locales = ["en", "fr", "ar"];
 const readReport = (path) => JSON.parse(readFileSync(path, "utf8"));
 
 function localeFor(path) {
   const [locale] = path.split("/").filter(Boolean);
-  if (!locales.includes(locale)) throw new Error("Expected an EN, FR or AR route");
+  if (!mobileLocales.includes(locale)) throw new Error("Expected an EN, FR or AR route");
   return locale;
-}
-
-function requireAllLocales(samples) {
-  for (const locale of locales) {
-    if (!samples.some((sample) => sample.locale === locale)) throw new Error(`Missing ${locale} measurement`);
-  }
-  return samples;
 }
 
 function websiteSamples(reports, interactionReport, expectedRevision) {
@@ -27,31 +18,19 @@ function websiteSamples(reports, interactionReport, expectedRevision) {
     throw new Error("Website interactions must identify the requested mobile release");
   }
 
-  return reports.map((report) => {
-    const { scores, largestPaint, layoutShift, failedCategories, mobile } = readPublicPerformance(report);
-    if (!mobile) {
-      throw new Error("Expected a successful mobile Lighthouse measurement");
-    }
-    const url = new URL(report.finalDisplayedUrl);
-    const locale = localeFor(url.pathname);
-    const interaction = interactionReport.interactions?.find((entry) => entry.locale === locale);
-    const networkRequests = report.audits?.["network-requests"]?.details?.items;
-    if (!Array.isArray(networkRequests) || !Number.isSafeInteger(interaction?.count) || interaction.count < 1) {
-      throw new Error(`Missing browser interaction or request evidence for ${locale}`);
-    }
-    const scripts = networkRequests.filter((entry) => {
-      const asset = new URL(entry.url, url);
-      return asset.origin === url.origin && asset.pathname.startsWith("/_next/static/") && asset.pathname.endsWith(".js");
-    });
-    if (!scripts.length || scripts.some((script) => !Number.isSafeInteger(script.transferSize) || script.transferSize < 0)) {
-      throw new Error(`Missing initial JavaScript transfer evidence for ${locale}`);
+  return publicHomepageSamples(reports).map(({ scores, largestPaint, layoutShift, failedCategories, mobile, locale, scriptBytes }) => {
+    if (!mobile) throw new Error("Expected a successful mobile Lighthouse measurement");
+    const interactions = interactionReport.interactions?.filter((entry) => entry.locale === locale);
+    if (!interactions?.length || interactions.some((entry) => !Number.isSafeInteger(entry.count) || entry.count < 1 ||
+        !Number.isFinite(entry.inpUpperBoundMs) || entry.inpUpperBoundMs < 0)) {
+      throw new Error(`Missing browser interaction evidence for ${locale}`);
     }
     return {
       locale,
       LCP: largestPaint,
-      INP: interaction.inpUpperBoundMs,
+      INP: Math.max(...interactions.map((entry) => entry.inpUpperBoundMs)),
       CLS: layoutShift,
-      scriptBytes: scripts.reduce((total, entry) => total + entry.transferSize, 0),
+      scriptBytes,
       lighthouse: scores,
       failedCategories
     };
@@ -105,8 +84,8 @@ const { values: options, positionals: files } = parseArgs({
 const { surface, revision } = options;
 const javascriptBudget = Number(options["javascript-budget-bytes"]);
 if (!["website", "guest"].includes(surface) || !/^[a-f0-9]{40}$/u.test(revision ?? "") ||
-    !Number.isSafeInteger(javascriptBudget) || javascriptBudget < 1 || files.length === 0) {
-  throw new Error("Pass a surface, the exact revision, a positive transfer-byte budget and the mobile reports");
+    !Number.isSafeInteger(javascriptBudget) || javascriptBudget < 1 || javascriptBudget > mobileJavaScriptBytes || files.length === 0) {
+  throw new Error(`Pass a surface, the exact revision, a budget of 1 to ${mobileJavaScriptBytes} bytes and the mobile reports`);
 }
 if (surface === "website" && !options["website-interactions"]) throw new Error("Pass the verified Website interaction receipt");
 if (options.deployment !== undefined && (surface !== "guest" || !/^dpl_[a-zA-Z0-9]+$/u.test(options.deployment))) {

@@ -106,6 +106,9 @@ export async function measureStagedGuestHub(browser: Browser, release: Release, 
           return entry instanceof PerformanceResourceTiming && url.origin === location.origin &&
             url.pathname.startsWith("/_next/static/") && url.pathname.endsWith(".js");
         });
+        if (!scripts.length || scripts.some(entry => !Number.isSafeInteger(entry.transferSize) || entry.transferSize < 1)) {
+          throw new Error("Missing initial JavaScript transfer evidence");
+        }
         return { stayHomeVisibleMs: performance.now(), width: innerWidth, overflow: document.documentElement.scrollWidth > innerWidth,
           direction: document.documentElement.dir, initialNextJavaScript: { requests: scripts.length,
             transferBytes: scripts.reduce((total, entry) => total + entry.transferSize, 0) } };
