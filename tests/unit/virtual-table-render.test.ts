@@ -10,7 +10,7 @@ describe("virtualized directory server render", () => {
     const entries = Array.from({ length: count }, (_, id) => ({ id: String(id), name: "Private property " + id }));
     const reads: string[] = [];
     const rows = new Proxy(entries, {
-      get(target, key, receiver) {
+      get(target, key, receiver): unknown {
         if (typeof key === "string" && /^\d+$/u.test(key)) reads.push(key);
         return Reflect.get(target, key, receiver);
       },
