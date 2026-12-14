@@ -13,7 +13,7 @@ capacity_reserve=4600
 profile=500
 mode="$1"
 [[ "$mode" == generate || "$mode" == extend || "$mode" == qualify ]]
-test "$ALVILLAS_LOAD_EXPECTED_SHA" = "00291e6d2ad305a34260eac60fa8ec80a76ec8b1"
+test "$ALVILLAS_LOAD_EXPECTED_SHA" = "26751bdf7bedc5cbf0f5b69c49300c5e1ce901a8"
 test "$ALVILLAS_LOAD_PROJECTION_MIGRATION" = "20261211191700_company_posting_daily_projection"
 checkpoint="$RUNNER_TEMP/alvillas-demo"
 
@@ -301,13 +301,11 @@ try { await provisionIntegrationRole(db, 'alvillas_ops_tests'); }
 finally { await db.$disconnect(); }
 NODE
 runtime="postgresql://alvillas_ops_tests:alvillas_ops_tests@127.0.0.1:55550/$database?schema=public"
-# Only the synthetic application role gets this planner setting. The migration,
-# constraints and volume checks already finished on the original server defaults.
+# Verify the original role defaults. The application scopes its own report transactions.
 test "$PGHOST" = '127.0.0.1' && test "$PGPORT" = '55550' || exit 60
 test "$PGDATABASE" = 'alvillas_load_hosted_qa_dec11'
-psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER ROLE alvillas_ops_tests IN DATABASE alvillas_load_hosted_qa_dec11 SET jit TO off'
 psql -XqAtw --dbname="${runtime%%\?*}" -v ON_ERROR_STOP=1 -c "SELECT current_setting('jit'), current_setting('row_security'), current_user, current_database();" > "$evidence/workload-planner.txt"
-grep -Fxq 'off|on|alvillas_ops_tests|alvillas_load_hosted_qa_dec11' "$evidence/workload-planner.txt"
+grep -Fxq 'on|on|alvillas_ops_tests|alvillas_load_hosted_qa_dec11' "$evidence/workload-planner.txt"
 awk -F: '/^model name/ {print $2; exit}' /proc/cpuinfo > "$evidence/processor.txt"
 DATABASE_URL="$runtime" DIRECT_DATABASE_URL="$runtime" NODE_ENV=production \
   node "$rehearsal/serve.cjs" "$evidence/worker-counts.json" > "$evidence/runtime.log" 2>&1 &
@@ -336,6 +334,38 @@ psql -XqAtw --file "$rehearsal/statement-costs.sql" > "$evidence/statement-costs
 df -h "$RUNNER_TEMP" > "$evidence/storage-after.txt"
 report_phase report-plans
 python3 "$rehearsal/report-plans.py" > "$evidence/company-posting-plans.json"
+# Keep only aggregate times and counts per surface. Never upload raw samples or request metadata.
+python3 - "$RUNNER_TEMP/workload-timings.csv" "$evidence/windows.json" <<'PY'
+import csv, json, math, sys
+from collections import defaultdict
+
+signals = {"property_directory_ms": "directory", "company_report_ms": "report", "field_sync_pull_ms": "field"}
+scenarios = {"property_directory": "directory", "company_report": "report", "field_sync_pull": "field"}
+rows = []
+with open(sys.argv[1], newline="", encoding="utf-8") as stream:
+    for row in csv.DictReader(stream):
+        key = row["metric_name"]
+        if key in signals or key == "dropped_iterations":
+            value = float(row["metric_value"])
+            assert math.isfinite(value) and value >= 0
+            label = signals[key] if key in signals else "drop_" + scenarios.get(row.get("scenario"), "unknown")
+            rows.append((int(row["timestamp"]), label, value))
+
+def summarize(values):
+    values.sort()
+    return {"samples": len(values), "p95": values[math.ceil(.95*len(values))-1], "max": values[-1]}
+
+assert rows
+start = min(t for t, _, _ in rows)
+windows = defaultdict(lambda: defaultdict(list))
+for timestamp, label, value in rows:
+    windows[((timestamp-start)//5000)*5][label].append(value)
+safe = [{"offsetSeconds": offset, **{name: sum(values) if name.startswith("drop_") else summarize(values)
+                                     for name, values in buckets.items()}}
+        for offset, buckets in sorted(windows.items())]
+with open(sys.argv[2], "x", encoding="utf-8") as output:
+    json.dump(safe, output)
+PY
 if ((workload_status)); then
   printf 'The authenticated workload failed with status %s. Query plans were retained.\n' "$workload_status" > "$evidence/failure.txt"
   exit "$workload_status"

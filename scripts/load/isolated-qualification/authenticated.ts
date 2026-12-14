@@ -110,8 +110,8 @@ try {
   await qualifyAll(volume, await browserCookie(office), await browserCookie(fieldContext), field);
   const k6 = process.env.ALVILLAS_LOAD_K6;
   assert(k6, "The pinned k6 runner is required");
-  const result = spawnSync(k6, ["run", "--quiet", "--summary-export", reportPath, "scripts/load/approved-profiles.js"], {
-    env: { ...process.env, ALVILLAS_LOAD_TARGET: base, ALVILLAS_LOAD_PROFILE: "500", ALVILLAS_LOAD_DATASET_FILE: manifestPath,
+  const result = spawnSync(k6, ["run", "--quiet", "--out", `csv=${process.env.RUNNER_TEMP}/workload-timings.csv`, "--summary-export", reportPath, "scripts/load/approved-profiles.js"], {
+    env: { ...process.env, K6_CSV_TIME_FORMAT: "unix_milli", ALVILLAS_LOAD_TARGET: base, ALVILLAS_LOAD_PROFILE: "500", ALVILLAS_LOAD_DATASET_FILE: manifestPath,
       ALVILLAS_LOAD_EXPECTED_SHA: revision, ALVILLAS_LOAD_FIELD_ACCOUNT_ID: field.id, ALVILLAS_LOAD_FIELD_TASK_ID: field.taskId,
       ALVILLAS_LOAD_ADMIN_COOKIE: await browserCookie(office), ALVILLAS_LOAD_FIELD_COOKIE: await browserCookie(fieldContext) },
     stdio: "inherit", windowsHide: true
