@@ -13,7 +13,7 @@ capacity_reserve=4600
 profile=500
 mode="$1"
 [[ "$mode" == generate || "$mode" == extend || "$mode" == qualify ]]
-test "$ALVILLAS_LOAD_EXPECTED_SHA" = "0cac22d9e4ff19374149a6a269bbf743c91ffe1e"
+test "$ALVILLAS_LOAD_EXPECTED_SHA" = "7184a7cba271f6eab7f8208000a1963b82693db5"
 test "$ALVILLAS_LOAD_PROJECTION_MIGRATION" = "20261211191700_company_posting_daily_projection"
 checkpoint="$RUNNER_TEMP/alvillas-demo"
 
@@ -201,24 +201,17 @@ const compiler = plan.projects.find(project => project.name === 'application');
 process.stdout.write(relative(plan.root, compiler.path));
 NODE
 )
-cp next.config.mjs "$RUNNER_TEMP/alvillas-next-original.mjs"
-node --input-type=module <<'NODE'
-import { readFileSync, writeFileSync } from 'node:fs';
-const path = 'next.config.mjs';
-const original = readFileSync(path, 'utf8');
-const bounded = original.replace('  poweredByHeader: false,', '  poweredByHeader: false,\n  webpack(config) { config.cache = false; return config; },');
-if (original === bounded) throw new Error('The original local build cache setting changed');
-writeFileSync(path, bounded);
-NODE
-if node node_modules/next/dist/bin/next build --webpack > "$evidence/production-build.log" 2>&1; then
-  cp "$RUNNER_TEMP/alvillas-next-original.mjs" next.config.mjs
-else
-  cp "$RUNNER_TEMP/alvillas-next-original.mjs" next.config.mjs
-  printf 'The production build failed.\n' > "$evidence/failure.txt"
-  tail -17 "$evidence/production-build.log"
+# Use the same Next build command and unmodified config as the staged release.
+# The independent production compiler and browser gates are retained in main CI.
+git diff --exit-code -- next.config.mjs
+if ! node node_modules/next/dist/bin/next build > "$evidence/production-build.log" 2>&1; then
+  echo 'Production build failed' > "$evidence/failure.txt"
+  grep -E 'Failed to compile|^Error: |out of memory|Build error' "$evidence/production-build.log" | cut -c1-100 | tail -5 || true
   exit 1
 fi
 git diff --exit-code -- next.config.mjs
+grep -Fq 'Turbopack' "$evidence/production-build.log"
+printf 'Turbopack\n' > "$evidence/compiler.txt"
 cp .next/BUILD_ID "$evidence/build-id.txt"
 
   begin=60

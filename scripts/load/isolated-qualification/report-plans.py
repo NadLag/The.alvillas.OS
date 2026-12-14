@@ -24,7 +24,7 @@ sql = extract(pathlib.Path(path).read_text(encoding='utf-8'))
 tenant = "018f0a0b-0000-7000-9000-000000000001"
 assert os.environ["PGHOST"] == "127.0.0.1" and os.environ["PGPORT"] == "55550"
 assert os.environ["PGDATABASE"] == "alvillas_load_hosted_qa_dec11"
-assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "0cac22d9e4ff19374149a6a269bbf743c91ffe1e"
+assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "7184a7cba271f6eab7f8208000a1963b82693db5"
 assert 'company_posting_day' in sql and 'bounds AS NOT MATERIALIZED' in sql
 types=','.join(['','uuid','timestamptz','timestamptz','text'][i] for i in parameters)
 args=','.join(['',f"'{tenant}'","'2026-10-31 23:00:00+00'","'2026-11-30 23:00:00+00'","'MAD'"][i] for i in parameters)
@@ -50,7 +50,9 @@ def explain(mode, relation="company_posting_day"):
             yield from nodes(child)
     tree=list(nodes(root))
     assert any(node.get("Relation Name")==relation for node in tree)
-    return {"mode":mode,"executionMs":data["Execution Time"],"planningMs":data["Planning Time"],"rows":root["Actual Rows"],"nodes":tree}
+    return {"mode":mode,"jitMs":data.get("JIT",{}).get("Timing",{}).get("Total",0),
+            "compiledFunctions":data.get("JIT",{}).get("Functions",0),"planCost":root["Total Cost"],
+            "executionMs":data["Execution Time"],"planningMs":data["Planning Time"],"rows":root["Actual Rows"],"nodes":tree}
 
 custom=explain("custom")
 generic=explain("generic")
