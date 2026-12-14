@@ -104,6 +104,10 @@ try {
   assert.equal(assigned.status(), 200);
   assert((await assigned.json()).tasks.some((task: { id: string; canEdit: boolean }) => task.id === field.taskId && task.canEdit));
 
+  // Verify deployment readiness using these sessions, once per surface per
+  // process. Only after this succeeds may the unchanged timed profile start.
+  const qualifyAll = (await import("./replicas.cjs")).default;
+  await qualifyAll(volume, await browserCookie(office), await browserCookie(fieldContext), field);
   const k6 = process.env.ALVILLAS_LOAD_K6;
   assert(k6, "The pinned k6 runner is required");
   const result = spawnSync(k6, ["run", "--quiet", "--summary-export", reportPath, "scripts/load/approved-profiles.js"], {

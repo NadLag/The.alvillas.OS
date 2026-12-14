@@ -317,6 +317,7 @@ for attempt in $(seq 1 30); do
   sleep 2
 done
 node -e 'if (require(process.argv[1]).version !== process.env.ALVILLAS_LOAD_EXPECTED_SHA) process.exit(1)' "$evidence/running-application.json"
+cp "$rehearsal/replicas.cjs" .tmp/replicas.cjs
 cp "$rehearsal/authenticated.ts" .tmp/hosted-load-authenticated.ts
 test -s "$evidence/worker-counts.json"
 psql -XqAtw -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION pg_stat_statements; SELECT pg_stat_statements_reset()' >/dev/null

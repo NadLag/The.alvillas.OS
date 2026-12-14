@@ -41,5 +41,5 @@ cluster.on("listening", (worker, address) => {
   }
 });
 cluster.schedulingPolicy = cluster.SCHED_RR;
-cluster.setupPrimary({ exec: resolve("node_modules/next/dist/bin/next"), args: ["start", "-H", "127.0.0.1", "-p", "55515"] });
+cluster.setupPrimary({ execArgv:["--require",resolve(__dirname,"replicas.cjs")], exec: resolve("node_modules/next/dist/bin/next"), args: ["start", "-H", "127.0.0.1", "-p", "55515"] });
 for (let i = 0; i < size; i++) pids.add(cluster.fork().process.pid);
