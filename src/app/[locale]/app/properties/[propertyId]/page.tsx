@@ -11,7 +11,7 @@ import {
   canAccessManagementAgreementFinancialRules,
   allowedPropertyLifecycleTransitions,
   getProperty,
-  listOwners,
+  listOwnerChoices,
   listPropertyManagementAgreements,
   propertyLifecycleReadiness
 } from "@/modules/core/application/core-service";
@@ -230,7 +230,7 @@ export default async function PropertyDetailPage({
     ...propertyScopedResource,
     type: "issue"
   });
-  const ownerOptions = canEditOwnership ? await listOwners(ctx) : [];
+  const ownerOptions = canEditOwnership ? await listOwnerChoices(ctx) : [];
   const canViewAgreements = agreementCtx
     ? canAccessManagementAgreementFinancialRules(agreementCtx) && authorize(agreementCtx.authContext, "view", {
         type: "property",
@@ -1347,7 +1347,7 @@ export default async function PropertyDetailPage({
               generic: t("forms.generic")
             }}
             locale={appLocale}
-            ownerOptions={ownerOptions.map((owner) => ({ id: owner.id, displayName: owner.displayName }))}
+            ownerOptions={ownerOptions}
             propertyId={property.id}
             shares={property.owners}
           />

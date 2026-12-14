@@ -467,17 +467,26 @@ export class CoreRepository {
     return { id: added.id, replay: false };
   }
 
-  async listOwners(): Promise<OwnerSummary[]> {
-    const owners = await this.tx.owner.findMany({
+  private ownerDirectory() {
+    return {
       where: {
         organizationId: this.organizationId,
         archivedAt: null
       },
       orderBy: [{ displayName: "asc" }, { createdAt: "desc" }],
-      take: 1000,
-      include: ownerInclude
-    });
+      take: 1000
+    } satisfies Prisma.OwnerFindManyArgs;
+  }
 
+  listOwnerChoices() {
+    return this.tx.owner.findMany({
+      ...this.ownerDirectory(),
+      select: { id: true, displayName: true }
+    });
+  }
+
+  async listOwners(): Promise<OwnerSummary[]> {
+    const owners = await this.tx.owner.findMany({ ...this.ownerDirectory(), include: ownerInclude });
     return owners.map(ownerToSummary);
   }
 
