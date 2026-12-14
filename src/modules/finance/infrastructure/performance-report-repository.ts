@@ -219,9 +219,10 @@ export class PerformanceReportRepository extends PropertyFinanceRepository {
         (coalesce(r.original_nights,0) - occupied.total + overlap.total)::text AS conflicts
       FROM properties p
       CROSS JOIN LATERAL (
-        SELECT range_agg(daterange(r.check_in, r.check_out, '[)') * p.period) AS nights,
-          sum(upper(daterange(r.check_in, r.check_out, '[)') * p.period)
-            - lower(daterange(r.check_in, r.check_out, '[)') * p.period)) AS original_nights
+        -- The overlap predicate guarantees a nonempty intersection. Keep each
+        -- stay's length separate from the union so duplicate nights still count.
+        SELECT range_agg(daterange(greatest(r.check_in, p.starts), least(r.check_out, p.ends), '[)')) AS nights,
+          sum(least(r.check_out, p.ends) - greatest(r.check_in, p.starts)) AS original_nights
         FROM reservation r
         WHERE r.property_id = p.id AND r.organization_id = ${this.organizationId}::uuid AND r.archived_at IS NULL
           AND r.status IN ('CHECKED_IN','STAYING','CHECKED_OUT','FINANCIAL_RECONCILIATION','CLOSED')

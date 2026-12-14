@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useMemo } from "react";
 
 import { DataTable, type DataTableColumn } from "@/design-system/data-table";
+import type { AppLocale } from "@/i18n/routing";
+import type { PropertyRegisterRow } from "./property-register-rows";
 
 type DataTableLabels = {
   search: string;
@@ -19,14 +21,6 @@ export type OwnerRegisterRow = {
   displayName: string;
   contact: string;
   propertyCountLabel: string;
-  href: string;
-};
-
-export type PropertyRegisterRow = {
-  id: string;
-  name: string;
-  meta: string;
-  status: string;
   href: string;
 };
 
@@ -75,9 +69,11 @@ export function OwnerRegisterTable({
 }
 
 export function PropertyRegisterTable({
+  locale,
   rows,
   labels
 }: {
+  locale: AppLocale;
   rows: PropertyRegisterRow[];
   labels: DataTableLabels & {
     property: string;
@@ -88,7 +84,7 @@ export function PropertyRegisterTable({
   const columns = useMemo<Array<DataTableColumn<PropertyRegisterRow>>>(
     () => [
       {
-        cell: (row) => <Link href={row.href}>{row.name}</Link>,
+        cell: (row) => <Link href={`/${locale}/app/properties/${row.id}`}>{row.name}</Link>,
         header: labels.property,
         id: "property",
         value: (row) => row.name
@@ -104,7 +100,7 @@ export function PropertyRegisterTable({
         value: (row) => row.status
       }
     ],
-    [labels.location, labels.property, labels.status]
+    [locale, labels.location, labels.property, labels.status]
   );
 
   return (
