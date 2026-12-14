@@ -41,7 +41,13 @@ async function prepare(ctx:FinanceActorContext,input:z.infer<typeof serviceAlloc
  const build=async()=>{
   const config=await new ConfigRuleRepository(tx,ctx.organizationId).scopedSnapshot(scopes,at),allocationRule=config.resolve(serviceAllocationPolicyKey),taxRule=config.resolve("finance.tax");if(!allocationRule||!taxRule)throw new ServiceAllocationConfigurationError();
   const policy=serviceAllocationPolicySchema.parse(allocationRule.value);let owners:z.infer<typeof serviceAllocationOwnerSchema>[];
-  if(policy.ownership_basis==="RESERVATION_SNAPSHOT")owners=z.object({reservationFinancialSnapshot:z.object({rules:z.object({owners:z.array(serviceAllocationOwnerSchema)})})}).parse(collection.provenance).reservationFinancialSnapshot.rules.owners;
+  if(policy.ownership_basis==="RESERVATION_SNAPSHOT"){
+   // Confirmation retains commission terms alongside each owner. Only the
+   // original identity, name and share belong in a service allocation.
+   const ownerShares=z.object({owners:z.array(serviceAllocationOwnerSchema.strip())});
+   owners=z.object({reservationFinancialSnapshot:z.object({rules:ownerShares})})
+    .parse(collection.provenance).reservationFinancialSnapshot.rules.owners;
+  }
   else owners=(await repository.propertyOwners(collection.propertyId)).map(row=>({ownerId:row.ownerId,ownerName:row.owner.displayName,shareBps:row.shareBps}));
   return buildServiceAllocationSnapshot({source:{kind:"COMPLETED_SERVICE_COLLECTION",collectionId:collection.id,transactionId:collection.transactionId,taskId:collection.taskId,propertyId:collection.propertyId,reservationId:collection.reservationId,completionEventId:source.completed.event.id,performedByPersonId:source.task.completedByPersonId!,completedAt:at.toISOString(),recordedAt:collection.recordedAt.toISOString(),currencyMinorUnit:collection.currencyRef.minorUnit},gross:source.amount,serviceKey:input.serviceKey,allocationRule,taxRule,owners,providerCosts:providers.map(({binding,cost})=>({...cost,bindingId:binding.id,componentKey:input.providers.find(row=>row.bindingId===binding.id)!.componentKey}))});
  };

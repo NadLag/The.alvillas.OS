@@ -1,3 +1,8 @@
+import {captureConfirmation} from "@/modules/reservations/application/reservation-history";
+import {completeAssignedFieldTask} from "@/modules/reservations/application/reservation-service";
+import {recordFieldCashInTransaction} from "@/platform/ledger/field-cash-service";
+import {cashCollectionRevision} from "@/modules/finance/domain/cash-custody";
+import {readServiceAllocationSnapshot} from "@/modules/finance/domain/service-allocation-snapshot";
 import {serviceAllocationFixtures} from "./support/service-allocation-admission-fixture";
 import type {buildServiceAllocationSnapshot} from "@/modules/finance/domain/service-allocation-snapshot";
 import {randomUUID} from "node:crypto";
@@ -27,6 +32,75 @@ const financial=(f:Fixture)=>withTenant(db,f.org,tx=>tx.$queryRaw<Array<{kind:st
 
 
 describe("durable actual service allocation admissions",()=>{
+ it("admits the original owner's share from a confirmed booking without copying commission terms", async () => {
+  const f = await fixture();
+  const organizationId = f.org;
+  const { task, check, confirmation } = await withTenant(db, organizationId, async tx => {
+   const rules = new ConfigRuleRepository(tx, organizationId);
+   const terms = { scopeType: "property" as const, scopeId: f.property.id, createdBy: f.account.id,
+    effectiveFrom: new Date("2021-01-01"), reason: "Use the confirmed owner for this service" };
+   await rules.createVersion({ ...terms, key: "finance.commission",
+    value: { rate_bps: 1250, basis: "GROSS_ACCOMMODATION", accrual_event: "ON_RECEIPT" } });
+   await rules.createVersion({ ...terms, key: "finance.service_allocation",
+    value: { ...policy, ownership_basis: "RESERVATION_SNAPSHOT" } });
+   const guest = await tx.guestRecord.create({ data: { organizationId, displayName: "Booked service guest" } });
+   const now = new Date();
+   const booking = await tx.reservation.create({ data: { organizationId, propertyId: f.property.id,
+    guestId: guest.id, guestName: "Booked service guest", reference: randomUUID(), source: "DIRECT",
+    status: "CONFIRMED", confirmedAt: now, checkIn: now, checkOut: new Date(now.getTime() + 86400000),
+    nights: 1, idempotencyKey: randomUUID() } });
+   const confirmation = await captureConfirmation(tx, f.ctx, booking.id, null, 1);
+   const task = await tx.operationTask.create({ data: { organizationId, propertyId: f.property.id,
+    reservationId: booking.id, assignedToUserAccountId: f.account.id, assignedToPersonId: f.person.id,
+    type: "TRANSFER", state: "ASSIGNED", dueDate: now, titleTranslations: { en: "Booked ride", fr: "Trajet réservé" },
+    idempotencyKey: randomUUID(), createdBy: f.account.id } });
+   const check = await tx.operationTaskChecklistItem.create({ data: { organizationId, taskId: task.id,
+    key: "completed", labelTranslations: { en: "Confirm ride", fr: "Confirmer le trajet" }, sortOrder: 0 } });
+   return { task, check, confirmation };
+  });
+  expect(confirmation.rules).toMatchObject({ owners: [{ commissionRateBps: 1250, configurationMissing: false }] });
+  const receipt = await withTenant(db, organizationId, tx => recordFieldCashInTransaction(f.ctx, {
+   taskId: task.id, amount: "0.07", currency: "MAD", payer: "Booked guest", purpose: "Transfer for confirmed stay",
+   expectedRevision: cashCollectionRevision(task.id, task.version, 0n)
+  }, { deviceId: randomUUID(), clientOpId: randomUUID(), clientCreatedAt: null }, tx, { requestId: randomUUID(), ipAddress: null }));
+  await completeAssignedFieldTask(f.ctx, { taskId: task.id, checklistItemIds: [check.id], idempotencyKey: randomUUID(),
+   note: "Finish the confirmed transfer" }, { db, requestId: randomUUID() });
+  const original = () => withTenant(db, organizationId, tx => tx.cashCollection.findFirstOrThrow({
+   where: { organizationId, id: receipt.id }, select: { provenance: true, transactionId: true, amount: true } }));
+  const before = await original();
+  const owner = await withTenant(db, organizationId, async tx => {
+   const originalOwner = await tx.owner.findFirstOrThrow({ where: { organizationId, displayName: "Actual service owner" } });
+   await tx.owner.update({ where: { id: originalOwner.id }, data: { displayName: "Changed after confirmation" } });
+   return originalOwner;
+  });
+  const completion = await withTenant(db, organizationId, tx => tx.operationTaskEvent.findFirstOrThrow({
+   where: { organizationId, taskId: task.id, kind: "CHANGED", after: { path: ["state"], equals: "COMPLETED" } }
+  }));
+  const reviewInput = { ...f.reviewInput, collectionId: receipt.id, completionEventId: completion.id };
+  const input = await command({ ...f, reviewInput });
+  const admission = await admitServiceAllocation(f.ctx, input, { db });
+  const row = await withTenant(db, organizationId, tx => new ServiceAllocationRepository(tx, organizationId).admission(admission.admissionId));
+  const retained = readServiceAllocationSnapshot(row?.snapshot);
+  expect(retained.gross.toJSON()).toEqual({ amount: "0.07", currency: "MAD" });
+  expect(retained.owners).toEqual([
+   { ownerId: owner.id, ownerName: owner.displayName, shareBps: 10000 }
+  ]);
+  await expect(withTenant(db, organizationId, async tx => {
+   const source = await tx.serviceAllocationAdmission.findUniqueOrThrow({ where: { id: admission.admissionId } });
+   const snapshot = structuredClone(retained.snapshot);
+   snapshot.owners[0].ownerName = "Changed after confirmation";
+   await new ServiceAllocationRepository(tx, organizationId).appendAdmission({
+    sourceId: source.sourceId, version: 2, previousAdmissionId: source.id, idempotencyKey: randomUUID(),
+    requestHash: source.requestHash, reviewFingerprint: source.reviewFingerprint,
+    allocationRuleId: source.allocationRuleId, taxRuleId: source.taxRuleId, serviceKey: source.serviceKey,
+    snapshot, reason: "Attempt to replace the original confirmed name", createdBy: f.account.id, createdAt: new Date()
+   });
+  })).rejects.toThrow(/cannot substitute recipients or ownership shares/u);
+  expect(await original()).toEqual(before);
+  const after = await withTenant(db, organizationId, tx => tx.reservationFinancialSnapshot.findFirstOrThrow({
+   where: { organizationId, id: confirmation.id } }));
+  expect(after).toEqual(confirmation);
+ });
  it("forces each explicit tenant policy over actual source, admission, provider binding and provider part rows",async()=>{
   const f=await fixture(),provider=await supplierProvider(f),binding=await changeServiceProviderBinding(provider.ctx,provider.command,{db}),input={...f.reviewInput,providers:[{componentKey:"provider",bindingId:binding.bindingId}]},review=await reviewServiceAllocation(provider.ctx,input,{db}),admitted=await admitServiceAllocation(provider.ctx,{...input,expectedVersion:review.version,reviewFingerprint:review.reviewFingerprint,idempotencyKey:randomUUID(),reason:"Retain all four actual service rows for forced tenant isolation acceptance"},{db}),part=await withTenant(db,f.org,tx=>tx.serviceAllocationProviderPart.findFirstOrThrow({where:{admissionId:admitted.admissionId}})),foreign=await fixture(),tables=["service_financial_source","service_allocation_admission","service_allocation_provider_binding","service_allocation_provider_part"],policies=await admin.$queryRaw<Array<{table:string;enabled:boolean;forced:boolean;policy:string}>>`SELECT c.relname AS table,c.relrowsecurity AS enabled,c.relforcerowsecurity AS forced,p.polname AS policy FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace JOIN pg_policy p ON p.polrelid=c.oid WHERE n.nspname='public' AND c.relname IN('service_financial_source','service_allocation_admission','service_allocation_provider_binding','service_allocation_provider_part') ORDER BY c.relname`;
   expect(policies).toHaveLength(4);for(const table of tables)expect(policies).toEqual(expect.arrayContaining([{table,enabled:true,forced:true,policy:table+"_tenant_isolation"}]));await withTenant(db,foreign.org,async tx=>{expect(await tx.serviceFinancialSource.findUnique({where:{id:admitted.sourceId}})).toBeNull();expect(await tx.serviceAllocationAdmission.findUnique({where:{id:admitted.admissionId}})).toBeNull();expect(await tx.serviceAllocationProviderBinding.findUnique({where:{id:binding.bindingId}})).toBeNull();expect(await tx.serviceAllocationProviderPart.findUnique({where:{id:part.id}})).toBeNull();});
