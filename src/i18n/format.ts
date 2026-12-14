@@ -74,6 +74,26 @@ export function formatCurrency(locale: AppLocale, money: Money): string {
   return formatCurrencyAmount(locale, money.amount, money.currency);
 }
 
+// Reuse only immutable display rules. Never retain an amount, formatted result or tenant.
+const amountFormatters = new Map<string, (value: string) => string>();
+const formatterLimit = 32;
+
+function amountFormatter(locale: AppLocale, options: Intl.NumberFormatOptions) {
+  const key = JSON.stringify([locale, options]);
+  const cached = amountFormatters.get(key);
+  if (cached) return cached;
+
+  const formatter = new Intl.NumberFormat(locale, options);
+  // ECMA-402 accepts exact decimal strings. The TypeScript signature omits them.
+  const format = formatter.format.bind(formatter) as (value: number | bigint | string) => string;
+  if (amountFormatters.size >= formatterLimit) {
+    const oldest = amountFormatters.keys().next();
+    if (!oldest.done) amountFormatters.delete(oldest.value);
+  }
+  amountFormatters.set(key, format);
+  return format;
+}
+
 /** Format exact percentage points without converting the original amount to a Number. */
 export function formatPercentageAmount(locale: AppLocale, value: string, fractionDigits: 1 | 2 = 1): string {
   const match = /^(-?)(0|[1-9][0-9]*)[.]([0-9]{1,2})$/u.exec(value);
@@ -81,9 +101,9 @@ export function formatPercentageAmount(locale: AppLocale, value: string, fractio
   const [, sign, integer, fraction] = match;
   const digits = integer.padStart(3, "0") + fraction;
   const ratio = sign + digits.slice(0, -(fractionDigits + 2)) + "." + digits.slice(-(fractionDigits + 2));
-  const formatter = new Intl.NumberFormat(locale, { style: "percent", minimumFractionDigits: fractionDigits,
+  const formatDecimal = amountFormatter(locale, { style: "percent", minimumFractionDigits: fractionDigits,
     maximumFractionDigits: fractionDigits, signDisplay: "exceptZero" });
-  return (formatter.format.bind(formatter) as (value: number | bigint | string) => string)(ratio);
+  return formatDecimal(ratio);
 }
 
 export function formatCurrencyAmount(
@@ -93,16 +113,13 @@ export function formatCurrencyAmount(
 ): string {
   const decimal = new Decimal(amount);
   if (!decimal.isFinite()) throw new Error("Cannot format a non-finite number");
-  const formatter = new Intl.NumberFormat(locale, {
+  const formatDecimal = amountFormatter(locale, {
     style: "currency",
     currency,
     currencyDisplay: "code",
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
-  // ECMA-402 ToIntlMathematicalValue preserves a decimal string's exact value.
-  // TypeScript's NumberFormat declaration still omits this supported input.
-  const formatDecimal = formatter.format.bind(formatter) as (value: number | bigint | string) => string;
   return formatDecimal(decimal.toFixed());
 }
 
