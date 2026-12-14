@@ -539,7 +539,7 @@ jobs:
           if [[ -n "$PERSONAL_ENCRYPTION_KEYS" ]]; then
             personal_env=(--env PERSONAL_ENCRYPTION_KEYS)
           fi
-          deployment_output="$(vercel deploy --prebuilt --archive=tgz --yes --target=preview --scope "$VERCEL_ORG_ID" \
+          deployment_output="$(vercel deploy --prebuilt --archive=tgz --yes --target=preview --regions fra1 --scope "$VERCEL_ORG_ID" \
             --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main \
             --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main \
             --env INNGEST_ENV --env INNGEST_EVENT_KEY --env INNGEST_SIGNING_KEY \
