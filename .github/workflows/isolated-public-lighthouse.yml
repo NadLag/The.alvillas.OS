@@ -1,4 +1,4 @@
-name: Qualified public workspace mobile Lighthouse
+name: English public mobile blocking diagnostics
 on:
   push:
     branches: [work/F-PRF-03-release-browser-dec13]
@@ -21,7 +21,7 @@ jobs:
         with:
           node-version: 22.23.3
           package-manager-cache: false
-      - name: Verify the staging alias and all mobile public budgets
+      - name: Record three cold English traces for the failed mobile score
         shell: bash
         run: |
           set -euo pipefail
@@ -50,7 +50,8 @@ jobs:
           runner="$RUNNER_TEMP/browser/node_modules/lighthouse/cli/index.js"
           test "$(node "$runner" --version)" = "13.0.0"
           result=0
-          for locale in en fr ar; do
+          for sample in 1 2 3; do
+            export SAMPLE="$sample" locale=en
             check_release
             export PAGE="$STAGE/$locale" REPORT="$RUNNER_TEMP/public-$locale.json"
             node "$runner" "$PAGE" --quiet --chrome-flags="--headless --disable-extensions --no-first-run" --only-categories=performance,accessibility,seo --output=json --output-path="$REPORT"
@@ -64,6 +65,22 @@ jobs:
           assert.equal(report.configSettings.throttlingMethod, "simulate");
           assert.equal(report.finalDisplayedUrl, process.env.PAGE);
           const audits = report.audits;
+          const {readPublicPerformance,mobileJavaScriptBytes,mobileWebVitalLimits}=await import('./scripts/check-public-performance.mjs');
+          const sample=readPublicPerformance(report);
+          const classify = url=>{
+            if(!url)return "unattributed";
+            try{
+              const parsed=new URL(url);
+              if(parsed.origin!==process.env.STAGE)return "non-site";
+              return parsed.pathname.startsWith("/_next/static/")?parsed.pathname:"page";
+            }catch{return "unattributed"}
+          };
+          const tasks=audits["long-tasks"].details.items.map(({duration,startTime,url})=>[duration,startTime,classify(url)]).sort((a,b)=>b[0]-a[0]).slice(0,8);
+          const scripts=audits["bootup-time"].details.items.map(({url,total,scripting,scriptParseCompile})=>[Math.round(total),classify(url),scripting,scriptParseCompile]).sort((a,b)=>b[0]-a[0]).slice(0,8);
+          const groups=audits["mainthread-work-breakdown"].details.items.map(({group,duration})=>[group,Math.round(duration)]);
+          console.log(JSON.stringify({sample:process.env.SAMPLE,js:sample.scriptBytes,tasks,scripts,groups}));
+          assert(sample.mobile&&sample.locale==="en"&&sample.scriptBytes<=mobileJavaScriptBytes);
+          assert(sample.largestPaint>=0&&sample.largestPaint<mobileWebVitalLimits.LCP&&sample.layoutShift>=0&&sample.layoutShift<mobileWebVitalLimits.CLS);
           const metrics = Object.fromEntries(["largest-contentful-paint","total-blocking-time","cumulative-layout-shift","first-contentful-paint"].map(k=>[k,audits[k].numericValue]));
           const scores = Object.fromEntries(["performance","accessibility","seo"].map(k=>[k,report.categories[k].score]));
           const resources = audits["network-requests"].details.items;
@@ -73,5 +90,4 @@ jobs:
           NODE
           done
           check_release
-          node scripts/check-public-performance.mjs "$RUNNER_TEMP/public-en.json" "$RUNNER_TEMP/public-fr.json" "$RUNNER_TEMP/public-ar.json" || result=1
           exit "$result"
