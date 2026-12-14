@@ -7,6 +7,7 @@ import {
   createManagementAgreement,
   createOwner,
   getProperty,
+  listOwnerChoices,
   listOwners,
   parseBookingChannelInput,
   parseManagementAgreementAmendmentInput,
@@ -102,6 +103,7 @@ describe("core service authorization", () => {
       scopes: [{ organizationId: "org-a" }]
     });
 
+    await expect(listOwnerChoices(ctx, { db: deniedDb })).rejects.toBeInstanceOf(CoreAuthorizationError);
     await expect(listOwners(ctx, { db: deniedDb })).rejects.toBeInstanceOf(CoreAuthorizationError);
   });
 

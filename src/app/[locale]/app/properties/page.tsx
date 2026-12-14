@@ -3,9 +3,10 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { AdminShell, EmptyState, ShellHeader } from "@/design-system/shells";
 import { coreActorContextFromSession } from "@/modules/core/application/core-access";
-import { CoreAuthorizationError, listOwners, listProperties } from "@/modules/core/application/core-service";
+import { CoreAuthorizationError, listOwnerChoices, listProperties } from "@/modules/core/application/core-service";
 import { authorizeCollection } from "@/platform/authz/authorize";
 import { PropertyCreateForm } from "@/modules/core/ui/core-forms";
+import { propertyRegisterRows } from "@/modules/core/ui/property-register-rows";
 import { PropertyRegisterTable } from "@/modules/core/ui/core-tables";
 import { listGeography } from "@/modules/organization/application/geography-service";
 import { renderSession } from "@/platform/auth/render-session";
@@ -43,17 +44,15 @@ export default async function PropertiesPage({
   const [t, dsnT, owners, properties, geography] = await Promise.all([
     getTranslations("Core"),
     getTranslations("DesignSystem"),
-    canCreate ? listOwners(ctx) : [],
+    canCreate ? listOwnerChoices(ctx) : [],
     listProperties(ctx),
     creationGeography
   ]).catch(error => { if (error instanceof CoreAuthorizationError) notFound(); throw error; });
-  const propertyRows = properties.map((property) => ({
-    id: property.id,
-    href: `/${appLocale}/app/properties/${property.id}`,
-    meta: t("properties.rowMeta", { city: property.city, type: property.propertyType }),
-    name: property.name,
-    status: t(`properties.status.${property.status}`)
-  }));
+  const propertyRows = propertyRegisterRows(
+    properties,
+    (city, type) => t("properties.rowMeta", { city, type }),
+    (status) => t(`properties.status.${status}`)
+  );
 
   return (
     <AdminShell className="resource-page properties-page" testId="properties-page">
@@ -78,6 +77,7 @@ export default async function PropertiesPage({
             <EmptyState testId="properties-empty" tone="motif">{t("properties.empty")}</EmptyState>
           ) : null}
           <PropertyRegisterTable
+            locale={appLocale}
             labels={{
               empty: dsnT("dataTable.empty"),
               exportCsv: dsnT("dataTable.exportCsv"),
@@ -98,7 +98,7 @@ export default async function PropertiesPage({
           <PropertyCreateForm
             cities={geography.cities.map((city) => ({ id: city.id, name: city.name, regionName: city.regionName }))}
             locale={appLocale}
-            owners={owners.map((owner) => ({ id: owner.id, displayName: owner.displayName }))}
+            owners={owners}
             labels={{
               owner: t("properties.form.owner"),
               noOwners: t("properties.form.noOwners"),

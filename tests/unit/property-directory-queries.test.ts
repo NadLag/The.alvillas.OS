@@ -8,6 +8,7 @@ const directory = vi.hoisted(() => ({
   organizationFromSession: vi.fn(),
   listGeography: vi.fn(),
   listOwners: vi.fn(),
+  listOwnerChoices: vi.fn(),
   listProperties: vi.fn()
 }));
 
@@ -23,6 +24,7 @@ vi.mock("@/modules/core/application/core-access", () => ({
 vi.mock("@/modules/core/application/core-service", () => ({
   CoreAuthorizationError: class extends Error {},
   listOwners: directory.listOwners,
+  listOwnerChoices: directory.listOwnerChoices,
   listProperties: directory.listProperties
 }));
 vi.mock("@/modules/organization/application/organization-access", () => ({
@@ -56,7 +58,7 @@ describe("property directory reads", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     directory.listProperties.mockResolvedValue([]);
-    directory.listOwners.mockResolvedValue([]);
+    directory.listOwnerChoices.mockResolvedValue([]);
     directory.organizationFromSession.mockResolvedValue({ organizationId, actorId });
     directory.listGeography.mockResolvedValue({ cities: [], regions: [] });
   });
@@ -69,6 +71,7 @@ describe("property directory reads", () => {
 
     expect(directory.listProperties).toHaveBeenCalledExactlyOnceWith(actor);
     expect(directory.listOwners).not.toHaveBeenCalled();
+    expect(directory.listOwnerChoices).not.toHaveBeenCalled();
     expect(directory.organizationFromSession).not.toHaveBeenCalled();
     expect(directory.listGeography).not.toHaveBeenCalled();
   });
@@ -80,7 +83,8 @@ describe("property directory reads", () => {
     await PropertiesPage({ params: Promise.resolve({ locale: "fr" }) });
 
     expect(directory.listProperties).toHaveBeenCalledExactlyOnceWith(actor);
-    expect(directory.listOwners).toHaveBeenCalledExactlyOnceWith(actor);
+    expect(directory.listOwnerChoices).toHaveBeenCalledExactlyOnceWith(actor);
+    expect(directory.listOwners).not.toHaveBeenCalled();
     expect(directory.actorFromSession).toHaveBeenCalledTimes(1);
     expect(directory.organizationFromSession).not.toHaveBeenCalled();
     expect(directory.listGeography).toHaveBeenCalledExactlyOnceWith({ ...actor, personId });

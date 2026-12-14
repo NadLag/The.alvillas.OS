@@ -1,3 +1,4 @@
+import { listOwnerChoices } from "@/modules/core/application/core-service";
 import { dashboardAccess } from "@/platform/command-center/dashboard";
 import { searchCommandCenter } from "@/platform/command-center/search";
 import { operationManagement } from "@/modules/reservations/application/operation-management";
@@ -78,6 +79,25 @@ async function grantPerformanceReports(f: Fixture) {
 }
 
 describe("actual property-attributed finance and immutable mortgage history",()=>{
+ it("limits property owner choices to the permitted names and IDs in this organization", async () => {
+   const f = await fixture();
+   const other = await fixture();
+   const choice = await withTenant(db, f.org, async tx => {
+     await tx.owner.create({ data: { organizationId: f.org, displayName: "Earlier archived owner", archivedAt: new Date() } });
+     return tx.owner.create({ data: { organizationId: f.org, displayName: "Chosen villa owner" },
+       select: { id: true, displayName: true } });
+   });
+   const foreign = await withTenant(db, other.org, tx => tx.owner.findFirstOrThrow({ where: { organizationId: other.org } }));
+   const read = (scopeId?: string) => listOwnerChoices({ organizationId: f.org, actorId: f.account.id,
+     authContext: { organizationId: f.org, permissions: new Set(["owner:view"]),
+       scopes: [scopeId ? { organizationId: f.org, scopeType: "owner", scopeId } : { organizationId: f.org }] }
+   }, { db });
+   expect(await read(choice.id)).toEqual([choice]);
+   expect(await read(foreign.id)).toEqual([]);
+   const all = await read();
+   expect(all.map(row => row.displayName)).toEqual(["Actual property financial owner", choice.displayName]);
+   expect(all.every(row => Object.keys(row).sort().join(",") === "displayName,id")).toBe(true);
+ });
  it("bounds both calendar scans per property in one tenant query, preserving overlaps, empty periods and source filters", async () => {
    const f = await fixture();
    const foreign = await fixture();
@@ -127,6 +147,16 @@ describe("actual property-attributed finance and immutable mortgage history",()=
        .toEqual([{ ...occupied, occupied: "2", conflicts: "0" }]);
      expect(await repository.portfolioNights(from, to, { propertyId: foreign.property.id })).toEqual([]);
      expect(await repository.portfolioNights(from, to, { propertyId, ownerId: randomUUID() })).toEqual([]);
+     const checkIn = new Date("2024-02-29T00:00:00Z");
+     const checkOut = new Date("2026-03-12T00:00:00Z");
+     await tx.reservation.create({ data: {
+       organizationId: f.org, propertyId, reference: randomUUID(), source: "DIRECT", status: "CLOSED",
+       guestName: "Stay spanning both report boundaries", checkIn, checkOut, nights: 742, idempotencyKey: randomUUID()
+     } });
+     expect(await repository.propertyNights(propertyId, from, to)).toEqual({ ...occupied, conflicts: "7" });
+     expect(await repository.propertyNights(propertyId, "2024-02-29", "2024-02-29")).toMatchObject({
+       available: "1", occupied: "1", blocked: "0", conflicts: "0"
+     });
    });
  });
  it("derives property performance from exact sealed postings and original stay dates", async () => {

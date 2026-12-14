@@ -413,14 +413,15 @@ export async function registerOwnerPayoutMethod(context: CoreActorContext, raw: 
   });
 }
 
-export async function listOwners(
+async function readOwnerDirectory<T extends { id: string }>(
   ctx: CoreActorContext,
-  deps: CoreServiceDeps = {}
-): Promise<OwnerSummary[]> {
+  deps: CoreServiceDeps,
+  read: (repository: CoreRepository) => Promise<T[]>
+): Promise<T[]> {
   assertAllowed(ctx, "view", "owner");
 
   return withTenant(db(deps), ctx.organizationId, async (tx) =>
-    (await new CoreRepository(tx, ctx.organizationId).listOwners()).filter((owner) =>
+    (await read(new CoreRepository(tx, ctx.organizationId))).filter((owner) =>
       authorize(ctx.authContext, "view", {
         type: "owner",
         organizationId: ctx.organizationId,
@@ -429,6 +430,14 @@ export async function listOwners(
       })
     )
   );
+}
+
+export function listOwners(ctx: CoreActorContext, deps: CoreServiceDeps = {}): Promise<OwnerSummary[]> {
+  return readOwnerDirectory(ctx, deps, (repository) => repository.listOwners());
+}
+
+export function listOwnerChoices(ctx: CoreActorContext, deps: CoreServiceDeps = {}) {
+  return readOwnerDirectory(ctx, deps, (repository) => repository.listOwnerChoices());
 }
 
 export async function getOwner(
