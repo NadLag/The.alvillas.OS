@@ -13,7 +13,7 @@ capacity_reserve=4600
 profile=500
 mode="$1"
 [[ "$mode" == generate || "$mode" == extend || "$mode" == qualify ]]
-test "$ALVILLAS_LOAD_EXPECTED_SHA" = "26751bdf7bedc5cbf0f5b69c49300c5e1ce901a8"
+test "$ALVILLAS_LOAD_EXPECTED_SHA" = "4e7f7c1bce36721c61278a05d8447b6d2fde0380"
 test "$ALVILLAS_LOAD_PROJECTION_MIGRATION" = "20261211191700_company_posting_daily_projection"
 checkpoint="$RUNNER_TEMP/alvillas-demo"
 
@@ -39,6 +39,8 @@ trap cleanup EXIT
 trap 'printf "The %s step failed at line %s.\n" "$phase" "$LINENO" > "$evidence/failure.txt"' ERR
 
 test "$(git -C "$application" rev-parse HEAD)" = "$ALVILLAS_LOAD_EXPECTED_SHA"
+test "$(git -C "$application" rev-parse 'HEAD^{tree}')" = "8d38f2e834ec5a7a66c0cf5005326bd8b71e046a"
+grep -Fqx "assert os.environ[\"ALVILLAS_LOAD_EXPECTED_SHA\"] == \"$ALVILLAS_LOAD_EXPECTED_SHA\"" "$rehearsal/report-plans.py"
 printf '%s\n' "$ALVILLAS_LOAD_EXPECTED_SHA" > "$evidence/application-revision.txt"
 df -h "$RUNNER_TEMP" > "$evidence/storage-initial.txt"
 ubuntu_packages() (
@@ -332,8 +334,6 @@ wait "$observer_pid" || true
 observer_pid=
 psql -XqAtw --file "$rehearsal/statement-costs.sql" > "$evidence/statement-costs.json"
 df -h "$RUNNER_TEMP" > "$evidence/storage-after.txt"
-report_phase report-plans
-python3 "$rehearsal/report-plans.py" > "$evidence/company-posting-plans.json"
 # Keep only aggregate times and counts per surface. Never upload raw samples or request metadata.
 python3 - "$RUNNER_TEMP/workload-timings.csv" "$evidence/windows.json" <<'PY'
 import csv, json, math, sys
@@ -366,6 +366,8 @@ safe = [{"offsetSeconds": offset, **{name: sum(values) if name.startswith("drop_
 with open(sys.argv[2], "x", encoding="utf-8") as output:
     json.dump(safe, output)
 PY
+report_phase report-plans
+python3 "$rehearsal/report-plans.py" > "$evidence/company-posting-plans.json"
 if ((workload_status)); then
   printf 'The authenticated workload failed with status %s. Query plans were retained.\n' "$workload_status" > "$evidence/failure.txt"
   exit "$workload_status"

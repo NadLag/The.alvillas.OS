@@ -24,7 +24,9 @@ sql = extract(pathlib.Path(path).read_text(encoding='utf-8'))
 tenant = "018f0a0b-0000-7000-9000-000000000001"
 assert os.environ["PGHOST"] == "127.0.0.1" and os.environ["PGPORT"] == "55550"
 assert os.environ["PGDATABASE"] == "alvillas_load_hosted_qa_dec11"
-assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "00291e6d2ad305a34260eac60fa8ec80a76ec8b1"
+assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "4e7f7c1bce36721c61278a05d8447b6d2fde0380"
+assert subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip() == os.environ["ALVILLAS_LOAD_EXPECTED_SHA"]
+assert hashlib.sha256(sql.encode()).hexdigest() == "3eeef6d4972c45ba4e5725c4e8c2fd58c016f6557665fb30d39828f1ddd79c0c"
 assert 'company_posting_day' in sql and 'bounds AS NOT MATERIALIZED' in sql
 types=','.join(['','uuid','timestamptz','timestamptz','text'][i] for i in parameters)
 args=','.join(['',f"'{tenant}'","'2026-10-31 23:00:00+00'","'2026-11-30 23:00:00+00'","'MAD'"][i] for i in parameters)
@@ -72,6 +74,7 @@ def nights(text):
     return query
 
 sql = nights(pathlib.Path(path).read_text(encoding='utf-8'))
+assert hashlib.sha256(sql.encode()).hexdigest() == "212b201d2633ea0da1bdbfeb18f4ec80664fe0615ff5d67e991047bbea74c80f"
 types='text,text,uuid,uuid,uuid'
 args="'2026-11-01','2026-11-30',"+','.join([f"'{tenant}'"]*3)
 custom=explain("custom","reservation")
