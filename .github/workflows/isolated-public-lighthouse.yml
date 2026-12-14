@@ -35,8 +35,8 @@ jobs:
           test "$(git rev-parse HEAD:scripts/check-public-performance.mjs)" = "ca54d8331cbef3978550278e816a8f896ad44423"
           test "$(git rev-parse HEAD:scripts/load/guest-mobile-profile.json)" = "69aa662bc8262a27bbf623163eea0a70e4f216c5"
           export STAGE='https://the-alvillas-os-staging.vercel.app'
-          export REVISION='6531f68856da2ad0eed1e290b392a9ada77dd539'
-          export DEPLOYMENT='dpl_5Qkr2JiDNELsUkGaDUcnQqcNhJs8'
+          export REVISION='08a946ecbb0b3d544be65028dd89443fc9eebfe1'
+          export DEPLOYMENT='dpl_A5xcEqkDfoAqq5JdUmX8w8oBa53f'
           check_release(){
             node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
