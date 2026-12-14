@@ -3,12 +3,20 @@ on:
   push:
     branches: [work/F-PRF-03-release-browser-dec13]
     paths: [.github/workflows/isolated-public-lighthouse.yml]
-permissions: {}
+permissions:
+  contents: read
 jobs:
   public-mobile:
     runs-on: ubuntu-24.04
     timeout-minutes: 14
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/check-public-performance.mjs
+            /scripts/load/guest-mobile-profile.json
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22.23.3
@@ -17,15 +25,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD:scripts/check-public-performance.mjs)" = "ca54d8331cbef3978550278e816a8f896ad44423"
+          test "$(git rev-parse HEAD:scripts/load/guest-mobile-profile.json)" = "69aa662bc8262a27bbf623163eea0a70e4f216c5"
           export STAGE='https://the-alvillas-os-staging.vercel.app'
-          export REVISION='333a005067d0ee05e913788474d64fbdb6ae9ce9'
-          export DEPLOYMENT='dpl_2MQjxDysfWADW8o1iwh7e14x3HaQ'
+          export REVISION='7184a7cba271f6eab7f8208000a1963b82693db5'
+          export DEPLOYMENT='dpl_4y7Ld7dzPM8RXc6mPDoH77EJs5M4'
           check_release(){
             node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
           const res = await fetch(process.env.STAGE + "/api/version", { redirect: "error", signal: AbortSignal.timeout(20000) });
           assert.equal(res.status, 200);
           const stage = await res.json();
+          assert.equal(stage.service, "alvillas-os");
+          assert.equal(stage.commitRef, "main");
+          assert.equal(stage.environment, "preview");
           assert.equal(stage.version, process.env.REVISION);
           assert.equal(stage.deploymentId, process.env.DEPLOYMENT);
           console.log("Qualified staging release", stage.version, stage.deploymentId);
@@ -60,4 +73,5 @@ jobs:
           NODE
           done
           check_release
+          node scripts/check-public-performance.mjs "$RUNNER_TEMP/public-en.json" "$RUNNER_TEMP/public-fr.json" "$RUNNER_TEMP/public-ar.json" || result=1
           exit "$result"
