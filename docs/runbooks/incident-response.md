@@ -8,7 +8,7 @@ Run the monitor from a trusted operator host outside the deployment. Set the exp
 npm run ops:monitor -- --target staging --expected "$RELEASE_SHA" --timeout-ms "$PROBE_TIMEOUT_MS" --freshness-ms "$FRESHNESS_MS"
 ```
 
-The command accepts only the pinned staging and production origins. For a protected origin, inject its own `VERCEL_AUTOMATION_BYPASS_SECRET` from the scheduler's secret store. Redirects fail the probe. Repeat `--require email` with each provider name required by the release. The monitor checks the database, time zone data and all required dependencies even without these flags.
+The command accepts only the pinned staging and production origins. For a protected origin, inject its own `VERCEL_AUTOMATION_BYPASS_SECRET` from the scheduler's secret store. Redirects fail the probe. Health, version and readiness must each return a fresh timestamp and a no-store cache directive. A cache finding warrants checking both the origin headers and the delivery network before treating a heartbeat as current. Repeat `--require email` with each provider name required by the release. The monitor checks the database, time zone data and all required dependencies even without these flags.
 
 Exit 0 means all three probes agree. Exit 1 indicates a failed probe. Exit 2 indicates an invalid invocation or unavailable alert delivery. Route both nonzero exits and a missing scheduler heartbeat to the on-call operator. Preserve the request ID and endpoint findings in the private incident record.
 

@@ -136,6 +136,22 @@ describe("F-SEC-05 guest directory with restricted database role", () => {
       .rejects.toThrow(GuestPrivacyDenied);
     expect((await a.read())?.cases.map(row => row.status)).toEqual(["EXPIRED", "DECLINED", "STALE"]);
   });
+  it("withdraws export after approval if requester authority or policy changes", async () => {
+    const a = await fixture();
+    await a.configure();
+    const first = await a.start();
+    await processGuestPrivacy(a.reviewer, "decision", { ...first, decision: "APPROVE", reference: randomUUID() }, db);
+    await a.configure();
+    await expect(processGuestPrivacy(a.requester, "download", first, db)).rejects.toThrow(GuestPrivacyConflict);
+    const second = await a.start();
+    await processGuestPrivacy(a.reviewer, "decision", { ...second, decision: "APPROVE", reference: randomUUID() }, db);
+    await withTenant(db, a.org, tx => tx.roleAssignment.update({
+      where: { id: a.requester.grants["guest:export"] }, data: { archivedAt: new Date() }
+    }));
+    await expect(processGuestPrivacy(a.requester, "download", second, db)).rejects.toThrow(GuestPrivacyDenied);
+    expect(await a.events()).toHaveLength(4);
+    expect((await a.read())?.cases.every(row => !row.canDownload)).toBe(true);
+  });
   it("requires reviewer authority to remain effective until download", async () => {
     const a = await fixture();
     await a.configure();

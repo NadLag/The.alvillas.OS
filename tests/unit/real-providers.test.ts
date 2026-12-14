@@ -98,6 +98,42 @@ describe("real provider adapters", () => {
     expect(request?.headers?.Authorization).toBe("api_test");
   });
 
+  it("never substitutes a recipient or document ID for positive distribution evidence", async () => {
+    const input = { documentId: "document_1", signerEmail: "owner@example.test" };
+    const env = { DOCUMENSO_URL: "https://documenso.example.test", DOCUMENSO_API_TOKEN: "api_test" };
+    for (const body of [{}, { success: true }, { id: "request_1", success: false }, { id: " " }, null]) {
+      const transport = vi.fn<HttpTransport>()
+        .mockResolvedValueOnce(response({ ok: true, status: 200, body: { id: "recipient_1" } }))
+        .mockResolvedValueOnce(response({ ok: true, status: 200, body }));
+      await expect(new DocumensoSignatureProvider(env, transport).createRequest(input)).rejects.toMatchObject({ effect: "UNCERTAIN" });
+      expect(transport).toHaveBeenCalledTimes(2);
+      for (const [, init] of transport.mock.calls) expect(init).toMatchObject({ redirect: "error", cache: "no-store" });
+    }
+    const transport = vi.fn<HttpTransport>().mockResolvedValue(response({ ok: true, status: 200, body: { success: false } }));
+    await expect(new DocumensoSignatureProvider(env, transport).createRequest(input)).rejects.toMatchObject({ effect: "UNCERTAIN" });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps private provider responses and transport details out of failure messages", async () => {
+    const privateValue = "private-contact@example.test";
+    const failed = response({ ok: false, status: 403, textBody: privateValue });
+    const read = vi.spyOn(failed, "text");
+    for (const transport of [vi.fn<HttpTransport>().mockResolvedValue(failed),
+      vi.fn<HttpTransport>().mockRejectedValue(new Error(privateValue))]) {
+      const signing = new DocumensoSignatureProvider({
+        DOCUMENSO_URL: "https://documenso.example.test", DOCUMENSO_API_TOKEN: "api_test"
+      }, transport);
+      const renderer = new HttpPdfRenderer({ PDF_RENDERER_ENDPOINT: "https://pdf.example.test", PDF_RENDERER_TOKEN: "test" }, transport);
+      await expect(signing.createRequest({ documentId: "doc_1", signerEmail: privateValue })).rejects.not.toThrow(privateValue);
+      await expect(renderer.render({ template: "owner.statement", data: {}, locale: "en" })).rejects.not.toThrow(privateValue);
+      await expect(new IcalReservationAdapter(transport).sync({
+        organizationId: "org", sourceId: "https://calendar.example.test/feed.ics"
+      })).rejects.not.toThrow(privateValue);
+      expect(transport).toHaveBeenCalledTimes(3);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it("captures a PayPal order through OAuth-backed checkout capture", async () => {
     const transport = vi
       .fn<HttpTransport>()

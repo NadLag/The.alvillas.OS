@@ -11,5 +11,5 @@ export function GET() {
     service: service.service,
     version: service.version,
     timestamp: service.timestamp
-  });
+  }, { headers: { "Cache-Control": "no-store" } });
 }

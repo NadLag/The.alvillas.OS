@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { describe, it, expect } from "vitest";
-import { contactPrivacyPlan, guestPrivacyIntent, guestPrivacyPolicySchema, guestPrivacyDecision } from "@/modules/reservations/domain/guest-privacy";
+import { approvedContacts, contactPrivacyPlan, guestPrivacyIntent, guestPrivacyPolicySchema, guestPrivacyDecision } from "@/modules/reservations/domain/guest-privacy";
 
 const guest = { id: randomUUID(), displayName: "Guest", email: "guest@example.test", phone: null,
   lastActivity: new Date("2026-02-28T23:59:00.000Z"), protectedReferences: false };
@@ -11,6 +11,16 @@ const boundary = new Date("2026-03-01T00:00:00.000Z");
 const ids = { caseId: randomUUID(), reservationId: randomUUID(), review: "1".repeat(64) };
 
 describe("F-SEC-05 approved guest contact policy", () => {
+  it("only serializes the exact approved contact fields", () => {
+    const contacts = { displayName: guest.displayName, email: guest.email };
+    expect(approvedContacts(contacts, ["email", "displayName"])).toEqual(contacts);
+    expect(approvedContacts({}, [])).toBeNull();
+    expect(approvedContacts(contacts, ["email", "email"])).toBeNull();
+    for (const invalid of [contacts, {}, { email: null }, { email: 7 }, { email: [guest.email] },
+      { email: guest.email, passport: "unapproved" }, { phone: "000" }]) {
+      expect(approvedContacts(invalid, ["email"])).toBeNull();
+    }
+  });
   it("filters empty and unapproved fields and observes the exact UTC retention boundary", () => {
     expect(contactPrivacyPlan(policy, guest, new Date(+boundary - 1))).toEqual({ EXPORT: ["email"], ERASE: [], retained: true });
     expect(contactPrivacyPlan(policy, guest, boundary)).toEqual({ EXPORT: ["email"], ERASE: ["displayName"], retained: false });

@@ -91,6 +91,15 @@ Obtain provider approval, the recovery window, and the accepted recovery objecti
 3. Rehearse provider PITR into a fresh isolated recovery database. Record the selected point, measured data loss and elapsed recovery time. Run the checks in [Restore](restore.md) and verify preserved migration, ledger, audit and inventory history. Pair the approved private object snapshot and verify restricted downloads against the isolated application.
 4. Confirm the owner approved the exact tested revision, the restore result and the migration window. Keep staging, synthetic QA and the real-villa pilot evidence independently identifiable. Keep all credentials and connection URLs out of evidence output.
 
+### Offline check for the proposed Neon endpoints
+
+Only use this check if the owner selects Neon. Keep the approved roles and target identities separate from the connection strings. Set `PRODUCTION_DATABASE_IDENTITY` from the independently confirmed direct host and database name using the same SHA-256 format as `STAGING_DATABASE_IDENTITY` (direct hostname followed by a slash and the database name). Supply both digests, `PRODUCTION_RUNTIME_ROLE` and `PRODUCTION_MIGRATION_ROLE` to each private provisioning step. Keep passwords and URLs out of command arguments, console history and receipts.
+
+- With only the proposed runtime `DATABASE_URL` available, run `node --import tsx scripts/check-production-binding.ts runtime`.
+- With only the protected `DIRECT_DATABASE_URL` available, run `node --import tsx scripts/check-production-binding.ts migration`.
+
+The check expects a pooled runtime host, direct migration host, distinct logins, the public schema and [Prisma 6 TLS verification](https://www.prisma.io/docs/orm/v6/overview/databases/postgresql) with `sslmode=require&sslaccept=strict`. It refuses ambiguous parameters and alternate targets. A nonzero exit stops binding. Neither command opens a database connection. Verify live role privileges, server identity, recovery and authorization separately before cutover.
+
 Before production promotion:
 
 1. Confirm the target is the ALVILLAS OS production project, not `alvillas.com`.

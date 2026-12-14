@@ -4,7 +4,7 @@ import { present } from "@/platform/authz/present";
 import type { AccountActorContext } from "@/platform/authz/session-context";
 import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
-import { guestPrivacyDecision, guestPrivacyExport, guestPrivacyIntent, guestPrivacyReceipt, guestPrivacyResolution } from "../domain/guest-privacy";
+import { approvedContacts, guestPrivacyDecision, guestPrivacyExport, guestPrivacyIntent, guestPrivacyReceipt, guestPrivacyResolution } from "../domain/guest-privacy";
 import { privacyDecided, privacyExported, privacyRequested } from "../infrastructure/guest-privacy-repository";
 import { checkPrivacyActor, GuestPrivacyConflict, GuestPrivacyDenied, privacyChecks } from "./guest-privacy-access";
 import { privacyBasis } from "./guest-privacy-review";
@@ -43,7 +43,10 @@ export async function processGuestPrivacy(actor: AccountActorContext, mode: "req
     if (!state || !request?.actorId || request.resourceId !== guest.id) throw new GuestPrivacyConflict();
     const receipt = guestPrivacyReceipt.parse(request.after);
     const { expiresAt, operation } = receipt;
-    if (receipt.reservationId !== reservationId || receipt.guestId !== guest.id || receipt.review !== review ||
+    const allowed = basis.plan[operation];
+    if (receipt.caseId !== caseId || receipt.fields.length !== allowed.length ||
+        receipt.fields.some((field, index) => field !== allowed[index]) ||
+        receipt.reservationId !== reservationId || receipt.guestId !== guest.id || receipt.review !== review ||
       receipt.policyId !== rule.policyId || receipt.policyVersion !== rule.policyVersion) throw new GuestPrivacyConflict();
 
     if (command.mode === "decision") {
@@ -63,16 +66,17 @@ export async function processGuestPrivacy(actor: AccountActorContext, mode: "req
     if (events.length !== 2 || operation !== "EXPORT" || !state.canDownload || !approved?.actorId ||
         approved.resourceId !== guest.id || approved.actorId === actorId) throw new GuestPrivacyDenied();
     const resolution = guestPrivacyResolution.parse(approved.after);
-    if (resolution.requestEventId !== request.id || resolution.personId === personId || resolution.review !== review ||
+    if (resolution.caseId !== caseId || resolution.requestEventId !== request.id || resolution.personId === personId || resolution.review !== review ||
         resolution.decision !== "APPROVE") throw new GuestPrivacyDenied();
     await checkPrivacyActor(tx, organizationId, approved.actorId, resolution.personId, privacyChecks(organizationId, operation, "APPROVE"));
     const now = await recheck(expiresAt, operation);
     const data = Object.fromEntries(receipt.fields.map(field => [field, guest[field]]));
     const policy = { dataClass: "guest", requiredPermission: "guest:export", mask: "omit" } as const;
-    const contacts = present({ ...actor.authContext, visibleDataClasses: new Set() }, "export",
+    const presented = present({ ...actor.authContext, visibleDataClasses: new Set() }, "export",
       { type: "guest", dataClass: "guest", organizationId, id: guest.id, data },
       { displayName: policy, email: policy, phone: policy }, now);
-    if (Object.keys(contacts).length !== receipt.fields.length) throw new GuestPrivacyDenied();
+    const contacts = approvedContacts(presented, receipt.fields);
+    if (!contacts) throw new GuestPrivacyDenied();
     await log(privacyExported, now, { caseId, requestEventId: request.id, decisionEventId: approved.id, fields: receipt.fields });
     return { status: "DOWNLOADED" as const, contacts };
   });

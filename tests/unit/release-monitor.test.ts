@@ -8,11 +8,12 @@ const heartbeat={service:"alvillas-os",version:expected,timestamp:new Date(now).
 const build={...heartbeat,environment:"preview",commitRef:"main",deploymentId:"first"};
 const checks=[{name:"database",status:"ok"},{name:"timezone_data",status:"ok",required:true},
   {name:"provider:email",status:"missing",required:false}];
+const noStore={headers:{"cache-control":"no-store"}};
 const ready={service:build,status:"ready",checks};
 function respond(endpoint:string,override:Record<string,()=>Response>={}){
   if(override[endpoint])return override[endpoint]();
-  if(endpoint==="/api/health")return Response.json({...heartbeat,status:"ok"});
-  if(endpoint==="/api/version")return Response.json(build);
+  if(endpoint==="/api/health")return Response.json({...heartbeat,status:"ok"},noStore);
+  if(endpoint==="/api/version")return Response.json(build,noStore);
   if(endpoint==="/api/readiness")return Response.json(ready,{headers:{"cache-control":"no-store"}});
   throw Error("Unexpected route");
 }
@@ -59,9 +60,9 @@ it("reports a single bounded alert with no response values, request authorizatio
 });
 it("fails if dependencies are missing, stale or inconsistent even on HTTP 200",async()=>{
   const request=requestWith({
-    "/api/version":()=>Response.json({...build,version:"b".repeat(40),commitRef:"other",deploymentId:"second"}),
+    "/api/version":()=>Response.json({...build,version:"b".repeat(40),commitRef:"other",deploymentId:"second"},noStore),
     "/api/readiness":()=>Response.json({...ready,checks:[checks[0],checks[0]]}),
-    "/api/health":()=>Response.json({...heartbeat,status:"ok",timestamp:new Date(now-5001).toISOString()})
+    "/api/health":()=>Response.json({...heartbeat,status:"ok",timestamp:new Date(now-5001).toISOString()},noStore)
   });
   const result=await monitorRelease({...input,alert:true},{request,now:clock,env:{}});
   expect(result.delivery).toBe("unavailable");
@@ -108,4 +109,14 @@ it("rejects a preview build served from the production origin",async()=>{
   const result=await monitorRelease({...input,target:"production"},{request,now:clock,env:{}});
   expect([...new Set(paths)]).toEqual(["https://the-alvillas-os-nadirlagnadi-6231s-projects.vercel.app"]);
   expect(result.checks.map(c=>c.findings)).toEqual([[],["environment"],["environment"]]);
+});
+
+it("rejects cacheable health and version responses even for a matching fresh deployment",async()=>{
+  const request=requestWith({
+    "/api/health":()=>Response.json({...heartbeat,status:"ok"},{headers:{"cache-control":"public, max-age=60"}}),
+    "/api/version":()=>Response.json(build)
+  });
+  const result=await monitorRelease(input,{request,now:clock,env:{}});
+  expect(result.healthy).toBe(false);
+  expect(result.checks.map(c=>c.findings)).toEqual([["cache"],["cache"],[]]);
 });
