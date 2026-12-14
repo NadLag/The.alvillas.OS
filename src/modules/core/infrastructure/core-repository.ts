@@ -696,34 +696,18 @@ export class CoreRepository {
   }
 
   async listProperties(): Promise<PropertyDirectoryEntry[]> {
-    const properties = await this.tx.property.findMany({
-      where: {
-        organizationId: this.organizationId,
-        archivedAt: null
-      },
-      orderBy: [{ city: "asc" }, { name: "asc" }],
-      take: 1000,
-      select: {
-        id: true,
-        name: true,
-        cityId: true,
-        regionId: true,
-        city: true,
-        propertyType: true,
-        status: true,
-        cityRef: { select: { id: true, name: true } }
-      }
-    });
-
-    return properties.map((property) => ({
-      id: property.id,
-      name: property.name,
-      cityId: property.cityId ?? property.cityRef?.id ?? "",
-      regionId: property.regionId,
-      city: property.cityRef?.name ?? property.city,
-      propertyType: property.propertyType,
-      status: property.status as PropertyDirectoryEntry["status"]
-    }));
+    // Keep the stored city for ordering and for properties without a linked city.
+    // The service still checks each row's property, city and region grants.
+    return this.tx.$queryRaw<PropertyDirectoryEntry[]>(Prisma.sql`
+      SELECT p.id, p.name, coalesce(p.city_id::text, '') AS "cityId",
+        p.region_id AS "regionId", coalesce(c.name, p.city) AS city,
+        p.property_type AS "propertyType", p.status
+      FROM property p
+      LEFT JOIN city c ON c.organization_id = p.organization_id AND c.id = p.city_id
+      WHERE p.organization_id = ${this.organizationId}::uuid AND p.archived_at IS NULL
+      ORDER BY p.city, p.name
+      LIMIT 1000
+    `);
   }
 
   async findProperty(propertyId: string): Promise<PropertySummary | null> {
