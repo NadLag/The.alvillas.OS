@@ -1,4 +1,4 @@
-name: English public mobile blocking diagnostics
+name: First-load trace for the English public homepage
 on:
   push:
     branches: [work/F-PRF-03-release-browser-dec13]
@@ -21,7 +21,7 @@ jobs:
         with:
           node-version: 22.23.3
           package-manager-cache: false
-      - name: Record three cold English traces for the failed mobile score
+      - name: Record renderer work during the first English mobile navigation
         shell: bash
         run: |
           set -euo pipefail
@@ -50,11 +50,11 @@ jobs:
           runner="$RUNNER_TEMP/browser/node_modules/lighthouse/cli/index.js"
           test "$(node "$runner" --version)" = "13.0.0"
           result=0
-          for sample in 1 2 3; do
+          for sample in 1; do
             export SAMPLE="$sample" locale=en
             check_release
             export PAGE="$STAGE/$locale" REPORT="$RUNNER_TEMP/public-$locale.json"
-            node "$runner" "$PAGE" --quiet --chrome-flags="--headless --disable-extensions --no-first-run" --only-categories=performance,accessibility,seo --output=json --output-path="$REPORT"
+            node "$runner" "$PAGE" --quiet --save-assets --chrome-flags="--headless --disable-extensions --no-first-run" --only-categories=performance,accessibility,seo --output=json --output-path="$REPORT"
             node --input-type=module <<'NODE' || result=1
           import assert from "node:assert/strict";
           import { readFileSync } from "node:fs";
@@ -67,6 +67,26 @@ jobs:
           const audits = report.audits;
           const {readPublicPerformance,mobileJavaScriptBytes,mobileWebVitalLimits}=await import('./scripts/check-public-performance.mjs');
           const sample=readPublicPerformance(report);
+          const {readdirSync}=await import("node:fs");
+          const files=readdirSync(process.env.RUNNER_TEMP).filter(f=>f.startsWith('public-en')&&f.endsWith('-0.trace.json'));
+          assert.equal(files.length,1);
+          const raw=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/'+files[0],"utf8"));
+          const trace=raw.traceEvents??raw;
+          const renderers=new Set(trace.filter(e=>e.name==="thread_name"&&e.args?.name==='CrRendererMain').map(e=>e.pid+":"+e.tid));
+          const events=trace.filter(e=>renderers.has(e.pid+":"+e.tid)&&e.ph==='X'&&e.dur>0);
+          const tasksOf=es=>es.filter(e=>e.name==="RunTask").sort((a,b)=>b.dur-a.dur);
+          const longest=tasksOf(events).slice(0,8);
+          const ms=v=>Math.round(v/100)/10;
+          const taskSummary=longest.map(t=>{
+            const costs={};
+            for(const e of events){
+              if(e.pid!==t.pid||e.tid!==t.tid||e.name==="RunTask"||e.ts<t.ts||e.ts+e.dur>t.ts+t.dur||!/^[a-zA-Z0-9:. _-]{2,64}$/.test(e.name))continue;
+              costs[e.name]=(costs[e.name]??0)+e.dur;
+            }
+            return {wall:ms(t.dur),cpu:t.tdur==null?null:ms(t.tdur),nested:Object.entries(costs).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,v])=>[k,ms(v)])}
+          });
+          console.log(JSON.stringify({rendererThreads:renderers.size,traceTasks:tasksOf(events).length,benchmark:report.environment.benchmarkIndex,taskSummary}));
+          assert(longest.length>0);
           const classify = url=>{
             if(!url)return "unattributed";
             try{
