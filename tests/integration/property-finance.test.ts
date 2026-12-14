@@ -502,8 +502,8 @@ describe("actual property-attributed finance and immutable mortgage history",()=
    const connection = new URL(restrictedUrl);
    connection.searchParams.set("connection_limit", "1");
    const client = new PrismaClient({ datasourceUrl: connection.toString() });
-   const state = (tx: TenantTransaction) => tx.$queryRaw<{ pid: number; jit: string; tenant: string }[]>
-     `SELECT pg_backend_pid() AS pid, current_setting('jit') AS jit, current_setting('app.current_organization_id') AS tenant`;
+   const state = (tx: TenantTransaction) => tx.$queryRaw<{ pid: number; jit: string; tenant: string }[]>`
+     SELECT pg_backend_pid() AS pid, current_setting('jit') AS jit, current_setting('app.current_organization_id') AS tenant`;
    try {
      // Set the starting value only on this disposable, single-connection pool.
      await client.$executeRaw`SET jit = on`;
