@@ -1,4 +1,4 @@
-name: Staged keyboard and mobile Web Vitals
+name: Staged Lighthouse and mobile Web Vitals
 on:
   push:
     branches: [work/F-PRF-03-release-browser-dec13]
@@ -35,8 +35,8 @@ jobs:
           test "$(git rev-parse HEAD:scripts/check-public-performance.mjs)" = "ca54d8331cbef3978550278e816a8f896ad44423"
           test "$(git rev-parse HEAD:scripts/load/guest-mobile-profile.json)" = "69aa662bc8262a27bbf623163eea0a70e4f216c5"
           export STAGE='https://the-alvillas-os-staging.vercel.app'
-          export REVISION='bc2d274dca8a7ed8651fa2f402edd89bd4f265de'
-          export DEPLOYMENT='dpl_4EfnSBMzrsH3GTP3Btyd29eteRfR'
+          export REVISION='6531f68856da2ad0eed1e290b392a9ada77dd539'
+          export DEPLOYMENT='dpl_5Qkr2JiDNELsUkGaDUcnQqcNhJs8'
           check_release(){
             node --input-type=module <<'NODE'
           import assert from "node:assert/strict";
@@ -55,10 +55,104 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           node node_modules/playwright/cli.js install --only-shell chromium
           check_release
+          google-chrome --version
+          npm install --prefix "$RUNNER_TEMP/browser" --no-fund --no-audit --ignore-scripts --save-exact lighthouse@13.0.0
+          runner="$RUNNER_TEMP/browser/node_modules/lighthouse/cli/index.js"
+          test "$(node "$runner" --version)" = "13.0.0"
+          # Verify the installed runtime without opening Chrome, any profile or any website content.
+          # Record disk counters for the first and subsequent processes. No report may be dropped.
+          test -x /usr/bin/time
+          test -x /opt/google/chrome/chrome
+          sha256sum /opt/google/chrome/chrome /opt/google/chrome/icudtl.dat /opt/google/chrome/*.pak > "$RUNNER_TEMP/installed.sha256"
+          cut -d ' ' -f 1 "$RUNNER_TEMP/installed.sha256"
+          # Observe a fixed baseline after package installation. No browser launch,
+          # site request or selective discard based on the host measurements.
+          python3 -u - <<'PY' &
+          import pathlib, time, json, os
+          def sample():
+              cpu = [int(v) for v in pathlib.Path('/proc/stat').read_text().splitlines()[0].split()[1:9]]
+              pressure = {k:int(pathlib.Path('/proc/pressure/'+k).read_text().splitlines()[0].split('total=')[-1]) for k in ('cpu','io','memory')}
+              pressure['idle'] = cpu[3]
+              pressure['total'] = sum(cpu)
+              return pressure
+          first = sample()
+          for n in range(1,240):
+              time.sleep(1)
+              now=sample()
+              delta={k:now[k]-first[k] for k in first}
+              print(json.dumps({'hostSecond':n,'busy':round(100*(1-delta['idle']/max(1,delta['total'])),2),'pressureMs':{k:round(delta[k]/1000,1) for k in ('cpu','io','memory')}}))
+              first=now
+          PY
+          sampler=$!
+          trap 'kill "$sampler" 2>/dev/null || true' EXIT
+          sleep 25
+          result=0
+          for code in en fr ar; do
+            export SAMPLE="$code" locale="$code"
+            check_release
+            export PAGE="$STAGE/$locale" REPORT="$RUNNER_TEMP/public-$locale.json"
+            echo "Cold navigation $locale"
+            /usr/bin/time -f "lighthouse $locale major-faults=%F minor-faults=%R inputs=%I outputs=%O user=%U system=%S" node "$runner" "$PAGE" --quiet --save-assets --chrome-flags="--headless --disable-extensions --no-first-run" --only-categories=performance,accessibility,seo --output=json --output-path="$REPORT"
+            node --input-type=module <<'NODE' || result=1
+          import assert from "node:assert/strict";
+          import { readFileSync } from "node:fs";
+          const report = JSON.parse(readFileSync(process.env.REPORT, "utf8"));
+          assert(!report.runtimeError);
+          assert.equal(report.lighthouseVersion, "13.0.0");
+          assert.equal(report.configSettings.formFactor, "mobile");
+          assert.equal(report.configSettings.throttlingMethod, "simulate");
+          assert.equal(report.finalDisplayedUrl, process.env.PAGE);
+          const audits = report.audits;
+          const {readPublicPerformance,mobileJavaScriptBytes,mobileWebVitalLimits}=await import('./scripts/check-public-performance.mjs');
+          const sample=readPublicPerformance(report);
+          const {readdirSync}=await import("node:fs");
+          const files=readdirSync(process.env.RUNNER_TEMP).filter(f=>f.startsWith('public-'+process.env.locale)&&f.endsWith('-0.trace.json'));
+          assert.equal(files.length,1);
+          const raw=JSON.parse(readFileSync(process.env.RUNNER_TEMP+'/'+files[0],"utf8"));
+          const trace=raw.traceEvents??raw;
+          const renderers=new Set(trace.filter(e=>e.name==="thread_name"&&e.args?.name==='CrRendererMain').map(e=>e.pid+":"+e.tid));
+          const events=trace.filter(e=>renderers.has(e.pid+":"+e.tid)&&e.ph==='X'&&e.dur>0);
+          const tasksOf=es=>es.filter(e=>e.name==="RunTask").sort((a,b)=>b.dur-a.dur);
+          const longest=tasksOf(events).slice(0,8);
+          const ms=v=>Math.round(v/100)/10;
+          const taskSummary=longest.map(t=>{
+            const costs={};
+            for(const e of events){
+              if(e.pid!==t.pid||e.tid!==t.tid||e.name==="RunTask"||e.ts<t.ts||e.ts+e.dur>t.ts+t.dur||!/^[a-zA-Z0-9:. _-]{2,64}$/.test(e.name))continue;
+              costs[e.name]=(costs[e.name]??0)+e.dur;
+            }
+            return {wall:ms(t.dur),cpu:t.tdur==null?null:ms(t.tdur),nested:Object.entries(costs).sort((a,b)=>b[1]-a[1]).slice(0,5).map(([k,v])=>[k,ms(v)])}
+          });
+          console.log(JSON.stringify({rendererThreads:renderers.size,traceTasks:tasksOf(events).length,benchmark:report.environment.benchmarkIndex,taskSummary}));
+          assert(longest.length>0);
+          const classify = url=>{
+            if(!url)return "unattributed";
+            try{
+              const parsed=new URL(url);
+              if(parsed.origin!==process.env.STAGE)return "non-site";
+              return parsed.pathname.startsWith("/_next/static/")?parsed.pathname:"page";
+            }catch{return "unattributed"}
+          };
+          const tasks=audits["long-tasks"].details.items.map(({duration,startTime,url})=>[duration,startTime,classify(url)]).sort((a,b)=>b[0]-a[0]).slice(0,8);
+          const scripts=audits["bootup-time"].details.items.map(({url,total,scripting,scriptParseCompile})=>[Math.round(total),classify(url),scripting,scriptParseCompile]).sort((a,b)=>b[0]-a[0]).slice(0,8);
+          const groups=audits["mainthread-work-breakdown"].details.items.map(({group,duration})=>[group,Math.round(duration)]);
+          console.log(JSON.stringify({sample:process.env.SAMPLE,js:sample.scriptBytes,tasks,scripts,groups}));
+          assert(sample.mobile&&sample.locale===process.env.locale&&sample.origin===process.env.STAGE&&sample.scriptBytes>0&&sample.scriptBytes<=mobileJavaScriptBytes);
+          assert(sample.largestPaint>=0&&sample.largestPaint<mobileWebVitalLimits.LCP&&sample.layoutShift>=0&&sample.layoutShift<mobileWebVitalLimits.CLS);
+          const metrics = Object.fromEntries(["largest-contentful-paint","total-blocking-time","cumulative-layout-shift","first-contentful-paint"].map(k=>[k,audits[k].numericValue]));
+          const scores = Object.fromEntries(["performance","accessibility","seo"].map(k=>[k,report.categories[k].score]));
+          const resources = audits["network-requests"].details.items;
+          const thirdParty = resources.filter(r => r.url.startsWith("http") && new URL(r.url).origin !== process.env.STAGE);
+          console.log(JSON.stringify({page: process.env.PAGE, version:report.lighthouseVersion, scores, metrics, thirdParty: thirdParty.length, bytes: resources.reduce((n,r)=>n+r.transferSize,0)}));
+          for(const [key, score] of Object.entries(scores)) assert(Number.isFinite(score) && score >= 0.90, key);
+          NODE
+          done
+          check_release
+          sha256sum --check --strict "$RUNNER_TEMP/installed.sha256"
+          node scripts/check-public-performance.mjs "$RUNNER_TEMP/public-en.json" "$RUNNER_TEMP/public-fr.json" "$RUNNER_TEMP/public-ar.json" || result=1
           export RECEIPT="$RUNNER_TEMP/interactions.json"
           node --import tsx scripts/load/measure-website-performance.ts --revision "$REVISION" --deployment "$DEPLOYMENT" --output "$RECEIPT"
           check_release
-          result=0
           node --input-type=module <<'NODE' || result=1
           import assert from "node:assert/strict";
           import { readFileSync } from "node:fs";
@@ -83,4 +177,6 @@ jobs:
             assert(row.metrics.LCP>0&&row.initialNextJavaScript.requests>0&&row.initialNextJavaScript.transferBytes>0&&row.initialNextJavaScript.transferBytes<=mobileJavaScriptBytes);
           }
           NODE
+          node scripts/load/check-web-performance.mjs --surface website --revision "$REVISION" --deployment "$DEPLOYMENT" --javascript-budget-bytes 200000 --website-interactions "$RECEIPT" "$RUNNER_TEMP/public-en.json" "$RUNNER_TEMP/public-fr.json" "$RUNNER_TEMP/public-ar.json" || result=1
+          check_release
           exit "$result"
