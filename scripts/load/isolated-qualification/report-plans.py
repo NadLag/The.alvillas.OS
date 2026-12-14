@@ -24,15 +24,16 @@ sql = extract(pathlib.Path(path).read_text(encoding='utf-8'))
 tenant = "018f0a0b-0000-7000-9000-000000000001"
 assert os.environ["PGHOST"] == "127.0.0.1" and os.environ["PGPORT"] == "55550"
 assert os.environ["PGDATABASE"] == "alvillas_load_hosted_qa_dec11"
-assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "7184a7cba271f6eab7f8208000a1963b82693db5"
+assert os.environ["ALVILLAS_LOAD_EXPECTED_SHA"] == "00291e6d2ad305a34260eac60fa8ec80a76ec8b1"
 assert 'company_posting_day' in sql and 'bounds AS NOT MATERIALIZED' in sql
 types=','.join(['','uuid','timestamptz','timestamptz','text'][i] for i in parameters)
 args=','.join(['',f"'{tenant}'","'2026-10-31 23:00:00+00'","'2026-11-30 23:00:00+00'","'MAD'"][i] for i in parameters)
-def explain(mode, relation="company_posting_day"):
+def explain(mode, relation="company_posting_day", jit="off"):
     command = f"""
     BEGIN READ ONLY;
     SET LOCAL ROLE alvillas_ops_tests;
     SET LOCAL statement_timeout = '120s';
+    SET LOCAL jit = {jit};
     SET LOCAL plan_cache_mode = force_{mode}_plan;
     SET LOCAL app.current_organization_id = '{tenant}';
     PREPARE posting_report({types}) AS {sql};
@@ -50,14 +51,14 @@ def explain(mode, relation="company_posting_day"):
             yield from nodes(child)
     tree=list(nodes(root))
     assert any(node.get("Relation Name")==relation for node in tree)
-    return {"mode":mode,"jitMs":data.get("JIT",{}).get("Timing",{}).get("Total",0),
+    return {"mode":mode,"jit":jit,"jitMs":data.get("JIT",{}).get("Timing",{}).get("Total",0),
             "compiledFunctions":data.get("JIT",{}).get("Functions",0),"planCost":root["Total Cost"],
             "executionMs":data["Execution Time"],"planningMs":data["Planning Time"],"rows":root["Actual Rows"],"nodes":tree}
 
 custom=explain("custom")
 generic=explain("generic")
 assert custom["rows"] == generic["rows"] and custom["rows"] > 0
-print(json.dumps({"application":os.environ["ALVILLAS_LOAD_EXPECTED_SHA"],"querySha256":hashlib.sha256(sql.encode()).hexdigest(),"plans":[custom,generic]}))
+print(json.dumps({"application":os.environ["ALVILLAS_LOAD_EXPECTED_SHA"],"querySha256":hashlib.sha256(sql.encode()).hexdigest(),"plans":[custom,generic],"comparison":[explain(mode,jit="on") for mode in ("custom","generic")]}))
 
 
 def nights(text):
@@ -78,4 +79,4 @@ generic=explain("generic","reservation")
 assert custom["rows"] == generic["rows"] == 500
 destination = pathlib.Path(os.environ["RUNNER_TEMP"])/'alvillas-capacity-evidence'/'portfolio-night-plans.json'
 with destination.open("x") as output:
-    json.dump({"application":os.environ["ALVILLAS_LOAD_EXPECTED_SHA"],"querySha256":hashlib.sha256(sql.encode()).hexdigest(),"plans":[custom,generic]},output)
+    json.dump({"application":os.environ["ALVILLAS_LOAD_EXPECTED_SHA"],"querySha256":hashlib.sha256(sql.encode()).hexdigest(),"plans":[custom,generic],"comparison":[explain(mode,"reservation",jit="on") for mode in ("custom","generic")]},output)

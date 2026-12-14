@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
-      ALVILLAS_LOAD_EXPECTED_SHA: 7184a7cba271f6eab7f8208000a1963b82693db5
+      ALVILLAS_LOAD_EXPECTED_SHA: 00291e6d2ad305a34260eac60fa8ec80a76ec8b1
       ALVILLAS_LOAD_PROJECTION_MIGRATION: 20261211191700_company_posting_daily_projection
     steps:
       - uses: actions/checkout@v4

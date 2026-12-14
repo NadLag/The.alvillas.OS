@@ -13,7 +13,7 @@ capacity_reserve=4600
 profile=500
 mode="$1"
 [[ "$mode" == generate || "$mode" == extend || "$mode" == qualify ]]
-test "$ALVILLAS_LOAD_EXPECTED_SHA" = "7184a7cba271f6eab7f8208000a1963b82693db5"
+test "$ALVILLAS_LOAD_EXPECTED_SHA" = "00291e6d2ad305a34260eac60fa8ec80a76ec8b1"
 test "$ALVILLAS_LOAD_PROJECTION_MIGRATION" = "20261211191700_company_posting_daily_projection"
 checkpoint="$RUNNER_TEMP/alvillas-demo"
 
@@ -301,6 +301,14 @@ try { await provisionIntegrationRole(db, 'alvillas_ops_tests'); }
 finally { await db.$disconnect(); }
 NODE
 runtime="postgresql://alvillas_ops_tests:alvillas_ops_tests@127.0.0.1:55550/$database?schema=public"
+# Only the synthetic application role gets this planner setting. The migration,
+# constraints and volume checks already finished on the original server defaults.
+test "$PGHOST" = '127.0.0.1' && test "$PGPORT" = '55550' || exit 60
+test "$PGDATABASE" = 'alvillas_load_hosted_qa_dec11'
+psql -XqAtw -v ON_ERROR_STOP=1 -c 'ALTER ROLE alvillas_ops_tests IN DATABASE alvillas_load_hosted_qa_dec11 SET jit TO off'
+psql -XqAtw --dbname="${runtime%%\?*}" -v ON_ERROR_STOP=1 -c "SELECT current_setting('jit'), current_setting('row_security'), current_user, current_database();" > "$evidence/workload-planner.txt"
+grep -Fxq 'off|on|alvillas_ops_tests|alvillas_load_hosted_qa_dec11' "$evidence/workload-planner.txt"
+awk -F: '/^model name/ {print $2; exit}' /proc/cpuinfo > "$evidence/processor.txt"
 DATABASE_URL="$runtime" DIRECT_DATABASE_URL="$runtime" NODE_ENV=production \
   node "$rehearsal/serve.cjs" "$evidence/worker-counts.json" > "$evidence/runtime.log" 2>&1 &
 app_pid=$!
