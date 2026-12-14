@@ -18,9 +18,9 @@ concurrency:
 jobs:
   synthetic-capacity:
     runs-on: ubuntu-24.04
-    timeout-minutes: 355
+    timeout-minutes: 360
     env:
-      ALVILLAS_LOAD_EXPECTED_SHA: 885e903ef8a8dd9ab8e88dab10ead88d13ce1f9b
+      ALVILLAS_LOAD_EXPECTED_SHA: 0cac22d9e4ff19374149a6a269bbf743c91ffe1e
       ALVILLAS_LOAD_PROJECTION_MIGRATION: 20261211191700_company_posting_daily_projection
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +51,8 @@ jobs:
           grep -Eq '^Loaded 60 of 60 months, [1-9][0-9]* logical PostgreSQL bytes$' "$directory/history-progress.txt"
           echo "ALVILLAS_FIXTURE_SHA=$(sha256sum "$directory/demo.dump" | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Run the exact application with the authenticated isolated profile
+        # Leave time to retain the original evidence if the runner exhausts its allocation.
+        timeout-minutes: 350
         run: bash rehearsal/scripts/load/isolated-qualification/run.sh qualify
       - name: Retain workload counts, timings and the exact revision
         if: always()

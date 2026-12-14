@@ -13,14 +13,18 @@ capacity_reserve=4600
 profile=500
 mode="$1"
 [[ "$mode" == generate || "$mode" == extend || "$mode" == qualify ]]
-test "$ALVILLAS_LOAD_EXPECTED_SHA" = "885e903ef8a8dd9ab8e88dab10ead88d13ce1f9b"
+test "$ALVILLAS_LOAD_EXPECTED_SHA" = "0cac22d9e4ff19374149a6a269bbf743c91ffe1e"
 test "$ALVILLAS_LOAD_PROJECTION_MIGRATION" = "20261211191700_company_posting_daily_projection"
 checkpoint="$RUNNER_TEMP/alvillas-demo"
 
 observer_pid=
 app_pid=
 database_started=false
-phase=capacity
+report_phase() {
+  phase="$1"
+  printf '%ss %s\n' "$SECONDS" "$phase" | tee -a "$evidence/phase-timings.txt"
+}
+report_phase capacity
 
 cleanup() {
   if [[ -n "$observer_pid" ]]; then kill "$observer_pid" 2>/dev/null || true; fi
@@ -79,7 +83,7 @@ printf '::add-mask::%s\n' "$PGPASSWORD" "$AUTH_SECRET" "$ENCRYPTION_KEYS"
 export PGPASSWORD AUTH_SECRET ENCRYPTION_KEYS
 export PGHOST=127.0.0.1 PGPORT=55550 PGUSER=postgres PGDATABASE="$database"
 
-phase=postgresql
+report_phase postgresql
 docker run --rm --detach --name "$container" --network host \
   --env "POSTGRES_PASSWORD=$PGPASSWORD" --env "POSTGRES_DB=$database" \
   --mount "type=bind,src=$mount_path/postgres,dst=/var/lib/postgresql/data" \
@@ -107,7 +111,7 @@ restore_demo() {
 }
 
 cd "$application"
-phase=dependencies
+report_phase dependencies
 npm ci --no-audit --no-fund > "$evidence/install.log" 2>&1
 node node_modules/prisma/build/index.js generate > "$evidence/prisma-generation.log" 2>&1
 export DATABASE_URL="postgresql://postgres:$PGPASSWORD@127.0.0.1:55550/$database?schema=public"
@@ -135,7 +139,7 @@ else
   node node_modules/prisma/build/index.js migrate deploy > "$evidence/migrations.log" 2>&1
 fi
 else
-  phase=verified-restore
+  report_phase verified-restore
   [[ "$ALVILLAS_FIXTURE_SHA" =~ ^[a-f0-9]{64}$ ]]
   printf '%s  %s\n' "$ALVILLAS_FIXTURE_SHA" "$checkpoint/demo.dump" | sha256sum --check --strict
   restore_demo "$database" < "$checkpoint/demo.dump"
@@ -150,7 +154,7 @@ balance_scope=$(psql -XqAtw -c "SELECT position('organization_id = checked_organ
 test "$balance_scope" = t
 printf 'The tenant-and-journal predicate is active before fixture loading.\n' > "$evidence/journal-balance-scope.txt"
 if [[ "$mode" == generate ]]; then
-  phase=bootstrap
+  report_phase bootstrap
 mkdir -p .tmp
 node --input-type=module <<'NODE'
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -160,7 +164,7 @@ if (original === scoped) throw new Error('The existing fictional bootstrap seed 
 writeFileSync('.tmp/hosted-load-bootstrap.ts', scoped, { flag: 'wx' });
 NODE
 node --import tsx .tmp/hosted-load-bootstrap.ts > "$evidence/bootstrap.log" 2>&1
-  phase=checkpoint-rehearsal
+  report_phase checkpoint-rehearsal
   probe=alvillas_demo_roundtrip
   docker exec -u postgres "$container" createdb --port="$PGPORT" --no-password "$probe"
   dump_demo | restore_demo "$probe"
@@ -185,7 +189,7 @@ tar -xzf "$RUNNER_TEMP/k6-v2.4.0-linux-amd64.tar.gz" -C "$RUNNER_TEMP"
 export ALVILLAS_LOAD_K6="$RUNNER_TEMP/k6-v2.4.0-linux-amd64/k6"
 
 export NODE_OPTIONS=--max-old-space-size=6144
-phase=production-build
+report_phase production-build
 node --import tsx scripts/build-field-worker.ts > "$evidence/worker-build.log" 2>&1
 plan=$(node scripts/prepare-build-typecheck.mjs)
 export ALVILLAS_BUILD_TSCONFIG
@@ -221,7 +225,7 @@ cp .next/BUILD_ID "$evidence/build-id.txt"
   end=59
 fi
 
-phase=fixture-history
+report_phase fixture-history
 load_months() {
   local first="$1" last="$2"
   if ! psql -Xw --set first_month="$first" --set last_month="$last" \
@@ -238,7 +242,7 @@ for ((first=begin; first<=end; first+=5)); do
   printf 'Loaded %s of 60 months, %s logical PostgreSQL bytes\n' "$((last+1))" "$bytes" | tee -a "$evidence/history-progress.txt"
 done
 if [[ "$mode" == generate || "$mode" == extend ]]; then
-  phase=export-demo-only
+  report_phase export-demo-only
   proof_sql="$rehearsal/checkpoint.sql"
   if [[ "$mode" == extend ]]; then
     proof_sql="$rehearsal/checkpoint-full.sql"
@@ -256,18 +260,28 @@ if [[ "$mode" == generate || "$mode" == extend ]]; then
   exit 0
 fi
 if [[ -n "$projection_migration" ]]; then
-  phase=populated-projection-migration
+  # PostgreSQL 17 logical backups omit the optimizer's column statistics.
+  # Gather them before the unchanged production migration reads the populated journals.
+  report_phase restored-planner-statistics
+  psql -XqAtw -v ON_ERROR_STOP=1 -c 'ANALYZE organization, financial_transaction, posting, ledger_account'
+  psql -XqAtw -v ON_ERROR_STOP=1 -c "SELECT relname, n_live_tup, last_analyze IS NOT NULL FROM pg_stat_user_tables WHERE relname IN ('financial_transaction','posting') ORDER BY relname" > "$evidence/restored-statistics.txt"
+  test "$(grep -Ec '^(posting|financial_transaction)\|[1-9][0-9]*\|t$' "$evidence/restored-statistics.txt")" = 2
+  report_phase populated-projection-migration
   snapshot_sql="SELECT relname, pg_relation_filenode(oid) FROM pg_class WHERE oid IN ('posting'::regclass, 'financial_transaction'::regclass, 'audit_log'::regclass) ORDER BY relname"
   psql -XqAtw -c "$snapshot_sql" > "$evidence/original-relations-before.txt"
   node node_modules/prisma/build/index.js migrate deploy > "$evidence/projection-migration.log" 2>&1
   psql -XqAtw -c "$snapshot_sql" > "$evidence/original-relations-after.txt"
   cmp "$evidence/original-relations-before.txt" "$evidence/original-relations-after.txt"
+  psql -XqAtw -v ON_ERROR_STOP=1 -c "SELECT count(*) FILTER (WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL), count(*) FILTER (WHERE finished_at IS NULL AND rolled_back_at IS NULL) FROM _prisma_migrations" > "$evidence/applied-migrations.txt"
+  test "$(cat "$evidence/applied-migrations.txt")" = '353|0'
+  report_phase verify-projection
   psql -XqAtw -c "SELECT count(*) FROM company_posting_day" > "$evidence/projection-row-count.txt"
   test "$(cat "$evidence/projection-row-count.txt")" -gt 0
 fi
-psql -XqAtw -c 'ANALYZE'
+report_phase analyze-restored-application
+psql -XqAtw -v ON_ERROR_STOP=1 -c 'ANALYZE'
 
-phase=native-service-ledger
+report_phase native-service-ledger
 cp "$rehearsal/native-service-capacity.test.ts" "$rehearsal/native-service-capacity.config.ts" .tmp/
 node node_modules/vitest/vitest.mjs run --config .tmp/native-service-capacity.config.ts --maxWorkers 1 \
   > "$evidence/native-service-ledger.txt" 2>&1
@@ -282,10 +296,10 @@ NODE
 export ALVILLAS_LOAD_PROFILE="$profile" ALVILLAS_LOAD_THROUGH_ON=2026-11-30
 export ALVILLAS_LOAD_ORGANIZATION_ID=018f0a0b-0000-7000-9000-000000000001
 export ALVILLAS_LOAD_DB_URL="$DATABASE_URL"
-phase=volume-verification
+report_phase volume-verification
 node --import tsx scripts/load/verify-dataset.ts > "$evidence/volume.attestation.json"
 
-phase=authentication-and-workload
+report_phase authentication-and-workload
 node --import tsx --input-type=module <<'NODE'
 import { PrismaClient } from '@prisma/client';
 import { provisionIntegrationRole } from './tests/integration/support/database-role.ts';
@@ -308,16 +322,17 @@ psql -XqAtw -v ON_ERROR_STOP=1 -c 'CREATE EXTENSION pg_stat_statements; SELECT p
 python3 "$rehearsal/cpu.py" &
 observer_pid=$!
 workload_status=0
+report_phase authenticated-measurement
 node --import tsx .tmp/hosted-load-authenticated.ts "$evidence/volume.attestation.json" "$evidence/authenticated-summary.json" | tee "$evidence/authenticated.log" || workload_status=$?
 
 # Measure only after the timed application workload so EXPLAIN cannot warm its cache.
-phase=workload-diagnostics
+report_phase workload-diagnostics
 kill "$observer_pid" 2>/dev/null || true
 wait "$observer_pid" || true
 observer_pid=
 psql -XqAtw --file "$rehearsal/statement-costs.sql" > "$evidence/statement-costs.json"
 df -h "$RUNNER_TEMP" > "$evidence/storage-after.txt"
-phase=report-plans
+report_phase report-plans
 python3 "$rehearsal/report-plans.py" > "$evidence/company-posting-plans.json"
 if ((workload_status)); then
   printf 'The authenticated workload failed with status %s. Query plans were retained.\n' "$workload_status" > "$evidence/failure.txt"
