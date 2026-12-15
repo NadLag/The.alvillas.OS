@@ -1,0 +1,9 @@
+# ADR 0332. Bind private object snapshots to portable database exports
+
+F-FND-15 and F-DRC-01 through F-DRC-04 require both database and object recovery. A bucket copy has no matching transaction cutoff by itself. A managed database history window can also expire or become inaccessible when a quota is exhausted.
+
+Reuse the private object recovery command and require a dedicated rclone crypt destination for paired exports. Under a write barrier take a direct PostgreSQL custom archive, reserve space, verify the copied objects, download the archive and compare SHA-256. Publish an encrypted receipt last and advance the protected monitor pointer only after verification. The receipt binds the database source, bucket, object capture, database digest and timestamps. Use the earlier timestamp for age. Restore only into a fresh loopback database and empty isolated storage. Reject alternate database service routing, unexpected identities and shared logical bucket names. Never discard owners or grants during restoration.
+
+The backup administrator controls the trusted runner, source credentials and remote configuration. Isolation of the physical target, off-account key custody, write barriers, retention locks, a watchdog and the continuous object version path are deployment responsibilities. Counts and timing cannot prove all of them. The [procedure](../runbooks/paired-recovery.md) keeps those checks explicit. Full exports on every dispatch tick would consume storage and transfer quotas. Keep managed PITR and do not enable a schedule that cannot meet both recovery and cost requirements.
+
+Rollback consists of disabling the new runner and returning to the previous managed and object procedures. Retain all previous snapshots, keys, receipts and financial history. No database change or production operation is implied.

@@ -7,6 +7,8 @@ const freeExecutions = 50_000;
 const { values } = parseArgs({ options: {
   "events-per-property-per-day": { type: "string", default: "1" },
   "feed-wake-fraction": { type: "string", default: "1" },
+  "calendar-wake-fraction": { type: "string", default: "0" },
+  "other-executions": { type: "string", default: "0" },
   "observed-staging": { type: "boolean", default: false }
 } });
 const parseAssumption = (value, upperBound = Infinity) => {
@@ -18,6 +20,9 @@ const parseAssumption = (value, upperBound = Infinity) => {
 };
 const eventRate = parseAssumption(values["events-per-property-per-day"]);
 const feedWakeFraction = parseAssumption(values["feed-wake-fraction"], 1);
+const calendarWakeFraction = parseAssumption(values["calendar-wake-fraction"], 1);
+const otherExecutions = parseAssumption(values["other-executions"]);
+if (!Number.isSafeInteger(otherExecutions)) throw new Error("Other executions must be an exact integer");
 
 // One active hosted environment and one company tenant. Run the Dev Server
 // locally for development and testing. A second hosted schedule adds its own cost.
@@ -35,13 +40,15 @@ const expected = (properties, days) => {
   const events = Math.ceil(properties * days * eventRate);
   if (!Number.isSafeInteger(events * 11)) throw new Error("The event estimate exceeds the exact integer range");
   const drainSteps = Math.min(dispatchTicks, Math.ceil(events / 5));
-  const variable = feedSteps + drainSteps + Math.ceil(events * 11 / 5);
-  const monthly = scheduled + variable;
+  const variable = feedSteps + Math.ceil(dispatchTicks * calendarWakeFraction) + drainSteps + Math.ceil(events * 11 / 5);
+  const monthly = scheduled + variable + otherExecutions;
+  if (!Number.isSafeInteger(monthly)) throw new Error("Monthly executions exceed the exact integer range");
   return { days, properties, scheduled, variable, monthly, freeHeadroom: freeExecutions - monthly };
 };
 
-const properties = [10, 50, 100, 500];
-console.log({ eventsPerPropertyPerDay: eventRate, fractionOfRecoveryTicksWithFeeds: feedWakeFraction });
+const properties = [2, 10, 50, 100, 500];
+console.log({ eventsPerPropertyPerDay: eventRate, fractionOfRecoveryTicksWithFeeds: feedWakeFraction,
+  fractionOfRecoveryTicksWithCalendarRefresh: calendarWakeFraction, otherExecutions });
 console.table([30, 31].flatMap(days => properties.map(count => expected(count, days))));
 
 if (values["observed-staging"]) {
