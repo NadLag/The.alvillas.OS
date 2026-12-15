@@ -24,6 +24,27 @@ const configuration = z.object({
 });
 type Settings = z.infer<typeof configuration>;
 
+// A protected copy of the schedule lives outside the bucket. Expired holds
+// need a decision by the custodian. They never authorize deletion here.
+const retentionPolicy = z.object({
+  version: z.literal(1), source: digest, primaryBucket: bucketName,
+  copies: z.array(z.object({
+    snapshot: z.uuid(), receiptSha256: digest,
+    retainUntil: z.union([z.iso.datetime(), z.literal("hold")])
+  }).strict()).min(1)
+}).strict();
+
+export function retentionChecks(value: unknown, settings: Settings, now: number) {
+  const policy = retentionPolicy.parse(value);
+  if (policy.source !== settings.ALVILLAS_BACKUP_SOURCE || policy.primaryBucket !== settings.ALVILLAS_STORAGE_PRIMARY_BUCKET ||
+      new Set(policy.copies.map(copy => copy.snapshot.toLowerCase())).size !== policy.copies.length) {
+    throw new Error("Unexpected retention scope");
+  }
+  return policy.copies.map(copy => ({
+    ...copy, reviewDue: copy.retainUntil !== "hold" && Date.parse(copy.retainUntil) <= now
+  }));
+}
+
 export function verifyPair(value: unknown, settings: Settings, snapshot: string, now: number) {
   const pair = receiptSchema.parse(value);
   const start = Date.parse(pair.databaseStartedAt);
@@ -120,12 +141,26 @@ async function restore(pair: Pair, settings: Settings, scratch: string, prefix: 
   return database;
 }
 
+async function inspectSnapshot(root: string, snapshot: string, settings: Settings, pinnedDigest?: string) {
+  const prefix = root + "/snapshots/" + snapshot;
+  const receipt = await rclone(["cat", prefix + "/pair.json", "--count", "8193"]);
+  const receiptSha256 = createHash("sha256").update(receipt).digest("hex");
+  if (pinnedDigest && receiptSha256 !== pinnedDigest) throw new Error("Changed receipt");
+  const { pair } = verifyPair(JSON.parse(receipt) as unknown, settings, snapshot, Date.now());
+  const objects = await size(prefix + "/objects", rclone);
+  const db = await size(prefix + "/database.dump", rclone);
+  if (objects.count !== pair.objects || objects.bytes !== pair.objectBytes ||
+      db.count !== 1 || db.bytes !== pair.databaseBytes) throw new Error("Incomplete capture");
+  return { pair, receiptSha256 };
+}
+
 async function main() {
   const [mode, argument, ...extra] = process.argv.slice(2);
   const state = process.env.ALVILLAS_BACKUP_STATE;
   if (state && !isAbsolute(state)) throw new Error("Absolute state path required");
   const id = mode === "monitor" && !argument && state ? (await readFile(state, "utf8")).trim() : argument;
-  if (!["capture", "monitor", "restore"].includes(mode) || extra.length || (mode === "capture" ? id !== undefined : !id) ||
+  if (!["capture", "monitor", "restore", "retention"].includes(mode) || extra.length ||
+      (mode === "capture" || mode === "retention" ? id !== undefined : !id) ||
       process.env.PGSERVICE || process.env.PGHOSTADDR || process.env.PGOPTIONS ||
       Object.keys(process.env).some(key => key.toUpperCase().startsWith("RCLONE_CONFIG_") && key !== "RCLONE_CONFIG_PASS")) throw new Error("Invalid execution environment");
   const settings = configuration.parse(process.env);
@@ -134,18 +169,23 @@ async function main() {
   if (!remotes.some(remote => remote.name === "alvillas-backup" && remote.type === "crypt")) throw new Error("Encrypted remote required");
   const snapshot = z.uuid().parse(id ?? randomUUID());
   const root = "alvillas-backup:" + settings.ALVILLAS_STORAGE_BACKUP_BUCKET;
+  if (mode === "retention") {
+    const file = process.env.ALVILLAS_BACKUP_RETENTION_FILE;
+    if (!file || !isAbsolute(file)) throw new Error("Protected retention policy required");
+    const checks = retentionChecks(JSON.parse(await readFile(file, "utf8")) as unknown, settings, Date.now());
+    for (const copy of checks) await inspectSnapshot(root, copy.snapshot, settings, copy.receiptSha256);
+    const reviewDue = checks.filter(check => check.reviewDue).length;
+    console.log(JSON.stringify({ mode, verified: checks.length, reviewDue }));
+    if (reviewDue) process.exitCode = 1;
+    return;
+  }
   const prefix = root + "/snapshots/" + snapshot;
   const scratch = await mkdtemp(join(tmpdir(), "alvillas-pair-"));
   const started = Date.now();
   try {
     const usage = await size(root, rclone);
     if (mode === "capture") await capture(settings, scratch, snapshot, prefix, usage);
-    const raw: unknown = JSON.parse(await rclone(["cat", prefix + "/pair.json", "--count", "8193"]));
-    const { pair } = verifyPair(raw, settings, snapshot, Date.now());
-    const objects = await size(prefix + "/objects", rclone);
-    const db = await size(prefix + "/database.dump", rclone);
-    if (objects.count !== pair.objects || objects.bytes !== pair.objectBytes ||
-        db.count !== 1 || db.bytes !== pair.databaseBytes) throw new Error("Incomplete capture");
+    const { pair, receiptSha256 } = await inspectSnapshot(root, snapshot, settings);
     const database = mode === "restore" ? await restore(pair, settings, scratch, prefix) : undefined;
     const total = mode === "capture" ? await size(root, rclone) : usage;
     const withinBudget = total.bytes + Math.ceil(total.bytes / 65536) * 16 + total.count * 48 <= settings.ALVILLAS_BACKUP_MAX_BYTES;
@@ -155,7 +195,7 @@ async function main() {
       await writeFile(next, snapshot, { mode: 0o600, flag: "wx" });
       await rename(next, state);
     }
-    console.log(JSON.stringify({ mode, snapshot, ageMs, fresh, database, objects: pair.objects,
+    console.log(JSON.stringify({ mode, snapshot, receiptSha256, ageMs, fresh, database, objects: pair.objects,
       databaseBytes: pair.databaseBytes, objectBytes: pair.objectBytes, storedPayloadBytes: total.bytes,
       withinBudget, elapsedMs: Date.now() - started }));
     if (mode !== "restore" && (!fresh || !withinBudget)) process.exitCode = 1;

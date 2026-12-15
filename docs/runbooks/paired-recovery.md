@@ -18,11 +18,35 @@ Use the approved remote scheduler's single-flight mode and an independent missed
 | --- | --- | --- |
 | Capture within an authorized quiet window | `npm run --silent ops:paired-recovery -- capture` | A unique UUID, encrypted dump downloaded and hashed, byte-checked objects and final encrypted pair receipt. The last verified UUID is replaced atomically only on success. |
 | Check from the monitor using read-only access to state and backup | `npm run --silent ops:paired-recovery -- monitor` | Verify the selected receipt, both byte and object totals, age and storage. A missing state, incomplete pair, stale point or capacity breach must page the operator. |
+| Verify retained pairs under independent custody | `npm run --silent ops:paired-recovery -- retention` | Validate every pinned receipt and its file counts and sizes. Exit 1 requires expiry review. Exit 2 means a missing or invalid policy, receipt or archive. |
 | Quarterly isolated restore and after key or schema changes | `npm run --silent ops:paired-recovery -- restore <uuid>` | Use only a disposable loopback PostgreSQL cluster, PGHOST 127.0.0.1, PGDATABASE postgres and explicit PGPORT. Precreate required roles securely. A fresh database name is generated. No clean, overwrite or privilege stripping. |
 
 Exit 1 signals missed freshness or capacity. Exit 2 means incomplete verification. Alert on either, absence of a scheduled result, or a time gap that could exceed 900 seconds. Capture interval plus worst verified capture time plus detection and retry must stay within the objective. A ten-minute interval leaves five minutes for all other work. Monitoring must run more frequently. A healthy historical restore does not establish a fresh recovery point. Preserve incomplete output separately and investigate before retrying with a new UUID. Never make failed receipts current.
 
 Apply approved [bucket locks](https://developers.cloudflare.com/r2/buckets/bucket-locks/) and [lifecycle rules](https://developers.cloudflare.com/r2/buckets/object-lifecycles/) to the dedicated physical bucket. Encrypted paths differ from logical paths. Use bucket-wide rules only on a dedicated retention class. Include expiry lag in the storage forecast. Exclude legal holds, protected financial records and the last verified independent copy. Keep immutable held copies in an independent longer-lived destination before expiry. No script automatically deletes historical business data.
+
+## Monitor retained copies
+
+Escrow the `snapshot` and `receiptSha256` emitted by each verified capture with a separate custodian. Set `ALVILLAS_BACKUP_RETENTION_FILE` to the absolute path of their protected UTF-8 JSON policy without a byte order mark. Use one policy per source and primary bucket. The object has four keys.
+
+| Key | Required value |
+| --- | --- |
+| `version` | Integer 1 |
+| `source` | The independently verified database SHA-256 used by the monitor |
+| `primaryBucket` | The original primary bucket name |
+| `copies` | A nonempty array of unique records with `snapshot`, `receiptSha256` and `retainUntil`. Use UTC ISO timestamps ending in Z or the literal `hold`. |
+
+Use the approved retention decision for each entry. An elapsed date requires review and the copy remains part of verification. Resolve a missing or changed copy before revising any policy. Never rebuild the protected list from a possibly compromised bucket. Keep the catalog under separate access controls and history. Matching receipt hashes, sizes and counts do not replace a byte-level restore.
+
+Schedule the monitor on the independent host with a read-only identity. An example crontab for a dedicated installation follows. The account needs an absolute `PATH`, approved process environment and protected logs. Wire nonzero exits and absent heartbeats to an independent alert receiver. Schedule captures only on a source with a verified write barrier for the entire capture. The capture line is for a quiescent backup source. Do not install it on a writable business database.
+
+```cron
+* * * * * cd /opt/alvillas && flock -n /run/alvillas/monitor.lock npm run --silent ops:paired-recovery -- monitor
+17 2 * * * cd /opt/alvillas && flock -n /run/alvillas/retention.lock npm run --silent ops:paired-recovery -- retention
+*/10 * * * * cd /opt/alvillas && flock -n /run/alvillas/capture.lock npm run --silent ops:paired-recovery -- capture
+```
+
+Use the first two entries on the monitor and the third only on the authorized capture runner. The monitor must have read-only access to the last verified pointer. Ensure a single writer across all hosts. Confirm the runner's clock, storage and operation budgets, capture time, legal holds and encrypted restore before arming any timer.
 
 ## Accept a drill
 

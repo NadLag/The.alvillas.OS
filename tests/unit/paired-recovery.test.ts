@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkSpace, verifyPair } from "../../scripts/paired-recovery";
+import { checkSpace, retentionChecks, verifyPair } from "../../scripts/paired-recovery";
 
 const origin = Date.parse("2026-12-15T00:00:00Z");
 const snapshot = "0192c8a8-d876-7c11-a6b0-805cfab98e5a";
@@ -16,6 +16,18 @@ const pair = {
 };
 
 describe("F-DRC-02/03/04 paired capture", () => {
+  it("retains holds and signals the exact review time without expiring any protected pair", () => {
+    const copy = { snapshot, receiptSha256: "d".repeat(64), retainUntil: new Date(origin).toISOString() };
+    const hold = { ...copy, snapshot: "0192c8a8-d876-7c11-a6b0-805cfab98e5b", retainUntil: "hold" };
+    const policy = { version: 1, source: pair.source, primaryBucket: pair.primaryBucket, copies: [copy, hold] };
+    expect(retentionChecks(policy, settings, origin - 1).map(row => row.reviewDue)).toEqual([false, false]);
+    expect(retentionChecks(policy, settings, origin)).toEqual([{ ...copy, reviewDue: true }, { ...hold, reviewDue: false }]);
+    for (const change of [
+      { source: "e".repeat(64) }, { primaryBucket: "foreign" }, { copies: [] }, { copies: [copy, copy] },
+      { copies: [{ ...copy, receiptSha256: "" }] }, { copies: [{ ...copy, retainUntil: "never" }] }
+    ]) expect(() => retentionChecks({ ...policy, ...change }, settings, origin)).toThrow();
+  });
+
   it("measures the age from the earlier capture and allows an older pair only for historical recovery", () => {
     expect(verifyPair(pair, settings, snapshot, origin + 900000).fresh).toBe(true);
     expect(verifyPair(pair, settings, snapshot, origin + 900001)).toMatchObject({ fresh: false, ageMs: 900001 });
