@@ -1,4 +1,5 @@
 export const stagingTarget = {
+  credentialBranch: "alvillas-staging",
   repository: "NadLag/The.alvillas.OS",
   orgId: "team_tVCdcmsKYxqXHGybrNlB0CGS",
   projectId: "prj_GJBdVD7r7fBkG7vH9rn2K2eLwobC",

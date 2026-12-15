@@ -32,3 +32,8 @@ jobs:
         run: npx tsx scripts/staging-vercel-access.ts
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      - name: Verify protected staging branch and provider metadata
+        run: npx tsx scripts/staging-provider-bindings.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
