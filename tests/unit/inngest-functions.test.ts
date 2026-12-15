@@ -136,6 +136,16 @@ describe("Inngest signed outbox dispatcher", () => {
     expect(tampered.status).toBe(401);
   });
 
+  it("keeps unconfigured local builds closed outside the Dev Server", async () => {
+    vi.stubEnv("INNGEST_SIGNING_KEY", "");
+    vi.stubEnv("INNGEST_DEV", "0");
+    vi.stubEnv("NODE_ENV", "production");
+    const { GET, PUT, POST } = await import("@/app/api/inngest/route");
+    for (const [method, handler] of [["GET", GET], ["PUT", PUT], ["POST", POST]] as const) {
+      expect((await handler(new NextRequest("http://localhost:3000/api/inngest", { method }), {})).status).toBe(404);
+    }
+  });
+
   it("keeps sandbox builds out of hosted scheduling and signed execution", async () => {
     const staging = { VERCEL: "1", VERCEL_REGION: "iad1", VERCEL_DEPLOYMENT_ID: "dpl_testWitness",
       VERCEL_ENV: "preview", VERCEL_GIT_COMMIT_REF: "main", INNGEST_ENV: "staging" };
@@ -145,6 +155,10 @@ describe("Inngest signed outbox dispatcher", () => {
     expect(inngestDispatchCadence({ ...staging, ALVILLAS_INNGEST_SCHEDULES: "event-only" })).toBeUndefined();
     expect(inngestDispatchCadence({ ...staging, VERCEL_TARGET_ENV: "qa-acceptance", ALVILLAS_INNGEST_SCHEDULES: "on" })).toBeUndefined();
     expect(inngestDispatchCadence({ ...staging, VERCEL_REGION: undefined })).toBeUndefined();
+    for (const flags of [{ VITEST: "true" }, { INNGEST_DEV: "1" }, { CI: "TRUE" }, { NODE_TEST_CONTEXT: "child-v8" }]) {
+      expect(inngestDispatchCadence({ ...staging, ALVILLAS_INNGEST_SCHEDULES: "on", ...flags })).toBeUndefined();
+    }
+    expect(inngestDispatchCadence({ ...staging, INNGEST_DEV: "0", CI: "false" })).toBe("*/15 * * * *");
     expect(inngestDispatchCadence({ ...staging, VERCEL_ENV: "production", VERCEL_TARGET_ENV: "production", INNGEST_ENV: "production" })).toBe("*/5 * * * *");
 
     vi.stubEnv("VERCEL_ENV", "preview");

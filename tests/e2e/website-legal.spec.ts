@@ -4,7 +4,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { PrismaClient } from "@prisma/client";
 import { withTenant } from "@/platform/db/tenant";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
-import { websiteLegalPolicyKey } from "@/platform/website/website-policy";
+import { websiteLegalPageSchema, websiteLegalPolicyKey } from "@/platform/website/website-policy";
 import { configuredCapturePolicy } from "./support/crm-fixtures";
 import { publicLeadFixtureOrganizationId as organizationId } from "./support/crm-fixture-config";
 
@@ -20,7 +20,15 @@ test("Only currently approved legal documents are readable through the public si
   const section = (title: string) => ({
     title, sections: [{ heading: title, paragraphs: [title + " <b>QA</b> " + "a".repeat(118)] }]
   });
+  const reviewed = (en: string, fr: string, ar: string) => ({
+    approval_reference: approval, en: section(en), fr: section(fr), ar: section(ar)
+  });
   const pages = {
+    cookies: reviewed("Cookies", "Témoins de connexion", "ملفات تعريف الارتباط"),
+    "guest-privacy": reviewed("Guest privacy", "Confidentialité des voyageurs", "خصوصية الضيوف"),
+    retention: reviewed("Retention and deletion", "Conservation et suppression", "الاحتفاظ والحذف"),
+    "data-rights": reviewed("Access and correction", "Accès et rectification", "الولوج والتصحيح"),
+    "legal-notices": reviewed("Legal notices", "Mentions légales", "الإشعارات القانونية"),
     privacy: { approval_reference: approval, en: section("Test privacy"), fr: section("Confidentialité de test"), ar: section("خصوصية الاختبار") },
     terms: { approval_reference: approval, en: section("Test terms"), fr: section("Conditions de test"), ar: section("شروط الاختبار") }
   };
@@ -42,7 +50,7 @@ test("Only currently approved legal documents are readable through the public si
       })), { timeout: 90000, intervals: [1000, 4000, 10000] }).toEqual([true, true, true]);
       for (const locale of ["en", "fr", "ar"] as const) {
         await page.goto("/" + locale);
-        for (const kind of ["privacy", "terms"] as const) {
+        for (const kind of websiteLegalPageSchema.options) {
           const path = "/" + locale + "/legal/" + kind;
           const expected = pages[kind][locale];
           const link = page.locator('footer nav a[href="' + path + '"]');
@@ -67,7 +75,7 @@ test("Only currently approved legal documents are readable through the public si
       }));
     }
     for (const locale of ["en", "fr", "ar"] as const) {
-      for (const kind of ["privacy", "terms"] as const) {
+      for (const kind of websiteLegalPageSchema.options) {
         const response = await page.request.get("/" + locale + "/legal/" + kind);
         expect(response.status()).toBe(404);
         expect(await response.text()).not.toContain(pages[kind][locale].sections[0].paragraphs[0]);

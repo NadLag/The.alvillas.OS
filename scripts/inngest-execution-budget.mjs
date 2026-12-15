@@ -7,6 +7,11 @@ const freeExecutions = 50_000;
 const { values } = parseArgs({ options: {
   "events-per-property-per-day": { type: "string", default: "1" },
   "feed-wake-fraction": { type: "string", default: "1" },
+  "calendar-wake-fraction": { type: "string", default: "0" },
+  "other-executions": { type: "string", default: "0" },
+  "organizations": { type: "string", default: "1" },
+  "staging-recovery": { type: "boolean", default: false },
+  "json": { type: "boolean", default: false },
   "observed-staging": { type: "boolean", default: false }
 } });
 const parseAssumption = (value, upperBound = Infinity) => {
@@ -18,31 +23,54 @@ const parseAssumption = (value, upperBound = Infinity) => {
 };
 const eventRate = parseAssumption(values["events-per-property-per-day"]);
 const feedWakeFraction = parseAssumption(values["feed-wake-fraction"], 1);
+const calendarWakeFraction = parseAssumption(values["calendar-wake-fraction"], 1);
+const otherExecutions = parseAssumption(values["other-executions"]);
+if (!Number.isSafeInteger(otherExecutions)) throw new Error("Other executions must be an exact integer");
+const organizations = parseAssumption(values.organizations);
+if (!Number.isSafeInteger(organizations) || !organizations) throw new Error("Organizations must be a positive integer");
+if (values.json && values["observed-staging"]) throw new Error("Run the offline forecast separately from staging Insights");
 
-// One active hosted environment and one company tenant. Run the Dev Server
-// locally for development and testing. A second hosted schedule adds its own cost.
+// The recovery and business functions each cost a run and a lookup step.
+// Reminders, finance and property discovery run even for empty organizations.
+// Spread properties evenly, rounding operations pages and drains per tenant.
 const expected = (properties, days) => {
   const minutes = days * 24 * 60;
   const dispatchTicks = minutes / 5;
   const businessTicks = minutes / 15;
   const operationsTicks = minutes / 30;
-  const scheduled = dispatchTicks * 2 + businessTicks * 4
-    + operationsTicks * (1 + Math.ceil(properties / 100));
-  const feedSteps = Math.ceil(dispatchTicks * feedWakeFraction);
-  // Default to one handled event per property per day, 2.2 executions including retries,
-  // and five new events per active outbox drain. Normal application writes
-  // append outbox markers and the recovery poll drains them in batches.
-  const events = Math.ceil(properties * days * eventRate);
+  const active = Math.min(organizations, properties);
+  const feedSteps = active * Math.ceil(dispatchTicks * feedWakeFraction);
+  const calendarSteps = organizations * Math.ceil(dispatchTicks * calendarWakeFraction);
+  let pages = 0, drainSteps = 0, events = 0;
+  for (let index = 0; index < active; index++) {
+    const count = Math.floor(properties / organizations) + Number(index < properties % organizations);
+    pages += Math.ceil(count / 100);
+    const handled = Math.ceil(count * days * eventRate);
+    events += handled;
+    drainSteps += Math.min(dispatchTicks, Math.ceil(handled / 5));
+  }
+  const scheduled = dispatchTicks * 2 + businessTicks * (2 + 2 * organizations)
+    + operationsTicks * (organizations + pages);
+  // The optional staging poll only adds its idle cost. Add actual extra
+  // actions, slow page continuations and other environments separately.
+  const staging = values["staging-recovery"] ? businessTicks * 2 : 0;
   if (!Number.isSafeInteger(events * 11)) throw new Error("The event estimate exceeds the exact integer range");
-  const drainSteps = Math.min(dispatchTicks, Math.ceil(events / 5));
-  const variable = feedSteps + drainSteps + Math.ceil(events * 11 / 5);
-  const monthly = scheduled + variable;
-  return { days, properties, scheduled, variable, monthly, freeHeadroom: freeExecutions - monthly };
+  const variable = feedSteps + calendarSteps + drainSteps + Math.ceil(events * 11 / 5);
+  const monthly = scheduled + variable + staging + otherExecutions;
+  if (!Number.isSafeInteger(monthly)) throw new Error("Monthly executions exceed the exact integer range");
+  return { days, properties, scheduled, feedSteps, calendarSteps, drainSteps, events, variable, staging,
+    monthly, freeHeadroom: freeExecutions - monthly };
 };
 
-const properties = [10, 50, 100, 500];
-console.log({ eventsPerPropertyPerDay: eventRate, fractionOfRecoveryTicksWithFeeds: feedWakeFraction });
-console.table([30, 31].flatMap(days => properties.map(count => expected(count, days))));
+const properties = [2, 10, 50, 100, 500];
+const assumptions = { organizations, eventsPerPropertyPerDay: eventRate, fractionOfRecoveryTicksWithFeeds: feedWakeFraction,
+  fractionOfRecoveryTicksWithCalendarRefresh: calendarWakeFraction, otherExecutions, stagingRecovery: values["staging-recovery"] };
+const forecast = [30, 31].flatMap(days => properties.map(count => expected(count, days)));
+if (values.json) console.log(JSON.stringify({ assumptions, forecast }));
+else {
+  console.log(assumptions);
+  console.table(forecast);
+}
 
 if (values["observed-staging"]) {
   const key = process.env.INNGEST_SIGNING_KEY;

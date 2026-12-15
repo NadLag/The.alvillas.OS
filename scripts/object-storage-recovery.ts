@@ -10,7 +10,7 @@ const objectCount = z.object({
   count: z.number().int().nonnegative(),
   bytes: z.number().int().nonnegative(),
 });
-const bucketName = z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
+export const bucketName = z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/);
 const receipt = objectCount.extend({
   version: z.literal(1),
   snapshot: z.uuid(),
@@ -21,7 +21,7 @@ const receipt = objectCount.extend({
 
 type Rclone = (args: string[]) => Promise<string>;
 
-const rclone: Rclone = (args) => new Promise((resolve, reject) => {
+export const rclone: Rclone = (args) => new Promise((resolve, reject) => {
   const child = spawn("rclone", [...args, "--s3-no-check-bucket"], {
     stdio: ["ignore", "pipe", "ignore"],
     windowsHide: true,
@@ -38,7 +38,7 @@ const rclone: Rclone = (args) => new Promise((resolve, reject) => {
   });
 });
 
-async function size(path: string, run: Rclone) {
+export async function size(path: string, run: Rclone) {
   return objectCount.parse(JSON.parse(await run(["size", path, "--json"])));
 }
 
