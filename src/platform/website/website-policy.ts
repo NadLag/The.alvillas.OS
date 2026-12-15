@@ -10,7 +10,11 @@ export const websiteAnalyticsPolicySchema = z.object({
 }).strict();
 
 export const websiteLegalPolicyKey = "website.legal";
-export const websiteLegalPageSchema = z.enum(["privacy", "terms"]);
+// Only public notices belong here. The assessment form binds its own notice
+// digest. Staff and owner contracts remain in the private document archive.
+export const websiteLegalPageSchema = z.enum([
+  "privacy", "terms", "cookies", "guest-privacy", "retention", "data-rights", "legal-notices"
+]);
 
 const legalCopy = z.object({
   title: z.string().trim().min(1).max(240),
