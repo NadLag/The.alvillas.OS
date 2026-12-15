@@ -525,7 +525,7 @@ jobs:
           VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
           VERCEL_GIT_COMMIT_REF: main
           INNGEST_ENV: staging
-          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
+          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'event-only' }}
           PDF_RENDERER_MODE: chromium
       - name: Verify the Prisma engine in the prebuilt Preview
         if: steps.staging_credentials.outputs.ready == 'true'
@@ -564,7 +564,7 @@ jobs:
           INNGEST_ENV: staging
           INNGEST_EVENT_KEY: ${{ secrets.INNGEST_EVENT_KEY }}
           INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}
-          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
+          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'event-only' }}
           PDF_RENDERER_MODE: chromium
           PERSONAL_ENCRYPTION_KEYS: ${{ secrets.PERSONAL_ENCRYPTION_KEYS }}
       - name: Smoke staging deployment
@@ -659,4 +659,4 @@ jobs:
           NODE
         env:
           INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}
-          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'off' }}
+          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'event-only' }}

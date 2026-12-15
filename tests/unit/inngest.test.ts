@@ -38,6 +38,12 @@ describe("Inngest outbox forwarding", () => {
     { NODE_ENV: "production", GITHUB_ACTIONS: "true" },
     { NODE_ENV: "production", CI: "true" },
     { NODE_ENV: "production", CI: "1" },
+    { NODE_ENV: "production", CI: " YES " },
+    { NODE_ENV: "production", GITHUB_ACTIONS: "1" },
+    { NODE_ENV: "production", PLAYWRIGHT_PRODUCTION: "true" },
+    { NODE_ENV: "production", INNGEST_DEV: "1" },
+    { NODE_ENV: "production", VITEST: "true" },
+    { NODE_ENV: "production", NODE_TEST_CONTEXT: "child-v8" },
     { NODE_ENV: "production", VERCEL_REGION: undefined },
     { NODE_ENV: "production", VERCEL_DEPLOYMENT_ID: undefined }
   ] as const)("keeps hosted event forwarding disabled after parsing test settings %j", flags => {

@@ -46,6 +46,8 @@ export const envSchema = z.object({
   INNGEST_DEV: z.enum(["0", "1"]).optional().or(z.literal("")),
   NODE_ENV: z.string().optional(),
   PLAYWRIGHT_PRODUCTION: z.string().optional(),
+  VITEST: z.string().optional(),
+  NODE_TEST_CONTEXT: z.string().optional(),
   GITHUB_ACTIONS: z.string().optional(),
   CI: z.string().optional(),
   VERCEL: z.string().optional(),

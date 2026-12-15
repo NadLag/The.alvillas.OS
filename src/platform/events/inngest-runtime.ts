@@ -1,9 +1,14 @@
 type InngestEnv = Record<string, string | undefined>;
 
+function enabled(flag: string | undefined) {
+  return Boolean(flag?.trim() && !/^(?:0|false|off|no)$/iu.test(flag.trim()));
+}
+
 export function inngestRuntime(env: InngestEnv = process.env) {
   const hostedDeployment = env.VERCEL_ENV === "preview" || env.VERCEL_ENV === "production";
   const localExecution = env.NODE_ENV === "development" || env.NODE_ENV === "test" ||
-    env.PLAYWRIGHT_PRODUCTION === "1" || env.GITHUB_ACTIONS === "true" || env.CI === "true" || env.CI === "1";
+    [env.PLAYWRIGHT_PRODUCTION, env.GITHUB_ACTIONS, env.CI, env.INNGEST_DEV, env.VITEST,
+      env.NODE_TEST_CONTEXT].some(enabled);
   const vercelRuntime = env.VERCEL === "1" && Boolean(env.VERCEL_REGION?.trim()) && /^dpl_[A-Za-z0-9]+$/u.test(env.VERCEL_DEPLOYMENT_ID ?? "");
   if (hostedDeployment && (localExecution || !vercelRuntime)) return "disabled";
   if (env.VERCEL_ENV === "preview") {
