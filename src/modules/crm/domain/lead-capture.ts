@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { localizedTextSchema } from "@/i18n/content";
 import { configSlugSchema } from "@/platform/config/identifiers";
+import { resolvedReviewText } from "@/platform/website/website-policy";
 import { websiteAssessmentFields } from "./lead-field-limits";
 
 export const leadCaptureChannels = ["WEBSITE", "MANUAL", "REFERRAL"] as const;
@@ -37,7 +38,7 @@ export const websiteAssessmentNoticeSchema = z.object({
 }).strict();
 
 const websiteAssessmentFormSchema = z.object({
-  notice_content: websiteAssessmentNoticeSchema,
+  notice_content: websiteAssessmentNoticeSchema.refine(copy => Object.values(copy).every(resolvedReviewText)),
   minimum_seconds: z.number().int().positive(),
   maximum_seconds: z.number().int().positive()
 }).strict().refine(value => value.maximum_seconds > value.minimum_seconds);
@@ -64,9 +65,9 @@ export const leadCapturePolicySchema = z.object({
   property_types: catalog,
   rental_statuses: catalog,
   otas: catalog,
-  processing_approval_reference: text(1000),
+  processing_approval_reference: text(1000).refine(resolvedReviewText),
   website_notice: z.object({
-    approval_reference: text(1000), notice_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+    approval_reference: text(1000).refine(resolvedReviewText), notice_sha256: z.string().regex(/^[a-f0-9]{64}$/u),
     form: websiteAssessmentFormSchema.optional()
   }).strict().nullable(),
   encryption: z.literal("APP_MANAGED_AUTHENTICATED_ENCRYPTION"),
