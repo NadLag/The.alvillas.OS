@@ -107,7 +107,7 @@ export class PostgresRateLimiter implements RateLimiter {
 
   consume(input: RateLimitInput): Promise<RateLimitDecision> {
     return withTenant(this.db, this.organizationId, async (tx) =>
-      consumeRateLimit(tx as unknown as RateLimitClient, this.organizationId, input)
+      consumeRateLimit(tx, this.organizationId, input)
     );
   }
 }
