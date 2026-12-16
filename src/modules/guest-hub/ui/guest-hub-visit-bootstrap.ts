@@ -5,27 +5,66 @@ export const guestHubVisitBootstrapScript = `(() => {
   const token = location.hash.slice(1);
   if (!token || token.length > ${guestHubTokenMaximumBytes} || !new RegExp(${JSON.stringify(guestHubTokenPattern.source)}, "u").test(token)) return;
 
-  const controller = new AbortController();
-  const response = fetch("/api/guest-hub/visit", {
-    method: "POST", credentials: "same-origin", cache: "no-store", referrerPolicy: "no-referrer", signal: controller.signal,
+  // Replace the fragment before the request, even if hydration is delayed.
+  // The local marker cannot authorize a visit and never accompanies a request.
+  const path = location.pathname;
+  if (window.alvillasClaimGuestEntry || typeof crypto.randomUUID !== "function") return;
+  const marker = crypto.randomUUID();
+  try {
+    history.replaceState({ ...history.state, alvillasGuestEntry: marker }, "", path);
+  } catch { return; }
+  if (location.hash || history.state?.alvillasGuestEntry !== marker) return;
+  const submit = signal => fetch("/api/guest-hub/visit", {
+    method: "POST", credentials: "same-origin", cache: "no-store", referrerPolicy: "no-referrer", signal,
     headers: { "content-type": "application/json" }, body: JSON.stringify({ token })
   }).catch(() => null);
-  const release = () => {
+  const controller = new AbortController();
+  let response = submit(controller.signal);
+  let active = true;
+  const expires = Date.now() + 20_000;
+  const cancelResponse = () => {
+    if (!response) return;
     delete window.alvillasInitialGuestVisit;
+    response = null;
+    controller.abort();
+    clearTimeout(deadline);
+    deadline = setTimeout(release, Math.max(0, expires - Date.now()));
+  };
+  const release = () => {
+    active = false;
+    delete window.alvillasInitialGuestVisit;
+    delete window.alvillasClaimGuestEntry;
     clearTimeout(deadline);
     removeEventListener("pagehide", abort);
-    removeEventListener("offline", abort);
+    removeEventListener("hashchange", abort);
+    removeEventListener("offline", cancelResponse);
     document.removeEventListener("visibilitychange", visibility);
+    if (history.state?.alvillasGuestEntry === marker) {
+      const state = { ...history.state };
+      delete state.alvillasGuestEntry;
+      try { history.replaceState(state, ""); } catch { /* Already retired in memory. */ }
+    }
   };
-  const abort = () => { release(); controller.abort(); };
-  const visibility = () => { if (document.visibilityState !== "visible") abort(); };
-  const deadline = setTimeout(abort, 20_000);
+  const abort = () => { response = null; controller.abort(); release(); };
+  const visibility = () => { if (document.visibilityState !== "visible") cancelResponse(); };
+  let deadline = setTimeout(abort, 20_000);
   addEventListener("pagehide", abort);
-  addEventListener("offline", abort);
+  addEventListener("hashchange", abort);
+  addEventListener("offline", cancelResponse);
   document.addEventListener("visibilitychange", visibility);
-  Object.defineProperty(window, "alvillasInitialGuestVisit", { configurable: true, value: candidate => {
-    if (candidate !== token) return undefined;
+  const current = () => active && Date.now() < expires && location.pathname === path && !location.hash && history.state?.alvillasGuestEntry === marker;
+  const take = candidate => {
+    if (candidate !== token || !current() || !response) return undefined;
+    const initial = { controller, response };
+    response = null;
     release();
-    return { controller, response };
+    return initial;
+  };
+  Object.defineProperty(window, "alvillasInitialGuestVisit", { configurable: true, value: take });
+  Object.defineProperty(window, "alvillasClaimGuestEntry", { configurable: true, value: candidate => {
+    if (candidate !== marker || !current()) return undefined;
+    if (response) return { initial: take(token), submit };
+    release();
+    return { submit };
   } });
 })();`;

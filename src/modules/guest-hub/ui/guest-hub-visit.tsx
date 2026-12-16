@@ -13,13 +13,18 @@ import {GuestHubCheckInRefresh} from "./guest-hub-check-in-refresh";
 type View=z.infer<typeof guestHubPublicViewSchema>;
 type VisitLoad = "initial" | "foreground" | "check-in";
 type InitialGuestVisit = { controller: AbortController; response: Promise<Response|null> };
+type SubmitGuestVisit = (signal: AbortSignal) => Promise<Response|null>;
+type GuestEntry = { initial?: InitialGuestVisit; submit: SubmitGuestVisit };
 
-function takeInitialGuestVisit(token: string) {
- const browser = window as Window & { alvillasInitialGuestVisit?: (token: string) => InitialGuestVisit | undefined };
- return browser.alvillasInitialGuestVisit?.(token);
+function takeInitialGuestVisit() {
+ const browser = window as Window & { alvillasClaimGuestEntry?: (marker: string) => GuestEntry | undefined };
+ const state: unknown = window.history.state;
+ if (!state || typeof state !== "object" || !("alvillasGuestEntry" in state) || typeof state.alvillasGuestEntry !== "string") return;
+ return browser.alvillasClaimGuestEntry?.(state.alvillasGuestEntry);
 }
 export function GuestHubVisit({locale,initialLinkId}:{locale:AppLocale;initialLinkId?:string}){
  const t=useTranslations("GuestAccess"),[view,setView]=useState<View|null>(null),[state,setState]=useState<GuestHubBrowserState>("loading"),controller=useRef<AbortController|null>(null),epoch=useRef(0),token=useRef<string|null>(null),linkId=useRef(initialLinkId);
+ const submitEntry=useRef<SubmitGuestVisit|null>(null);
  // Invalidate the live request generation, including requests started by focus/visibility handlers.
  const invalidate=useCallback(()=>{controller.current?.abort();epoch.current++;},[]);
  const load=useCallback(async(mode: VisitLoad = "initial", initialVisit?: InitialGuestVisit)=>{
@@ -32,9 +37,10 @@ export function GuestHubVisit({locale,initialLinkId}:{locale:AppLocale;initialLi
   if (mode === "foreground") setState(current => current === "ready" ? current : "loading");
   try{
    const original=token.current,path=original||!linkId.current?"visit":"links/"+linkId.current+"/visit",input=original||!linkId.current?{token:original??""}:{};
-   const result=guestHubPublicViewSchema.parse(await guestHubRequest(path,input,selected.signal,undefined,{initialVisit:initialVisit?.response}));if(own!==epoch.current||selected.signal.aborted)return;
+   const response=initialVisit?.response??(!original&&!linkId.current?submitEntry.current?.(selected.signal):undefined);
+   const result=guestHubPublicViewSchema.parse(await guestHubRequest(path,input,selected.signal,undefined,{initialVisit:response}));if(own!==epoch.current||selected.signal.aborted)return;
    if(!original&&linkId.current&&result.id!==linkId.current)throw new GuestHubBrowserError("link_unavailable");
-   token.current=null;linkId.current=result.id;history.replaceState(history.state,"","/"+locale+"/guest/"+result.id);setView(result);setState("ready");
+   token.current=null;submitEntry.current=null;linkId.current=result.id;history.replaceState(history.state,"","/"+locale+"/guest/"+result.id);setView(result);setState("ready");
   }catch(error){if(own!==epoch.current||selected.signal.aborted)return;setView(null);setState(error instanceof GuestHubBrowserError?error.state:"unavailable");}finally{if(own===epoch.current)controller.current=null;}
  },[locale]);
  const requiredForms = view?.home.checkInReadiness?.requirements.map(item => item.form).join(",") ?? "";
@@ -45,7 +51,16 @@ export function GuestHubVisit({locale,initialLinkId}:{locale:AppLocale;initialLi
  useEffect(()=>{
   const fragment=window.location.hash.slice(1);if(fragment){history.replaceState(history.state,"",window.location.pathname);token.current=fragment.length<=guestHubTokenMaximumBytes&&guestHubTokenPattern.test(fragment)?fragment:null;}
   let mounted = true;
-  queueMicrotask(() => { if (mounted) void load("initial",token.current ? takeInitialGuestVisit(token.current) : undefined); });
+  queueMicrotask(() => {
+   if (!mounted) return;
+   const entry = !fragment && !linkId.current ? takeInitialGuestVisit() : undefined;
+   if (entry) submitEntry.current=entry.submit;
+   if (entry && !entry.initial && (!navigator.onLine || document.visibilityState !== "visible")) {
+    setState(navigator.onLine ? "loading" : "offline");
+    return;
+   }
+   void load("initial",entry?.initial);
+  });
   const focus = () => { if (document.visibilityState === "visible") void load("foreground"); };
   const offline = () => { invalidate(); setView(null); setState("offline"); };
   const visibility = () => {
