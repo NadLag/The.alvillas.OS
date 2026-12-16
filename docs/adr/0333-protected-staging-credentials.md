@@ -1,0 +1,7 @@
+# ADR 0333 | F-FND-10 | Protect the staging provider settings
+
+GitHub selects the approved main commit for the existing staging job. Vercel treats main as the production branch and rejects a Preview variable scoped to that name. A Preview variable without a branch can reach unrelated deployments. The isolated QA environment has independent resources and excludes staging integrations.
+
+The protected `alvillas-staging` branch identifies the same approved source commit for Vercel credential selection. Restrict creation, updates, deletion and force pushes to the repository owner. Leave GitHub's staging environment restricted to main. Before migrations, deployment and alias assignment, verify the protected branch, the current main commit and the nine provider scopes. Build from main. Use the protected branch for the prebuilt upload with identical SHA and explicit source provenance. Require email, signature, monitoring, storage and job readiness before the alias changes. Retain the existing staging and production acceptance requirements.
+
+During the cost hold, keep GitHub staging deployment paused and automatic Preview deployments disabled. The operator advances the protected branch by fast-forward only to a qualified main commit. A failed check leaves the prior alias in place. Roll back only to an authenticated, qualified previous deployment. Never deploy credentials to shared Preview to resolve a failure. Keep actual external delivery, signatures, execution, alerts and receipts as distinct acceptance requirements.

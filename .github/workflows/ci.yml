@@ -504,9 +504,15 @@ jobs:
         with:
           pattern: verification-checks-${{ github.run_id }}-*
           path: staging-ci-evidence
+      - name: Verify staging branch and provider isolation before migrations
+        if: steps.staging_credentials.outputs.ready == 'true'
+        run: npx tsx scripts/staging-provider-bindings.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       - name: Pull staging environment
         if: steps.staging_credentials.outputs.ready == 'true'
-        run: vercel pull --yes --environment=preview --git-branch=main --scope "$VERCEL_ORG_ID"
+        run: vercel pull --yes --environment=preview --git-branch=alvillas-staging --scope "$VERCEL_ORG_ID"
         env:
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       - name: Apply verified preview migrations
@@ -535,12 +541,17 @@ jobs:
         id: deploy
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          npx tsx scripts/staging-provider-bindings.ts
+          # Build provenance stays on merged main. Deploy the same bytes with
+          # the protected ref so the CLI selects branch-specific Preview secrets.
+          git switch --create alvillas-staging "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           personal_env=()
           if [[ -n "$PERSONAL_ENCRYPTION_KEYS" ]]; then
             personal_env=(--env PERSONAL_ENCRYPTION_KEYS)
           fi
           deployment_output="$(vercel deploy --prebuilt --archive=tgz --yes --target=preview --regions fra1 --scope "$VERCEL_ORG_ID" \
-            --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=main \
+            --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=alvillas-staging --meta alvillasSourceRef=main \
             --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main \
             --env INNGEST_ENV --env INNGEST_EVENT_KEY --env INNGEST_SIGNING_KEY \
             --env ALVILLAS_INNGEST_SCHEDULES --env PDF_RENDERER_MODE "${personal_env[@]}")"
@@ -560,6 +571,7 @@ jobs:
           '
           printf 'url=%s\n' "$deployment_url" >> "$GITHUB_OUTPUT"
         env:
+          GH_TOKEN: ${{ github.token }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           INNGEST_ENV: staging
           INNGEST_EVENT_KEY: ${{ secrets.INNGEST_EVENT_KEY }}
@@ -579,7 +591,11 @@ jobs:
             const readiness = JSON.parse(readFileSync("/tmp/readiness.json", "utf8"));
             const version = JSON.parse(readFileSync("/tmp/version.json", "utf8"));
             if (health.service !== "alvillas-os") throw new Error("Unexpected health payload");
-            if (!["ready", "not_ready"].includes(readiness.status)) throw new Error("Unexpected readiness status");
+            if (readiness.status !== "ready") throw new Error("Staging readiness failed");
+            for (const name of ["email", "signature", "sentry", "storage", "inngest"]) {
+              const matches = readiness.checks?.filter(check => check.name === "provider:" + name);
+              if (matches?.length !== 1 || matches[0].status !== "ok") throw new Error("Missing staging provider " + name);
+            }
             if (version.service !== "alvillas-os" || !version.version) throw new Error("Unexpected version payload");
             if (version.version !== process.env.GITHUB_SHA) throw new Error(`Unexpected version SHA ${version.version}`);
             if (version.environment !== "preview") throw new Error("Unexpected deployment environment");
@@ -600,6 +616,7 @@ jobs:
         run: |
           test -n "${STAGING_ALIAS:?STAGING_ALIAS is required}"
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
+          npx tsx scripts/staging-provider-bindings.ts
           vercel alias set "$DEPLOYMENT_URL" "$STAGING_ALIAS" --scope "$VERCEL_ORG_ID"
           # Alias propagation can briefly serve the previous deployment. Keep the
           # exact-commit assertion and wait only for that verified Preview SHA.
