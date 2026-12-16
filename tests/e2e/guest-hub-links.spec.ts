@@ -114,6 +114,8 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
     await guest.goto(shared, { waitUntil: "commit" });
     const received = await opened;
     expect(received.status()).toBe(200);
+    expect(await guest.evaluate(() => location.hash === "")).toBe(true);
+    expect(await guest.evaluate(value => JSON.stringify(window.history.state).includes(value), token)).toBe(false);
     expect(received.headers()["cache-control"]).toContain("no-store");
     await expect(guest.locator("#guest-hub-visit-bootstrap")).toHaveCount(1);
     expect(await guest.getByTestId("guest-stay-home").count()).toBe(0);
@@ -122,7 +124,7 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
   }
   await guest.waitForLoadState("load");
   await guest.unroute(applicationScript);
-  const record=guest.getByTestId("guest-access-record");await expect(record.locator("time")).toHaveCount(2);await expect(guest).toHaveURL(new RegExp("/"+locale+"/guest/"+original.id+"$","u"));expect(await guest.evaluate(()=>location.hash)).toBe("");await expect(guest.getByTestId("guest-stay-home")).toContainText(fixture.property.name);await expect(guest.getByTestId("guest-stay-stage")).toContainText(messages[locale].GuestStay.calendarStage.UPCOMING);const image=guest.getByTestId("guest-stay-photo").locator("img");await expect(image).toBeVisible();await expect.poll(()=>image.evaluate(node=>(node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);expect(photoRequests).toBeGreaterThan(0);
+  const record=guest.getByTestId("guest-access-record");await expect(record.locator("time")).toHaveCount(2);await expect(guest).toHaveURL(new RegExp("/"+locale+"/guest/"+original.id+"$","u"));expect(await guest.evaluate(()=>location.hash==="")).toBe(true);expect(await guest.evaluate(()=>"alvillasGuestEntry" in (window.history.state??{}))).toBe(false);await expect(guest.getByTestId("guest-stay-home")).toContainText(fixture.property.name);await expect(guest.getByTestId("guest-stay-stage")).toContainText(messages[locale].GuestStay.calendarStage.UPCOMING);const image=guest.getByTestId("guest-stay-photo").locator("img");await expect(image).toBeVisible();await expect.poll(()=>image.evaluate(node=>(node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);expect(photoRequests).toBeGreaterThan(0);
   expect(visits).toBe(1);
   const guestDetails = guest.getByTestId("guest-property-information");
   await expect(guestDetails.getByText(guestInformation.instructions[locale], { exact: true }))
