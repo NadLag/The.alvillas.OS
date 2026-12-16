@@ -61,6 +61,39 @@ describe("normalized reservation adapters", () => {
     const rows = new CSVAdapter().normalize({ ...context, content: "external_id;check_in;check_out;status\r\na;2027-04-10;2027-04-14;cancelled\r\nb;2027-05-10;2027-05-14;imported" });
     expect(rows[0]).toMatchObject({ cancelled: true, guestName: null, quote: null }); expect(rows[1].initialState).toBe("IMPORTED");
   });
+  const stay = "external_id,check_in,check_out,status\nA,2027-04-10,2027-04-14,";
+  it.each(["", "unconfirmed", "not cancelled", "cancel requested", "NO_SHOW", "declined", "expired", "reservation", "غير مؤكد"])(
+    "refuses to infer a booking or cancellation from '%s'", status => {
+      expect(() => new CSVAdapter().normalize({ ...context, content: stay + status })).toThrow("csv_unknown_status");
+    });
+  it.each([
+    ["Confirmée", "reservation", "CONFIRMED", false],
+    ["en attente", "reservation", "IMPORTED", false],
+    ["طلب", "reservation", "IMPORTED", false],
+    ["ملغاة", "reservation", "CONFIRMED", true],
+    ["blocked cancelled", "block", "CONFIRMED", true],
+    ["owner stay", "block", "CONFIRMED", false]
+  ])("recognizes the exact label %s", (status, kind, initialState, cancelled) => {
+    expect(new CSVAdapter().normalize({ ...context, content: stay + status })[0]).toMatchObject({ kind, initialState, cancelled });
+  });
+  it("checks both status columns and distinguishes a cancelled block from a cancelled booking", () => {
+    const csv = (status: string, type: string) => new BookingComAdapter().normalize({
+      ...context, content: "check_in,check_out,status,reservation_status,type\n2027-04-10,2027-04-14,cancelled," + status + "," + type
+    });
+    expect(csv("Annulée", "block")[0]).toMatchObject({ kind: "block", cancelled: true });
+    expect(csv("canceled", "reservation")[0]).toMatchObject({ kind: "reservation", cancelled: true });
+    expect(() => csv("confirmed", "reservation")).toThrow("csv_conflicting_status");
+    expect(() => csv("canceled", "pending")).toThrow("csv_conflicting_status");
+  });
+  it("retains exact duplicates but refuses competing versions of one identity in either order", () => {
+    const normalize = (content: string) => new VrboAdapter().normalize({ ...context, content });
+    const rows = stay + "confirmed\nA,2027-04-10,2027-04-14,confirmed";
+    expect(normalize(rows)).toHaveLength(2);
+    for (const changed of [rows.replace("confirmed", "cancelled"), rows.replace(/confirmed$/u, "cancelled"),
+      rows.replace("04-14", "04-15"), rows.replaceAll("A,", ",").replace("confirmed", "pending")]) {
+      expect(() => normalize(changed)).toThrow("csv_conflicting_identity");
+    }
+  });
   it.each(["external_id,check_in,check_out\na,2027-04-10", "check_in,check_in\na,b", "check_in,check_out,amount\n2027-04-10,2027-04-14,40", 'check_in,check_out,guest\n2027-04-10,2027-04-14,"unterminated']) ("rejects incomplete CSV without partial import: %s", content => expect(() => new CSVAdapter().normalize({ ...context, content })).toThrow());
 });
 

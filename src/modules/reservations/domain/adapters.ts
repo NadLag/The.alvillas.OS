@@ -90,30 +90,73 @@ export class ICalAdapter implements NormalizedReservationAdapter {
 }
 
 const pick = (row: Record<string, string>, ...keys: string[]) => keys.map(key => row[key]).find(Boolean) ?? null;
+
+// Match whole labels. A negation or an unknown lifecycle state is never evidence of a booking.
+function csvStatus(label: string) {
+  const value = label.normalize("NFC").toLowerCase().replace(/[\s_-]+/gu, " ");
+  if (/^(?:confirmed|booked|reserved|accepted|confirmée?|réservée?|مؤكد|مؤكدة)$/u.test(value)) return "confirmed";
+  if (/^(?:pending|inquiry|imported|request|request to book|pending approval|awaiting payment|en attente|demande|importée?|طلب|قيد الانتظار)$/u.test(value)) return "draft";
+  if (/^(?:cancelled|canceled|annulée?|ملغى|ملغاة)$/u.test(value)) return "cancelled";
+  if (/^(?:block|blocked|owner|owner stay|owner block|maintenance|maintenance block|bloquée?|indisponible|محجوز للصيانة)$/u.test(value)) return "block";
+  if (/^(?:block(?:ed)? cancell?ed|cancell?ed block)$/u.test(value)) return "cancelledBlock";
+  if (/^(?:reservation|booking|réservation)$/u.test(value)) return "reservation";
+  throw new Error("csv_unknown_status");
+}
+
+function csvDisposition(row: Record<string, string>) {
+  const labels = [row.status, row.reservation_status].filter(value => value !== undefined);
+  const statuses = new Set(labels.map(csvStatus));
+  if (statuses.size > 1) throw new Error("csv_conflicting_status");
+  const status = statuses.values().next().value;
+  const type = row.type ? csvStatus(row.type) : undefined;
+  if (status === "reservation" || (!status && row.type === "")) throw new Error("csv_unknown_status");
+  const block = status === "block" || status === "cancelledBlock" || type === "block" || type === "cancelledBlock";
+  if (status && type && status !== type && !(type === "reservation" && !block)
+    && !(type === "block" && (status === "confirmed" || status === "cancelled" || status === "cancelledBlock"))) {
+    throw new Error("csv_conflicting_status");
+  }
+  // Exports without a status column retain the original confirmed-booking convention.
+  const state = status ?? type;
+  return {
+    kind: block ? "block" : "reservation",
+    initialState: state === "draft" ? "IMPORTED" : "CONFIRMED",
+    cancelled: state === "cancelled" || state === "cancelledBlock"
+  };
+}
+
 export class CSVAdapter implements NormalizedReservationAdapter {
   normalize({ content, source, dateFormat }: ReservationAdapterInput): NormalizedReservation[] {
+    const seen = new Map<string, NormalizedReservation>();
     return csvRecords(content).map(row => {
       const checkIn = pick(row, "check_in", "start_date", "arrival", "arrival_date", "arrival_date_(yyyy-mm-dd)");
       const checkOut = pick(row, "check_out", "end_date", "departure", "departure_date", "departure_date_(yyyy-mm-dd)");
       if (!checkIn || !checkOut) throw new Error("csv_missing_stay_dates");
-      const status = pick(row, "status", "reservation_status", "type") ?? "";
       const amount = pick(row, "amount", "gross_amount", "gross_earnings"), currency = pick(row, "currency");
       if (Boolean(amount) !== Boolean(currency)) throw new Error("csv_incomplete_money");
       const guestName = pick(row, "guest_name", "guest", "guest's_name", "booker_name");
-      return normalizedReservationSchema.parse({ kind: /block|owner|maintenance/iu.test(status) ? "block" : "reservation", source,
-        initialState: /pending|inquiry|imported|request/iu.test(status) ? "IMPORTED" : "CONFIRMED",
+      const entry = normalizedReservationSchema.parse({ ...csvDisposition(row), source,
         externalId: pick(row, "external_id", "confirmation_code", "reservation_id", "reservation_number", "booking_number", "reservation_#"),
         checkIn: date(checkIn, dateFormat), checkOut: date(checkOut, dateFormat), guestName,
         guestEmail: pick(row, "guest_email", "email"), guestPhone: pick(row, "guest_phone", "phone"),
         adultCount: pick(row, "adults", "adult_count") ? Number(pick(row, "adults", "adult_count")) : null,
         childCount: pick(row, "children", "child_count") ? Number(pick(row, "children", "child_count")) : null,
-        cancelled: /cancelled|canceled|annulé/iu.test(status), quote: amount && currency ? { amount, currency } : null });
+        quote: amount && currency ? { amount, currency } : null });
+      // Match the repository's fallback identity for exports without an external ID.
+      const key = entry.externalId ? "id:" + entry.externalId : [entry.kind, entry.checkIn, entry.checkOut].join(":");
+      const prior = seen.get(key);
+      if (prior && JSON.stringify(prior) !== JSON.stringify(entry)) throw new Error("csv_conflicting_identity");
+      seen.set(key, entry);
+      return entry;
     });
   }
 }
 export class AirbnbAdapter extends CSVAdapter {}
 export class BookingComAdapter extends CSVAdapter {}
 export class VrboAdapter extends CSVAdapter {}
+export function normalizeReservationCsv(input: ReservationAdapterInput) {
+  const adapter = input.source === "AIRBNB" ? new AirbnbAdapter() : input.source === "BOOKING" ? new BookingComAdapter() : input.source === "VRBO" ? new VrboAdapter() : new CSVAdapter();
+  return adapter.normalize(input);
+}
 export class DirectBookingAdapter implements NormalizedReservationAdapter {
   normalize({ content }: ReservationAdapterInput): NormalizedReservation[] { return [normalizedReservationSchema.parse(JSON.parse(content) as unknown)]; }
 }

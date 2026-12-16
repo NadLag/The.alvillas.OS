@@ -16,17 +16,23 @@ export const websiteLegalPageSchema = z.enum([
   "privacy", "terms", "cookies", "guest-privacy", "retention", "data-rights", "legal-notices"
 ]);
 
+// These delimiters identify outstanding decisions in the multilingual review pack.
+export function resolvedReviewText(value: string) {
+  return !/[⟦⟧]|\bDRAFT_ONLY\b/iu.test(value);
+}
+
+const reviewedText = (limit: number) => z.string().trim().min(1).max(limit).refine(resolvedReviewText);
 const legalCopy = z.object({
-  title: z.string().trim().min(1).max(240),
+  title: reviewedText(240),
   sections: z.array(z.object({
-    heading: z.string().trim().min(1).max(240).optional(),
-    paragraphs: z.array(z.string().trim().min(1).max(8000)).min(1).max(12)
+    heading: reviewedText(240).optional(),
+    paragraphs: z.array(reviewedText(8000)).min(1).max(12)
   }).strict()).min(1).max(24)
 }).strict();
 
 export const websiteLegalPolicySchema = z.object({
   pages: z.partialRecord(websiteLegalPageSchema, z.object({
-    approval_reference: z.string().trim().min(1).max(240),
+    approval_reference: reviewedText(240),
     en: legalCopy,
     fr: legalCopy,
     ar: legalCopy

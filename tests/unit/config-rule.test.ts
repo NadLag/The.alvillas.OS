@@ -165,6 +165,14 @@ describe("config rule registry", () => {
     const legalCopy = { title: "Reviewed policy", sections: [{ paragraphs: ["Approved text."] }] };
     const privacy = { approval_reference: "LEGAL-123", en: legalCopy, fr: legalCopy, ar: legalCopy };
     expect(parseConfigRuleValue("website.legal", { pages: { privacy } })).toEqual({ pages: { privacy } });
+    for (const locale of ["en", "fr", "ar"]) {
+      for (const incomplete of [{ ...legalCopy, title: "DRAFT_ONLY" },
+        { ...legalCopy, sections: [{ ...legalCopy.sections[0], heading: "⟦OFFICE⟧" }] },
+        { ...legalCopy, sections: [{ paragraphs: ["First", "Contact ⟦RIGHTS⟧"] }] }]) {
+        expect(() => parseConfigRuleValue("website.legal", { pages: { privacy: { ...privacy, [locale]: incomplete } } })).toThrow();
+      }
+    }
+    expect(() => parseConfigRuleValue("website.legal", { pages: { privacy: { ...privacy, approval_reference: "DRAFT_ONLY" } } })).toThrow();
     for (const key of ["cookies", "guest-privacy", "retention", "data-rights", "legal-notices"]) {
       const pages = { [key]: privacy };
       expect(parseConfigRuleValue("website.legal", { pages })).toEqual({ pages });

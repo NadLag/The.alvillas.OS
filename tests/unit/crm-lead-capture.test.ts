@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import { checkPublicationInputs } from "../../scripts/publication-inputs";
+import { jsonbFingerprint } from "@/platform/http/command-fingerprint";
 import { leadCaptureInputSchema, leadCapturePolicySchema, parseConfiguredLeadCapture, LeadConfigurationError,
   type LeadCaptureInput, type LeadCapturePolicy } from "@/modules/crm/domain/lead-capture";
 import { encryptLeadPayload, decryptLeadPayload, type LeadPayloadBinding } from "@/modules/crm/domain/lead-payload";
@@ -19,6 +21,43 @@ const binding=(value:LeadCaptureInput):LeadPayloadBinding=>({organizationId:rand
 const keys:NodeJS.ProcessEnv={NODE_ENV:"test",ENCRYPTION_KEYS:"original:"+Buffer.alloc(32,27).toString("base64")};
 
 describe("native private CRM acquisition contracts",()=>{
+  it("matches the exact public page set, translations, notice and review references without publishing", () => {
+    const section = (title: string) => ({ title, sections: [{ paragraphs: ["One", "Two"] }] });
+    const copy = { en: section("Title"), fr: section("Titre"), ar: section("العنوان") };
+    const privacy = { approval_reference: "review-1", ...copy };
+    const legal = { pages: { privacy } };
+    const assessment = { approval_reference: "notice-1", sha256: jsonbFingerprint(label) };
+    const reviewed = { assessment, privacy: { approval_reference: "review-1", sha256: jsonbFingerprint(copy) } };
+    const website_notice = { approval_reference: assessment.approval_reference, notice_sha256: assessment.sha256,
+      form: { notice_content: label, minimum_seconds: 1, maximum_seconds: 3 } };
+    const capture = { ...policy(), website_notice };
+    expect(checkPublicationInputs(legal, capture, reviewed)).toEqual({
+      matched: true, published: false, pages: 1, digest: jsonbFingerprint(reviewed)
+    });
+    for (const pages of [{ terms: privacy }, { privacy, cookies: privacy }, { privacy: { ...privacy, ar: section("Changed") } },
+      { privacy: { ...privacy, approval_reference: "other" } },
+      { privacy: { ...privacy, en: { ...copy.en, sections: [{ paragraphs: ["Two", "One"] }] } } }]) {
+      expect(() => checkPublicationInputs({ pages }, capture, reviewed)).toThrow("review_mismatch");
+    }
+    expect(() => checkPublicationInputs(legal, capture, { ...reviewed, staff: reviewed.privacy })).toThrow("review_mismatch");
+    expect(() => checkPublicationInputs(legal, policy(), reviewed)).toThrow("missing_assessment");
+    const form = { ...website_notice.form, notice_content: { ...label, fr: "Changed" } };
+    const changed = { ...website_notice, form };
+    expect(() => checkPublicationInputs(legal, { ...capture, website_notice: changed }, reviewed)).toThrow("assessment_mismatch");
+    changed.notice_sha256 = jsonbFingerprint(form.notice_content);
+    expect(() => checkPublicationInputs(legal, { ...capture, website_notice: changed }, reviewed)).toThrow("review_mismatch");
+  });
+  it("does not accept unresolved review fields in any assessment language or approval reference", () => {
+    const website_notice = { ...policy().website_notice!, form: { notice_content: label, minimum_seconds: 2, maximum_seconds: 20 } };
+    const value = { ...policy(), website_notice };
+    expect(leadCapturePolicySchema.parse(value)).toEqual(value);
+    for (const locale of ["en", "fr", "ar"]) {
+      const form = { ...website_notice.form, notice_content: { ...label, [locale]: "ALVILLAS ⟦OFFICE⟧" } };
+      expect(() => leadCapturePolicySchema.parse({ ...value, website_notice: { ...website_notice, form } })).toThrow();
+    }
+    expect(() => leadCapturePolicySchema.parse({ ...value, processing_approval_reference: "DRAFT_ONLY" })).toThrow();
+    expect(() => leadCapturePolicySchema.parse({ ...value, website_notice: { ...website_notice, approval_reference: "⟦WEB_AUTHORITY⟧" } })).toThrow();
+  });
   it("retains EN, FR and Arabic acquisition details, configured source and exact zero bedrooms",()=>{
     for(const locale of ["en","fr","ar"] as const){const value={...input(),locale,fields:{...input().fields,ownerContact:"  مالك خاص  ",objectives:"évaluation précise"}};
       const result=parseConfiguredLeadCapture(value,policy());expect(result.locale).toBe(locale);expect(result.fields.ownerContact).toBe("مالك خاص");expect(result.fields.bedrooms).toBe(0);expect(result.fields.objectives).toBe("évaluation précise");}
