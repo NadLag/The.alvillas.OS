@@ -114,7 +114,8 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:17-alpine
+        # Docker Official Image postgres:17-alpine, pinned to the verified manifest.
+        image: public.ecr.aws/docker/library/postgres@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -182,7 +183,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:17-alpine
+        image: public.ecr.aws/docker/library/postgres@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -212,6 +213,13 @@ jobs:
         run: node scripts/ci/record-verification.mjs start
       - name: Prepare independent build database
         run: npx prisma migrate deploy
+      - name: Reuse the verified service image for both restore containers
+        env:
+          POSTGRES_SERVICE: ${{ job.services.postgres.id }}
+        run: |
+          image="$(docker container inspect --format '{{.Image}}' "$POSTGRES_SERVICE")"
+          docker image tag "$image" postgres:17-alpine
+          test "$(docker image inspect --format '{{.Id}}' postgres:17-alpine)" = "$image"
       - run: npm run rehearse:restore
       - run: npm run build
         env:
@@ -253,7 +261,7 @@ jobs:
       contents: read
     services:
       postgres:
-        image: postgres:17-alpine
+        image: public.ecr.aws/docker/library/postgres@sha256:af0fdbc877fc571fd90e131fc083cd84b6ab35e2123a34192592c016cffb8428
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
