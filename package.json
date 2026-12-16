@@ -89,6 +89,9 @@
       "@simplewebauthn/browser": "$@simplewebauthn/browser",
       "@simplewebauthn/server": "$@simplewebauthn/server"
     },
+    "gcp-metadata@8.1.4": {
+      "gaxios": "7.1.4"
+    },
     "inngest": {
       "zod": "$zod"
     }

@@ -4,7 +4,6 @@ import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { bootstrapOrganizationId } from "@/platform/identity/bootstrap";
 import {
   consumeRateLimit,
-  type RateLimitClient,
   type RateLimitDecision
 } from "@/platform/rate-limit/postgres-rate-limiter";
 
@@ -35,7 +34,7 @@ export async function consumeLoginRateLimit(
     prisma as unknown as TenantTransactionRunner,
     bootstrapOrganizationId,
     async (tx) =>
-      consumeRateLimit(tx as unknown as RateLimitClient, bootstrapOrganizationId, {
+      consumeRateLimit(tx, bootstrapOrganizationId, {
         key: `login:${ip}:${email}`,
         limit: 5,
         windowSeconds: 60,
