@@ -6,7 +6,8 @@ import { taskResource } from "./operation-service";
 import { connectPropertyReservationChannel, recordPropertyReservationSync } from "@/platform/reservations/property-channel";
 import { readGuestHubCheckIn } from "@/platform/config/guest-hub-check-in";
 import { decryptSecret } from "@/platform/auth/secret-encryption";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { commandFingerprint } from "@/platform/http/command-fingerprint";
 import { headers } from "next/headers";
 import { z } from "zod";
 import type { ReservationActorContext } from "./reservation-access";
@@ -14,7 +15,7 @@ import { createManualReservationInTransaction, ReservationAuthorizationError, Re
 import { captureConfirmation } from "./reservation-history";
 import { ReservationRepository, externalKey, normalizedHash } from "../infrastructure/reservation-repository";
 import { fetchIcalFeed, feedUrl, type FeedTransport } from "../infrastructure/ical-transport";
-import { AirbnbAdapter, BookingComAdapter, CSVAdapter, ICalAdapter, VrboAdapter } from "../domain/adapters";
+import { ICalAdapter, normalizeReservationCsv } from "../domain/adapters";
 import { blockInputSchema, calendarQuerySchema, reservationStates, canTransition, changeReservationSchema, feedInputSchema, localDate, reservationImportSchema, sameGuest, terminalStates, type NormalizedReservation } from "../domain/reservation";
 import { dateToUtc, nightsBetween } from "../domain/reservation-task";
 import { prisma } from "@/platform/db/client";
@@ -265,9 +266,8 @@ async function ingestEntry(tx: TenantTransaction, ctx: ReservationActorContext, 
 export async function importReservationCsv(ctx: ReservationActorContext, input: unknown, deps: Deps = {}) {
   allowed(ctx, "create");
   const parsed = reservationImportSchema.parse(input), metadata = await meta(deps);
-  const adapter = parsed.source === "AIRBNB" ? new AirbnbAdapter() : parsed.source === "BOOKING" ? new BookingComAdapter() : parsed.source === "VRBO" ? new VrboAdapter() : new CSVAdapter();
-  const entries = adapter.normalize({ content: parsed.csv, source: parsed.source, timezone: "Africa/Casablanca", dateFormat: parsed.dateFormat });
-  const hash = createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+  const entries = normalizeReservationCsv({ content: parsed.csv, source: parsed.source, timezone: "Africa/Casablanca", dateFormat: parsed.dateFormat });
+  const hash = commandFingerprint(entries);
   return withTenant(database(deps), ctx.organizationId, async tx => {
     const repository = new ReservationRepository(tx, ctx.organizationId);
     const property = await repository.property(parsed.propertyId);

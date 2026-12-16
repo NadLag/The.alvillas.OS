@@ -8238,6 +8238,22 @@ describe("PostgreSQL baseline", () => {
     expect((await withTenant(prisma, f.organization.id, tx => tx.reservation.findFirstOrThrow())).status).toBe("CANCELLED");
   });
 
+  it("F-QA-03 rejects an ambiguous reservation file before writing bookings, blocks or a batch", async () => {
+    const f = await reservationManagementFixture();
+    const input = { propertyId: f.property.id, source: "AIRBNB", idempotencyKey: randomUUID() };
+    const first = "external_id,check_in,check_out,status\nA,2029-04-10,2029-04-14,confirmed\nB,2029-04-15,2029-04-18,blocked\n";
+    for (const last of ["C,2029-04-19,2029-04-21,not cancelled", "A,2029-04-10,2029-04-14,cancelled"]) {
+      await expect(importReservationCsv(f.ctx, { ...input, csv: first + last }, f.deps)).rejects.toThrow(/csv_(unknown_status|conflicting_identity)/u);
+      const where = { propertyId: f.property.id };
+      expect(await withTenant(prisma, f.organization.id, async tx => [
+        await tx.reservation.count({ where }), await tx.calendarBlock.count({ where }), await tx.reservationImportBatch.count({ where })
+      ])).toEqual([0, 0, 0]);
+    }
+    const corrected = { ...input, csv: first + "C,2029-04-19,2029-04-21,pending" };
+    expect(await importReservationCsv(f.ctx, corrected, f.deps)).toMatchObject({ imported: 3 });
+    expect(await importReservationCsv(f.ctx, corrected, f.deps)).toMatchObject({ imported: 0, duplicates: 3 });
+  });
+
   it("F-RES CSV normalization deduplicates source identities, retains batches, and isolates tenants and property scopes", async () => {
     const f = await reservationManagementFixture();
     const csv = "Confirmation code,Start date,End date,Guest,Guest email,Currency,Gross earnings\nHM-CSV,2029-04-10,2029-04-14,CSV Guest,csv@example.test,MAD,5000.25";
