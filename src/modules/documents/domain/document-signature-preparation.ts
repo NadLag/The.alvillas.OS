@@ -30,5 +30,5 @@ export const signaturePreparationRecoverySchema = z.discriminatedUnion("recorded
 export const signaturePreparationTargetInput = z.object({ signatureId: z.uuid() }).strict();
 export const signaturePreparationTargetSchema = z.object({ signatureId: z.uuid(), document: z.object({ id: z.uuid(), instanceId: z.uuid(), versionId: z.uuid(), title: z.string(), locale: z.enum(["en", "fr", "ar"]), sha256: sha, pageCount: z.number().int().positive() }).strict(),
   recipients: z.array(z.object({ id: z.uuid(), displayName: z.string(), email: z.email() }).strict()).min(1).max(100),
-  signing: z.object({ order: signatureSigningOrderSchema, methods: signatureMethodsSchema, delivery: signatureDeliveryOptionsSchema }).strict(), signatureLevel: z.string() }).strict();
+  signing: z.object({ order: signatureSigningOrderSchema, methods: signatureMethodsSchema, delivery: signatureDeliveryOptionsSchema }).strict(), signatureLevel: z.string(), interfaceLocale: z.enum(["en", "fr"]) }).strict();
 export const signaturePreparationReviewSchema = signaturePreparationTargetSchema.extend({ reviewFingerprint: sha });

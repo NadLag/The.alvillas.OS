@@ -6127,6 +6127,8 @@
     "addField": "Add a field",
     "review": "Review preparation",
     "reviewed": "Reviewed private preparation",
+    "arabicFrench": "The document is in Arabic. The signing interface is in French.",
+    "arabicEnglish": "The document is in Arabic. The signing interface is in English.",
     "fieldCount": "Explicit fields: {count}",
     "save": "Queue private preparation"
   },

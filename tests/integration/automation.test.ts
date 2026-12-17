@@ -19,7 +19,7 @@ import {
   type AutomationActor,
 } from "@/platform/automation/service";
 import type { AutomationRule } from "@/platform/automation/rule";
-import { consumeAutomationReference, resolveInventoryMinimumBatch } from "@/platform/events/inngest-functions";
+import { consumeAutomationReference, resolveAutomationBatch, resolveInventoryMinimumBatch } from "@/platform/events/inngest-functions";
 import { decideApproval } from "@/platform/approvals/approval-service";
 import { installAutomationLibrary } from "@/platform/automation/library";
 import { ReservationRepository } from "@/modules/reservations/infrastructure/reservation-repository";
@@ -844,6 +844,27 @@ describe("automation engine on real PostgreSQL", () => {
         expect(await tx.notification.count({ where: { eventId: { in: events.map(event => event.id) } } })).toBe(0);
       });
     } finally { await measured.$disconnect(); }
+  });
+  it("admits authentic reservation sources once despite forged names, duplicate IDs and foreign tenants in the batch", async () => {
+    const f = await fixture(), other = await fixture();
+    await save(f);
+    await save(other);
+    const source = { name: f.event.type, data: { organizationId: f.org, outboxEventId: f.event.id } };
+    const batch = [
+      { ...source, name: "ReservationModified" },
+      source, source,
+      { name: other.event.type, data: { organizationId: other.org, outboxEventId: other.event.id } },
+      { ...source, name: "InventoryBelowMinimum" }
+    ];
+    const allowed = ["ReservationConfirmed", "ReservationModified"];
+    const result = await resolveAutomationBatch(batch, allowed, db);
+    expect(result).toEqual({ organizationId: f.org, runs: await runs(f), retry: [], rejected: 3 });
+    expect(result.runs).toHaveLength(1);
+    expect(await resolveAutomationBatch(batch, allowed, db)).toEqual(result);
+    expect(await executeAutomationRun(f.org, result.runs[0], deps())).toBe("SUCCEEDED");
+    await withTenant(db, other.org, async tx => {
+      expect(await tx.automationRun.count({ where: { organizationId: other.org } })).toBe(0);
+    });
   });
   it("serializes duplicate events and concurrent workers, preserving one task and one immutable attempt", async () => {
     const f = await fixture();

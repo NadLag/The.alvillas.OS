@@ -1,3 +1,4 @@
+import { hostedInngestTarget } from "@/platform/events/inngest-runtime";
 import { parseSentryDsn } from "@/platform/observability/sentry";
 import { hasArabicPdfRenderer } from "@/platform/exports/pdf-renderer-mode";
 import { pushConfiguration } from "./web-push";
@@ -80,6 +81,8 @@ const providerRequirements: ProviderRequirement[] = [
 export function readProviderStatuses(env: Record<string, string | undefined> = process.env): ProviderStatus[] {
   return providerRequirements.map((provider) => {
     const missingKeys = provider.requiredKeys.filter((key) => !env[key]);
+    if (provider.name === "inngest" && (env.VERCEL_ENV === "preview" || env.VERCEL_ENV === "production") &&
+        !hostedInngestTarget(env)) missingKeys.push("ALVILLAS_INNGEST_BINDING_SHA256");
     const configured = provider.configuredWhen
       ? provider.configuredWhen(env)
       : missingKeys.length === 0;

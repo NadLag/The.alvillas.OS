@@ -17,7 +17,7 @@ import { Inngest, NonRetriableError } from "inngest";
 import { z } from "zod";
 import { prisma } from "@/platform/db/client";
 import { ReservationRepository } from "@/modules/reservations/infrastructure/reservation-repository";
-import { inngestDispatchCadence, inngestRuntime, inngestSchedulesEnabled, localInngestOrigin } from "./inngest-runtime";
+import { inngestDispatchCadence, hostedInngestTarget, inngestRuntime, inngestSchedulesEnabled, localInngestOrigin } from "./inngest-runtime";
 import { withTenant } from "@/platform/db/tenant";
 import { readEnv } from "@/platform/env/env";
 import { createInngestOutboxHandlers } from "./inngest";
@@ -64,7 +64,7 @@ const dispatchCadence = inngestDispatchCadence();
 export const inngest = new Inngest({
   id: "alvillas-os",
   isDev: runtime === "local" && (process.env.NODE_ENV === "development" || process.env.INNGEST_DEV === "1"),
-  ...(runtime === "hosted" ? { env: process.env.INNGEST_ENV } : {
+  ...(runtime === "hosted" ? { env: process.env.INNGEST_ENV, baseUrl: hostedInngestTarget(process.env)?.baseUrl } : {
     baseUrl: localInngestOrigin() ?? "http://127.0.0.1:8288",
     eventKey: "local"
   })
@@ -220,9 +220,19 @@ export const scheduledBusinessWork = inngest.createFunction({
   triggers: [{ cron: "14-59/15 * * * *" }]
 }, async ({ event, step }) => {
   const tick = scheduledBusinessWorkTick(event.ts ?? Date.now());
-  const organizations = await step.run("list-organizations", () => OutboxRepository.organizations(prisma));
+  const organizations = await step.run("list-organizations", async () => {
+    const tenants = await OutboxRepository.organizations(prisma);
+    // Capture the property list with discovery only when it is one bounded
+    // lookup. If unavailable, retain its separate step and all retries.
+    if (tick.operations && tenants.length === 1) {
+      const { id } = tenants[0];
+      try { return [{ id, properties: await operationSchedulerProperties(id) }]; }
+      catch { /* Leave discovery to the independent tenant step below. */ }
+    }
+    return tenants.map(({ id }) => ({ id, properties: null }));
+  });
   const failures: string[] = [];
-  for (const { id } of organizations) {
+  for (const { id, properties: discovered } of organizations) {
     const completed = await Promise.allSettled([
       step.run(`schedule-reminders-${id}`, () => runScheduledServices({
         onboarding: () => recoverOnboardingActivationJobs(id, { db: prisma }),
@@ -248,7 +258,7 @@ export const scheduledBusinessWork = inngest.createFunction({
 
     if (!tick.operations) continue;
     try {
-      const properties = await step.run(`operations-properties-${id}`, () => operationSchedulerProperties(id));
+      const properties = discovered ?? await step.run(`operations-properties-${id}`, () => operationSchedulerProperties(id));
       const pages = await Promise.allSettled(Array.from({ length: Math.ceil(properties.length / operationsBatchSize) }, async (_, index) => {
         const limit = Math.min((index + 1) * operationsBatchSize, properties.length);
         const retry: string[] = [];
@@ -278,56 +288,77 @@ export async function consumeAutomationReference(input: unknown, eventType: stri
 }
 const triggerGroups = Array.from({length:Math.ceil(automationEvents.length/10)},(_,index)=>automationEvents.slice(index*10,index*10+10));
 const inventoryMinimumEvent = "InventoryBelowMinimum";
-export const consumeAutomations = triggerGroups.map((triggers,index)=>inngest.createFunction({ id:`automation-events-${index+1}`,name:`ALVILLAS OS automation events ${index+1}`,
-  triggers:triggers.filter(event => event !== inventoryMinimumEvent).map(event=>({event})),retries:3,concurrency:{limit:5}
-},async({event,step})=>{
-  const runs=await step.run("resolve-durable-source",()=>consumeAutomationReference(event.data,event.name));
-  const {organizationId}=outboxDispatchInput.parse(event.data);
-  for(const id of runs)await step.run(`execute-${id}`,()=>executeAutomationRun(organizationId,id));
-  return {runs:runs.length};
-}));
+type AutomationSource = { name: string; data: unknown };
 
-export async function resolveInventoryMinimumBatch(events: readonly { name: string; data: unknown }[], db: OutboxDatabase = prisma) {
+export async function resolveAutomationBatch(events: readonly AutomationSource[], allowed: readonly string[], db: OutboxDatabase = prisma) {
   let organizationId: string | null = null;
   let rejected = 0;
   const seen = new Set<string>();
   const runs = new Set<string>();
-
-  for (const event of events) {
+  const retry: number[] = [];
+  for (const [index, event] of events.entries()) {
     const source = outboxDispatchInput.safeParse(event.data);
-    if (!source.success || event.name !== inventoryMinimumEvent ||
+    if (!source.success || !allowed.includes(event.name) ||
         (organizationId && source.data.organizationId !== organizationId)) {
       rejected++;
       continue;
     }
     organizationId = source.data.organizationId;
-    if (seen.has(source.data.outboxEventId)) continue;
-    seen.add(source.data.outboxEventId);
+    // A forged name for a real ID must not suppress the authentic source.
+    const key = event.name + ":" + source.data.outboxEventId;
+    if (seen.has(key)) continue;
+    seen.add(key);
     try {
       const admitted = await consumeAutomationReference(source.data, event.name, db);
       for (const id of admitted) runs.add(id);
     } catch (error) {
-      if (!(error instanceof NonRetriableError)) throw error;
-      rejected++;
+      if (error instanceof NonRetriableError) rejected++;
+      else retry.push(index);
     }
   }
-  return { organizationId, runs: [...runs], rejected };
+  return { organizationId, runs: [...runs], rejected, retry };
 }
 
-export const consumeInventoryMinimums = inngest.createFunction({
-  id: "automation-inventory-minimums",
-  name: "ALVILLAS OS inventory minimum automation",
-  triggers: [{ event: inventoryMinimumEvent }],
+export async function resolveInventoryMinimumBatch(events: readonly AutomationSource[], db: OutboxDatabase = prisma) {
+  const { retry, ...result } = await resolveAutomationBatch(events, [inventoryMinimumEvent], db);
+  if (retry.length) throw new Error("inventory_admission_unavailable");
+  return result;
+}
+
+const automationConsumer = (id: string, name: string, allowed: readonly string[]) => inngest.createFunction({
+  id, name,
+  triggers: allowed.map(event => ({ event })),
   batchEvents: { maxSize: 5, timeout: "5s", key: "event.data.organizationId" },
-  retries: 3,
-  concurrency: { limit: 5 }
+  retries: 3, concurrency: { limit: 5 }
 }, async ({ events, step }) => {
-  const { organizationId, runs, rejected } = await step.run("resolve-durable-sources", () => resolveInventoryMinimumBatch(events));
-  if (organizationId) {
-    for (const id of runs) await step.run(`execute-${id}`, () => executeAutomationRun(organizationId, id));
+  const batch = await step.run("resolve-durable-sources", () => resolveAutomationBatch(events, allowed));
+  const { organizationId, rejected } = batch;
+  if (!organizationId) return { runs: 0, rejected };
+  const runs = new Set(batch.runs);
+  let failed = false;
+  // Older inventory checkpoints have no retry list.
+  for (const index of batch.retry ?? []) {
+    const source = events[index];
+    try {
+      const recovered = await step.run(`retry-source-${index}`, () => consumeAutomationReference(source.data, source.name));
+      for (const run of recovered) runs.add(run);
+    } catch { failed = true; }
   }
-  return { runs: runs.length, rejected };
+  for (const run of runs) {
+    try { await step.run(`execute-${run}`, () => executeAutomationRun(organizationId, run)); }
+    catch { failed = true; }
+  }
+  if (failed) throw new Error("automation_batch_incomplete");
+  return { runs: runs.size, rejected };
 });
+
+export const consumeAutomations = triggerGroups.map((triggers, index) => automationConsumer(
+  `automation-events-${index + 1}`, `ALVILLAS OS automation events ${index + 1}`,
+  triggers.filter(event => event !== inventoryMinimumEvent)
+));
+export const consumeInventoryMinimums = automationConsumer(
+  "automation-inventory-minimums", "ALVILLAS OS inventory minimum automation", [inventoryMinimumEvent]
+);
 
 export const recognizeSupplierInvoices = inngest.createFunction({ id: "supplier-invoice-recognition", name: "ALVILLAS OS financial commands",
   triggers: [{ event: supplierInvoiceRecognitionRequested }, { event: supplierInvoiceReversalRequested },{event:employeeCompensationSubmissionRequested},{event:employeeCompensationRecognitionRequested},{event:employeeMonthlyRunRequested},{event:employeeEarningRunRequested},{event:externalPaymentCaptureRequested},{event:externalPaymentRefundRequested}], concurrency: { limit: 1 }, retries: 3

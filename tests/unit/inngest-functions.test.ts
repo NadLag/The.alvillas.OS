@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 import { NonRetriableError } from "inngest";
 import { createHmac } from "node:crypto";
 import { consumeAutomations, consumeInventoryMinimums, dispatchOutbox, dispatchRequestOrganization, inngestFunctions, outboxDispatchEvent, recognizeSupplierInvoices, failSupplierInvoiceRecognitions, generateDocuments, failDocumentGenerations, prepareSignatures, distributeSignatures, admitGuestAgreementSignatures, observeSignatureWebhooks, recoverSignatureIdentities, archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums, scheduledBusinessWork, scheduledBusinessWorkTick } from "@/platform/events/inngest-functions";
-import type { OutboxDatabase } from "@/platform/events/outbox-repository";
+import { OutboxRepository, type OutboxDatabase } from "@/platform/events/outbox-repository";
 import { inngestDispatchCadence, inngestSchedulesEnabled } from "@/platform/events/inngest-runtime";
 import { outboxRecovery, startFeedRecovery } from "@/platform/events/inngest-functions";
 import * as feeds from "@/modules/reservations/application/reservation-management-service";
@@ -275,5 +275,49 @@ describe("due feed recovery", () => {
     const sync = vi.spyOn(feeds, "scheduleReservationSyncs").mockResolvedValue(full);
     await expect(recover([])).resolves.toMatchObject({ feeds: { pages: 20, deferred: 1 } });
     expect(sync).toHaveBeenCalledTimes(20);
+  });
+});
+
+describe("durable worker execution counts", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it("shares admission but retains all five action checkpoints, including after a failure", async () => {
+    for (const worker of [...consumeAutomations, consumeInventoryMinimums]) {
+      expect(worker.opts.batchEvents).toEqual({ maxSize: 5, timeout: "5s", key: "event.data.organizationId" });
+      const handler = Reflect.get(worker, "fn") as (args: {
+        events: unknown[]; step: { run: (name: string) => Promise<unknown> }
+      }) => Promise<unknown>;
+      const runs = ["a", "b", "c", "d", "e"];
+      const steps: string[] = [];
+      const invoke = (fail: boolean) => handler({ events: Array(5).fill({}), step: { run: name => {
+        steps.push(name);
+        if (name === "resolve-durable-sources") return Promise.resolve({ organizationId, rejected: 0, runs, retry: fail ? [2] : [] });
+        if (fail && (name === "retry-source-2" || name === "execute-b")) return Promise.reject(new Error("unavailable"));
+        return Promise.resolve();
+      } } });
+      await expect(invoke(false)).resolves.toEqual({ runs: 5, rejected: 0 });
+      expect(steps).toEqual(["resolve-durable-sources", ...runs.map(id => "execute-" + id)]);
+      steps.length = 0;
+      await expect(invoke(true)).rejects.toThrow("automation_batch_incomplete");
+      expect(steps).toEqual(["resolve-durable-sources", "retry-source-2", ...runs.map(id => "execute-" + id)]);
+    }
+  });
+
+  it.each([false, true])("shares single tenant property discovery and recovers lookup failure (%s)", async fail => {
+    vi.spyOn(OutboxRepository, "organizations").mockResolvedValue([{ id: organizationId }]);
+    const lookup = vi.spyOn(operations, "operationSchedulerProperties").mockResolvedValue([outboxEventId]);
+    if (fail) lookup.mockRejectedValueOnce(new Error("temporary"));
+    const handler = Reflect.get(scheduledBusinessWork, "fn") as (args: {
+      event: { ts: number }; step: { run: (name: string, execute: () => Promise<unknown>) => Promise<unknown> }
+    }) => Promise<unknown>;
+    const steps: string[] = [];
+    await handler({ event: { ts: Date.parse("2026-12-17T12:29:00Z") }, step: { run: async (name, execute) => {
+      steps.push(name);
+      if (name.startsWith("schedule-operations-")) return { processed: 1, retry: [] };
+      if (!name.startsWith("schedule-")) return execute();
+    } } });
+    expect(steps).toEqual(["list-organizations", `schedule-reminders-${organizationId}`, `schedule-finance-${organizationId}`,
+      ...(fail ? [`operations-properties-${organizationId}`] : []), `schedule-operations-${organizationId}-0`]);
+    expect(lookup).toHaveBeenCalledTimes(fail ? 2 : 1);
   });
 });

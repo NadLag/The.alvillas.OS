@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { hostedInngestTarget, inngestRuntime } from "@/platform/events/inngest-runtime";
+import { readProviderStatuses } from "@/platform/providers/status";
 import { describe, expect, it, vi } from "vitest";
 import { readEnv } from "@/platform/env/env";
 import {
@@ -156,4 +159,50 @@ describe("Inngest outbox forwarding", () => {
     await expect(handlers["alvillas/outbox.dispatch.requested"]?.(event)).resolves.toBeUndefined();
     expect(transport).toHaveBeenCalledOnce();
   });
+});
+
+describe("private Inngest routing", () => {
+  const origin = "https://jobs.staging.example.test";
+  function instance(url = origin) {
+    const env = { ...staging, INNGEST_BASE_URL: url, INNGEST_EVENT_KEY: "private-qa-event", INNGEST_SIGNING_KEY: "private-qa-signature" };
+    return { ...env, ALVILLAS_INNGEST_BINDING_SHA256: createHash("sha256").update(JSON.stringify([
+      env.INNGEST_ENV, url, env.INNGEST_EVENT_KEY, env.INNGEST_SIGNING_KEY
+    ])).digest("hex") };
+  }
+
+  it("routes worker API and reference-only outbox traffic to the same pinned instance", async () => {
+    const transport = vi.fn<InngestTransport>(() => Promise.resolve({
+      ok: true, status: 200, json: () => Promise.resolve({ ids: ["receipt"], status: 200 }), text: () => Promise.resolve("")
+    }));
+    const env = readEnv(instance());
+    expect(hostedInngestTarget(env)).toEqual({ events: origin, baseUrl: origin });
+    expect(inngestRuntime(env)).toBe("hosted");
+    expect(readProviderStatuses(env).find(row => row.name === "inngest")?.status).toBe("configured");
+    await createInngestOutboxHandler(env, transport)(event);
+    const [url, request] = transport.mock.calls[0];
+    expect(url).toBe(origin + "/e/private-qa-event");
+    expect(request.redirect).toBe("error");
+    expect(JSON.parse(request.body)).toEqual({ id: event.organizationId + ":" + event.id, name: event.type,
+      ts: event.occurredAt.getTime(), data: { organizationId: event.organizationId, outboxEventId: event.id } });
+  });
+
+  it("denies mixed credentials, cross-environment reuse, split endpoints and partial rollback", () => {
+    for (const patch of [
+      { INNGEST_BASE_URL: "" }, { ALVILLAS_INNGEST_BINDING_SHA256: "" }, { INNGEST_BASE_URL: "https://other.example.test" },
+      { INNGEST_API_BASE_URL: origin }, { INNGEST_EVENT_API_BASE_URL: origin }, { INNGEST_EVENT_URL: origin },
+      { INNGEST_SIGNING_KEY: "changed" }, { INNGEST_EVENT_KEY: "changed" },
+      { VERCEL_ENV: "production", INNGEST_ENV: "production" }
+    ]) {
+      const env = readEnv({ ...instance(), ...patch });
+      expect(inngestRuntime(env)).toBe("disabled");
+      expect(readProviderStatuses(env).find(row => row.name === "inngest")?.status).toBe("missing");
+      expect(() => createInngestOutboxHandler(env)).toThrow(InngestConfigurationError);
+    }
+  });
+
+  it.each(["http://jobs.example.test", "https://127.0.0.1", "https://[::1]", "https://localhost", "https://inn.gs",
+    "https://api.inngest.com", origin + "/", origin + "/e", origin + "?key", "https://user@jobs.example.test"])(
+    "denies an unsafe or ambiguous private host even if pinned: %s", url => {
+      expect(inngestRuntime(instance(url))).toBe("disabled");
+    });
 });

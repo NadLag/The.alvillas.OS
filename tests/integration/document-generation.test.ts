@@ -1,3 +1,5 @@
+import { renderChromiumPdf } from "@/platform/exports/chromium-pdf";
+import { documentPdfInputSchema } from "@/modules/documents/domain/document-pdf";
 import { searchDocuments } from "@/modules/documents/application/document-search-service";
 import { readDocumentRetention,readDocumentRetentionPolicyContext,reviewDocumentRetention,admitDocumentRetention } from "@/modules/documents/application/document-retention-service";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -74,7 +76,7 @@ beforeAll(async () => {
   })().catch(() => response.destroy()); }); await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve)); const address = server.address(); if (!address || typeof address === "string") throw Error("Owned object transport required"); base = "http://127.0.0.1:" + address.port;
 });
 afterAll(async () => { for (const provider of signatureServers) await provider.close(); await db?.$disconnect(); await admin?.$disconnect(); if (server) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); } });
-async function fixture(financial = false, selectedLocale: "en" | "fr" = "fr", amendments = false) {
+async function fixture(financial = false, selectedLocale: "en" | "fr" | "ar" = "fr", amendments = false) {
   const organizationId = randomUUID(); await admin.organization.create({ data: { id: organizationId, name: "Actual native generation acceptance", baseCurrency: "MAD" } }); await ensureStandardIdentitySetup(organizationId, { db });
   const saved = await withTenant(db, organizationId, async tx => {
     const property = await tx.property.create({ data: { organizationId, name: "Actual original generated villa", addressLine1: "Original entered address", city: "Marrakech", propertyType: "VILLA", bedrooms: 2, bathrooms: 2, maxGuests: 4, amenities: [], photoUrls: [] } }), person = await tx.person.create({ data: { organizationId, displayName: "Actual native generator" } }), account = await tx.userAccount.create({ data: { organizationId, personId: person.id } }), role = await tx.role.create({ data: { organizationId, key: "generation_" + randomUUID(), name: "Explicit generation source grants" } }), keys = ["document:view", "document:create", "document:export", "document_template:view", "document_template:create", "document_template:export", "document_instance:view", "document_instance:create", "document_instance:export", "property:view", "property:export", "property_finance:view", "property_finance:export", "financial_transaction:view", "financial_transaction:export"], permissions = await tx.permission.findMany({ where: { organizationId, key: { in: keys } } }); expect(permissions).toHaveLength(keys.length);
@@ -86,10 +88,10 @@ async function fixture(financial = false, selectedLocale: "en" | "fr" = "fr", am
     const finance = new FinanceRepository(tx, organizationId), bank = await finance.ensureLedgerAccount({ code: "GENERATION_BANK", name: "Actual original custody", accountType: "ASSET_LOCATION", normalSide: "DEBIT" }), claim = await finance.ensureLedgerAccount({ code: "GENERATION_OWNER", name: "Actual original ownership", accountType: "CLAIM_OWNERSHIP", normalSide: "CREDIT" }), amount = Money.of("9007199254740993.07", "MAD"), dimensions = { property_id: saved.property.id };
     return finance.createFinancialTransaction({ reference, description: "Actual original generation financial evidence", idempotencyKey: randomUUID(), createdBy: ctx.actorId, occurredAt: await finance.clock(), postings: [{ ledgerAccountId: bank.id, side: "DEBIT", amount, bucket: "OWNER_REVENUE", dimensions }, { ledgerAccountId: claim.id, side: "CREDIT", amount, bucket: "OWNER_REVENUE", dimensions }] });
   }) : null, marker = "PRIVATE-TEMPLATE-" + randomUUID(), templates = [];
-  for (const locale of ["en", "fr"] as const) {
-    const definition = { schemaVersion: 1, templateKey: "actual_agreement", locale, title: (locale === "en" ? "Agreement " : "Convention ") + (financial ? "{{transaction_reference}}" : "{{property}}"), variables: financial ? [{ key: "transaction_reference", kind: "TEXT" }, { key: "transaction_amount", kind: "MONEY" }] : [{ key: "property", kind: "TEXT" }], blocks: [{ kind: "PARAGRAPH", text: marker + (financial ? " {{transaction_amount}}" : " {{property}}") }] }, draft = { documentId: null, source: { kind: "PROPERTY", id: saved.property.id }, typeKey: "generated_agreement", title: "Original " + locale + " definition", supersedesId: null, effectiveFrom: null, definition }, review = await reviewDocumentTemplate(ctx, draft, { db }), command = { ...draft, idempotencyKey: randomUUID(), reviewFingerprint: review.reviewFingerprint, reason: "Retain actual authored native language original" }, admission = await admitDocumentTemplate(ctx, command, { db, env }), completed = await completeDocumentParts(ctx, { admissionId: admission.id }, { db, env, objects: store() }); templates.push({ command, versionId: completed.version!.id });
+  for (const locale of (selectedLocale === "ar" ? ["en", "fr", "ar"] as const : ["en", "fr"] as const)) {
+    const definition = { schemaVersion: 1, templateKey: "actual_agreement", locale, title: (locale === "en" ? "Agreement " : locale === "ar" ? "اتفاقية تجريبية " : "Convention ") + (financial ? "{{transaction_reference}}" : "{{property}}"), variables: financial ? [{ key: "transaction_reference", kind: "TEXT" }, { key: "transaction_amount", kind: "MONEY" }] : [{ key: "property", kind: "TEXT" }], blocks: [{ kind: "PARAGRAPH", text: marker + (financial ? " {{transaction_amount}}" : " {{property}}") }] }, draft = { documentId: null, source: { kind: "PROPERTY", id: saved.property.id }, typeKey: "generated_agreement", title: "Original " + locale + " definition", supersedesId: null, effectiveFrom: null, definition }, review = await reviewDocumentTemplate(ctx, draft, { db }), command = { ...draft, idempotencyKey: randomUUID(), reviewFingerprint: review.reviewFingerprint, reason: "Retain actual authored native language original" }, admission = await admitDocumentTemplate(ctx, command, { db, env }), completed = await completeDocumentParts(ctx, { admissionId: admission.id }, { db, env, objects: store() }); templates.push({ command, versionId: completed.version!.id });
   }
-  const draft = { templateVersionId: templates[selectedLocale === "en" ? 0 : 1].versionId, variantVersionIds: templates.map(template => template.versionId), source: journal ? { kind: "FINANCIAL_TRANSACTION", id: journal.id } : { kind: "PROPERTY", id: saved.property.id }, title: "Actual generated archive caption", effectiveFrom: null }, review = await reviewDocumentGeneration(ctx, draft, { db, env }), command = { ...draft, idempotencyKey: randomUUID(), reviewFingerprint: review.reviewFingerprint, reason: "Generate from the retained actual native source" };
+  const draft = { templateVersionId: templates[selectedLocale === "en" ? 0 : selectedLocale === "ar" ? 2 : 1].versionId, variantVersionIds: templates.map(template => template.versionId), source: journal ? { kind: "FINANCIAL_TRANSACTION", id: journal.id } : { kind: "PROPERTY", id: saved.property.id }, title: "Actual generated archive caption", effectiveFrom: null }, review = await reviewDocumentGeneration(ctx, draft, { db, env }), command = { ...draft, idempotencyKey: randomUUID(), reviewFingerprint: review.reviewFingerprint, reason: "Generate from the retained actual native source" };
   return { organizationId, ctx, ...saved, journal, marker, templates, draft, command };
 }
 const money = (organizationId: string) => withTenant(db, organizationId, tx => tx.$queryRaw`SELECT t.id::text,t.xmin::text,md5(to_jsonb(t)::text) AS body FROM financial_transaction t WHERE organization_id=${organizationId}::uuid UNION ALL SELECT p.id::text,p.xmin::text,md5(to_jsonb(p)::text) FROM posting p WHERE organization_id=${organizationId}::uuid ORDER BY id`);
@@ -116,7 +118,18 @@ const lineage = (organizationId: string, documentId: string) => withTenant(db, o
   SELECT i.id::text,i.xmin::text,md5(to_jsonb(i)::text) AS body FROM document_instance i WHERE i.document_id=${documentId}::uuid
   UNION ALL SELECT v.id::text,v.xmin::text,md5(to_jsonb(v)::text) FROM document_version v WHERE v.document_id=${documentId}::uuid
   UNION ALL SELECT a.id::text,a.xmin::text,md5(to_jsonb(a)::text) FROM document_admission a WHERE a.document_id=${documentId}::uuid ORDER BY id`);
-async function signatureFixture(locale: "en" | "fr" = "fr", includeGuest = false) {
+// Production uses the bundled Linux browser. Exercise the same native PDF
+// renderer on developer machines with the existing local Playwright browser.
+const arabicPdf = new DocumentPdfRenderer(process.platform === "linux" ? "chromium" : {
+  async render(input) {
+    const { source } = documentPdfInputSchema.parse(input.data);
+    const { chromium } = await import("@playwright/test");
+    return renderChromiumPdf({ locale: input.locale, title: source.title, blocks: source.blocks.map(block => ({
+      kind: block.kind === "BULLET" ? "bullet" : block.kind === "HEADING" ? "heading" : "paragraph", text: block.text
+    })) }, chromium.executablePath());
+  }
+});
+async function signatureFixture(locale: "en" | "fr" | "ar" = "fr", includeGuest = false) {
   const f = await fixture(true, locale, true), keys = ["signature:view", "signature:create", "owner:view", "owner:export", "guest:view", "guest:export", "supplier:view", "supplier:create", "supplier:export", "team_member:view", "team_member:export", "staff_document:view", "staff_document:export"];
   const parties = await withTenant(db, f.organizationId, async tx => {
     const permissions = await tx.permission.findMany({ where: { organizationId: f.organizationId, key: { in: keys } } }); expect(permissions).toHaveLength(keys.length);
@@ -127,7 +140,7 @@ async function signatureFixture(locale: "en" | "fr" = "fr", includeGuest = false
   }), ctx = { ...f.ctx, authContext: { ...await authContextForAccount(f.organizationId, f.ctx.actorId, { db }), personId: f.person.id } },
     supplier = await createSupplier(ctx, { displayName: "Actual private supplier", category: "Contract service", email: "supplier-original@example.test", idempotencyKey: randomUUID(), reason: "Create the real native signature counterparty" }, { db }),
     generationReview = await reviewDocumentGeneration(ctx, f.draft, { db, env }), command = { ...f.command, reviewFingerprint: generationReview.reviewFingerprint },
-    intent = await admitDocumentGeneration(ctx, command, { db, env }), complete = await publishDocumentGeneration(ctx, { instanceId: intent.id }, { db, env, objects: store() });
+    intent = await admitDocumentGeneration(ctx, command, { db, env }), complete = await publishDocumentGeneration(ctx, { instanceId: intent.id }, { db, env, objects: store(), ...locale === "ar" ? { pdf: arabicPdf } : {} });
   if (!complete.versionId) throw Error("Actual archived native PDF required");
   const signatureDraft = { instanceId: intent.id, documentVersionId: complete.versionId, recipients: [{ kind: "OWNER" as const, id: parties.owner.id }, ...includeGuest ? [{ kind: "GUEST" as const, id: parties.guest.id }] : []] }, review = await reviewNativeSignature(ctx, signatureDraft, { db, env }),
     signatureCommand = { ...signatureDraft, idempotencyKey: randomUUID(), reviewFingerprint: review.reviewFingerprint, reason: "Request the exact original native agreement and counterparty" };
@@ -144,11 +157,11 @@ async function revokeSignaturePermission(f: Awaited<ReturnType<typeof signatureF
   await withTenant(db, f.organizationId, async tx => { const permission = await tx.permission.findFirstOrThrow({ where: { organizationId: f.organizationId, key } });
     await tx.rolePermission.deleteMany({ where: { organizationId: f.organizationId, roleId: f.assignment.roleId, permissionId: permission.id } }); });
 }
-async function preparationFixture(locale: "en" | "fr" = "fr", shared?: Awaited<ReturnType<typeof ownedSignatureProvider>>, includeGuest = false) {
+async function preparationFixture(locale: "en" | "fr" | "ar" = "fr", shared?: Awaited<ReturnType<typeof ownedSignatureProvider>>, includeGuest = false, interfaceLocale?: "en" | "fr") {
   const f = await signatureFixture(locale, includeGuest), http = shared ?? await ownedSignatureProvider(); if (!shared) signatureServers.push(http);
   await withTenant(db, f.organizationId, tx => new ConfigRuleRepository(tx, f.organizationId).createVersion({ key: "documents.signatures", scopeType: "organization", effectiveFrom: new Date("2020-01-01"), reason: "Explicit owned technical provider contract; no legal acceptance claim",
     value: { source: "NATIVE_DOCUMENT_SIGNATURES", provider: "DOCUMENSO", enabled: true, account: { origin: http.origin, teamId: http.teamId, scopeEnvelopeId: http.scopeEnvelopeId, scopeReference: http.scopeReference },
-      legal: { signatureLevel: "owned technical fixture only", ownerDecisionReference: "owned legal decision fixture", certificateDecisionReference: "owned certificate decision fixture" },
+      legal: { signatureLevel: "owned technical fixture only", ownerDecisionReference: "owned legal decision fixture", certificateDecisionReference: "owned certificate decision fixture", ...interfaceLocale ? { arabicDocument: { interfaceLocale, decisionReference: "Test language decision only" } } : {} },
       signing: { order: "SEQUENTIAL", methods: { typed: true, draw: false, upload: false }, delivery: { expiration: { unit: "day", amount: 17 }, reminders: { sendAfter: { disabled: true }, repeatEvery: { disabled: true } },
         emailSettings: { recipientSigningRequest: true, recipientRemoved: false, recipientSigned: false, documentPending: false, documentCompleted: true, documentDeleted: false, ownerDocumentCompleted: true, ownerRecipientExpired: true, ownerDocumentCreated: false } } } } }));
   const signature = await admitNativeSignature(f.ctx, f.signatureCommand, { db, env }), row = await withTenant(db, f.organizationId, tx => new DocumentRepository(tx, f.organizationId).signature(signature.id)); if (!row) throw Error("Original signature required");
@@ -160,6 +173,24 @@ async function admitPreparation(f: Awaited<ReturnType<typeof preparationFixture>
   const receipt = await admitSignaturePreparation(f.ctx, f.preparationCommand, f.deps), event = await withTenant(db, f.organizationId, tx => tx.outboxEvent.findUniqueOrThrow({ where: { organizationId_idempotencyKey: { organizationId: f.organizationId, idempotencyKey: signaturePreparationOutboxKey(f.ctx.actorId, receipt.idempotencyKey) } } }));
   return { receipt, reference: { organizationId: f.organizationId, outboxEventId: event.id } };
 }
+it("requires an explicit signing interface decision for Arabic originals before any provider request", async () => {
+  const http = await ownedSignatureProvider(); signatureServers.push(http);
+  await expect(preparationFixture("ar", http)).rejects.toThrow("document_configuration_unavailable");
+  expect(http.calls).toHaveLength(0);
+});
+it.each(["fr", "en"] as const)("keeps Arabic originals and binds the approved %s interface", async interfaceLocale => {
+  const f = await preparationFixture("ar", undefined, false, interfaceLocale);
+  const target = await readSignaturePreparationTarget(f.ctx, { signatureId: f.signature.id }, f.deps);
+  expect(target).toMatchObject({ document: { locale: "ar" }, interfaceLocale });
+  const prepared = await admitPreparation(f);
+  expect((await executeSignaturePreparationReference(prepared.reference, f.deps)).state).toBe("PREPARED");
+  const attempt = await withTenant(db, f.organizationId, tx => new SignaturePreparationRepository(tx, f.organizationId).preparationAttempt(f.signature.id));
+  const requestId = attempt!.evidence.find(row => row.kind === "PREPARED")!.providerRequestId!;
+  const request = await f.http.provider.readSignatureRequest({ requestId, reference: f.signature.id });
+  expect(request.locale).toBe(interfaceLocale);
+  const original = await f.http.provider.downloadSignatureRequest({ requestId, reference: f.signature.id, itemId: request.items[0].id, version: "original" });
+  expect(original.sha256).toBe(target.document.sha256);
+});
 async function distributionFixture(locale: "en" | "fr" = "fr") {
   const f = await preparationFixture(locale), prepared = await admitPreparation(f); expect((await executeSignaturePreparationReference(prepared.reference, f.deps)).state).toBe("PREPARED");
   await withTenant(db, f.organizationId, async tx => { const permission = await tx.permission.findFirstOrThrow({ where: { organizationId: f.organizationId, key: "signature:edit" } }); await tx.rolePermission.create({ data: { organizationId: f.organizationId, roleId: f.assignment.roleId, permissionId: permission.id } }); });
@@ -283,6 +314,18 @@ async function signedArchiveFixture() {
   return { ...f, ctx, original, callback, archive, archiveReference: { organizationId: f.organizationId, outboxEventId: outbox.id } };
 }
 describe("native original signed archive publication", () => {
+  it("blocks a changed completion instant before creating any archive artifact", async () => {
+    const f = await signedArchiveFixture(), before = await money(f.organizationId);
+    const posts = f.http.calls.filter(call => call.method === "POST").length;
+    f.http.state.lifecycle.signedAt = "2025-10-01T12:00:00.000Z";
+    await expect(executeSignedArchiveReference(f.archiveReference, f.deps)).rejects.toThrow("document_source_changed");
+    const row = await withTenant(db, f.organizationId, tx => new SignedSignatureRepository(tx, f.organizationId).signedArchive(f.archive.id));
+    expect(row?.artifacts).toHaveLength(0);
+    expect(row?.evidence).toHaveLength(0);
+    expect(f.http.calls.filter(call => call.method === "POST")).toHaveLength(posts);
+    expect((await reviewSignedArchive(f.ctx, { signatureId: f.signature.id }, f.deps)).receipt.state).toBe("PENDING");
+    expect(await money(f.organizationId)).toEqual(before);
+  });
   it("publishes both real provider PDFs with system attribution and preserves every original financial row", async () => {
     const f = await signedArchiveFixture(), before = await money(f.organizationId), original = await lineage(f.organizationId, f.complete.documentId), posts = f.http.calls.filter(call => call.method === "POST").length;
     expect((await reviewSignedArchive(f.ctx, { signatureId: f.signature.id }, f.deps)).receipt).toMatchObject({ state: "PENDING", signedVersionId: null, certificateVersionId: null });
