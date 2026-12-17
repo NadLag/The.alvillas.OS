@@ -1,6 +1,7 @@
 import type { TenantTransaction } from "@/platform/db/tenant";
 import { commandFingerprint } from "@/platform/http/command-fingerprint";
 import { signatureRequestMetadataSchema } from "@/platform/providers/signature-contract";
+import { signatureInterfaceLocale } from "../domain/document-signature-policy";
 import { nativeSignatureRecipientPayloadSchema } from "../domain/document-signature-command";
 import { DocumentAccessError, DocumentConflictError } from "../domain/document-command";
 import { SignaturePreparationRepository } from "../infrastructure/signature-preparation-repository";
@@ -18,6 +19,6 @@ export async function retainedSignatureProviderContract(tx: TenantTransaction, o
     if (!descriptor || !captured || captured.identityHash !== recipient.identityHash || captured.fingerprint !== identity.fingerprint || descriptor.fingerprint !== identity.fingerprint || commandFingerprint(descriptor.reference) !== recipient.identityHash || commandFingerprint(identity.reference) !== recipient.identityHash || identity.organizationId !== organizationId || identity.signatureId !== signature.id || identity.recipientId !== recipient.id) throw new DocumentConflictError();
     const contact = openNativeSignatureRecipient(identity, recipient.emailCipher, env); return { name: contact.displayName, email: contact.email, role: layout.role, signingOrder: layout.signingOrder, fields: layout.fields };
   });
-  if (recipients.length !== signature.recipients.length) throw new DocumentConflictError(); const policy = original.snapshot.providerPolicy.value, metadata = signatureRequestMetadataSchema.parse({ reference: signature.id, title: version.title, locale: native.snapshot.document.locale, signingOrder: policy.signing.order, methods: policy.signing.methods, delivery: policy.signing.delivery, file: { name: version.admission.fileName, sha256: version.admission.sha256 }, recipients });
+  if (recipients.length !== signature.recipients.length) throw new DocumentConflictError(); const policy = original.snapshot.providerPolicy.value, metadata = signatureRequestMetadataSchema.parse({ reference: signature.id, title: version.title, locale: signatureInterfaceLocale(native.snapshot.document.locale, policy), signingOrder: policy.signing.order, methods: policy.signing.methods, delivery: policy.signing.delivery, file: { name: version.admission.fileName, sha256: version.admission.sha256 }, recipients });
   if (commandFingerprint(metadata) !== original.snapshot.contractHash) throw new DocumentConflictError(); return { repository, intent, original, signature, version, metadata, policy };
 }

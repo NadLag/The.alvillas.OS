@@ -88,6 +88,14 @@ jobs:
       - run: npm ci
       - name: Record exact verification source
         run: node scripts/ci/record-verification.mjs start
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.13"
+      - name: Verify offline signed archive integrity and revocation
+        run: |
+          python -m venv "$RUNNER_TEMP/seal"
+          "$RUNNER_TEMP/seal/bin/python" -m pip install --require-hashes --only-binary=:all: -r scripts/signed-archive-requirements.txt
+          "$RUNNER_TEMP/seal/bin/python" -I -B tests/scripts/test_signed_archive.py
       - run: npm run test:unit -- --reporter=default --reporter=json --outputFile=ci-evidence/unit.json
       - name: Record verification outcome
         if: always()

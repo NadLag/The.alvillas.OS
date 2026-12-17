@@ -18,7 +18,7 @@ import { paymentRefundIntent, paymentRefundLookup, verifiedPayPalRefundResult, P
 import { z } from "zod";
 import { readBoundedResponseBytes } from "@/platform/http/read-exact-response";
 import {validateEmailPdfAttachments,requireEmailAttachmentTransportSize} from "./email-attachments";
-import { captureSignatureRequest, signatureMaximumEvidenceBytes, signatureMaximumPdfBytes, signatureTransportTimeoutMs, signatureRequestIdSchema, signatureRecipientRoleSchema, signatureProviderStatusSchema, signatureDownloadInputSchema, signatureCertificateInputSchema, signatureRequestHasCompletedActions, signatureExpirationSchema, signatureEmailSettingsSchema, signatureRequestObservationSchema,
+import { signatureCompletionFingerprint, captureSignatureRequest, signatureMaximumEvidenceBytes, signatureMaximumPdfBytes, signatureTransportTimeoutMs, signatureRequestIdSchema, signatureRecipientRoleSchema, signatureProviderStatusSchema, signatureDownloadInputSchema, signatureCertificateInputSchema, signatureRequestHasCompletedActions, signatureExpirationSchema, signatureEmailSettingsSchema, signatureRequestObservationSchema,
   SignatureProviderError, SignatureProviderConfigurationError, type SignatureRequestInput, type SignatureRequestReceipt, type SignatureRequestObservation, type SignatureRequestDownloadInput, type SignatureRequestDownload, type SignatureCertificateDownloadInput, type SignatureCertificateDownload } from "./signature-request";
 
 export type HttpTransport = (
@@ -212,13 +212,15 @@ export class DocumensoSignatureProvider implements SignatureProvider {
     // The provider can return its unsigned original for a premature signed download. Verify
     // completion before and after the authenticated binary read instead of trusting the query.
     const downloaded = await this.signaturePdf("/envelope/item/" + encodeURIComponent(input.itemId) + "/download?version=" + input.version);
-    const observation = await this.readSignatureRequest(lookup); if (!eligible(observation)) throw new SignatureProviderError("NONE", 200);
+    const observation = await this.readSignatureRequest(lookup); if (!eligible(observation) || (signatureRequestHasCompletedActions(before) &&
+        signatureCompletionFingerprint(before) !== signatureCompletionFingerprint(observation))) throw new SignatureProviderError("NONE", 200);
     return { requestId: input.requestId, itemId: input.itemId, version: input.version, ...downloaded, observation };
   }
   async downloadSignatureCertificate(raw: SignatureCertificateDownloadInput): Promise<SignatureCertificateDownload> {
     const input = signatureCertificateInputSchema.parse(raw), before = await this.readSignatureRequest(input); if (!signatureRequestHasCompletedActions(before)) throw new SignatureProviderError("NONE");
     const downloaded = await this.signaturePdf("/envelope/" + encodeURIComponent(input.requestId) + "/certificate/download"), observation = await this.readSignatureRequest(input);
-    if (!signatureRequestHasCompletedActions(observation)) throw new SignatureProviderError("NONE", 200);
+    if (!signatureRequestHasCompletedActions(observation) ||
+        signatureCompletionFingerprint(before) !== signatureCompletionFingerprint(observation)) throw new SignatureProviderError("NONE", 200);
     return { requestId: input.requestId, ...downloaded, observation };
   }
   private async signaturePdf(path: string) {

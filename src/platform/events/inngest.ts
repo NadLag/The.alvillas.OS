@@ -13,7 +13,7 @@ import type { TenantTransactionRunner } from "@/platform/db/tenant";
 import { z } from "zod";
 import { digestEventType } from "@/platform/notifications/digest";
 import { deliverDigest } from "@/platform/notifications/digest-service";
-import { inngestRuntime, localInngestOrigin } from "./inngest-runtime";
+import { hostedInngestTarget, inngestRuntime, localInngestOrigin } from "./inngest-runtime";
 import { outboxDispatchEvent } from "./outbox";
 
 export type InngestSendResult = {
@@ -51,7 +51,7 @@ export function createInngestOutboxHandler(
   transport: InngestTransport = fetch
 ) {
   const runtime = inngestRuntime(env);
-  const origin = runtime === "local" ? localInngestOrigin(env) : "https://inn.gs";
+  const origin = runtime === "local" ? localInngestOrigin(env) : hostedInngestTarget(env)?.events;
   const eventKey = runtime === "local" ? "local" : env.INNGEST_EVENT_KEY;
 
   if (runtime === "disabled" || !origin || !eventKey) {

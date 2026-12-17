@@ -24,7 +24,7 @@ const outboxKey = (actorId: string, nonce: string) => "document-signature-prepar
 export { outboxKey as signaturePreparationOutboxKey };
 function targetView(current: Awaited<ReturnType<typeof signaturePreparationTargetContext>>, pageCount: number) {
   return signaturePreparationTargetSchema.parse({ signatureId: current.row.id, document: { id: current.current.instance.documentId, instanceId: current.current.instance.id, versionId: current.current.version.id, title: current.current.version.title, locale: current.current.instance.document.locale, sha256: current.current.version.admission.sha256, pageCount },
-    recipients: current.recipients.map(({ id, displayName, email }) => ({ id, displayName, email })), signing: current.policy.value.signing, signatureLevel: current.policy.value.legal.signatureLevel });
+    recipients: current.recipients.map(({ id, displayName, email }) => ({ id, displayName, email })), signing: current.policy.value.signing, interfaceLocale: current.interfaceLocale, signatureLevel: current.policy.value.legal.signatureLevel });
 }
 async function actualPages(ctx: DocumentActorContext, versionId: string, deps: SignaturePreparationDependencies) {
   const file = await downloadDocumentVersion(ctx, { versionId }, { ...deps, objects: deps.objects ?? configuredDocumentObjects() }); return documentPdfPageCount(file.bytes);

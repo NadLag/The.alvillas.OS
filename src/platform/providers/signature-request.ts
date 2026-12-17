@@ -1,6 +1,21 @@
+import { jsonbFingerprint } from "@/platform/http/command-fingerprint";
 import { createHash } from "node:crypto";
 import { signatureRequestInputSchema, signatureMaximumPdfBytes, signatureRequestIdSchema, signatureExpirationSchema, signatureEmailSettingsSchema, SignatureProviderError, SignatureProviderConfigurationError, type SignatureRequestInput, type SignatureRequestObservation } from "./signature-contract";
 export * from "./signature-contract";
+
+// Completion is an immutable event. A recipient may open the document again,
+// and the API may reorder arrays, without changing who signed which item.
+export function signatureCompletionFingerprint(observation: Omit<SignatureRequestObservation, "evidence">) {
+  const { requestId, reference, teamId, createdAt, items, recipients, fields, status } = observation;
+  const byId = (a: { id: number }, b: { id: number }) => a.id - b.id;
+  return jsonbFingerprint({
+    requestId, reference, teamId, createdAt: createdAt ?? null, status, items,
+    recipients: recipients.map(({ id, name, email, role, signingOrder, signingStatus, signedAt }) => ({
+      id, name, email, role, signingOrder, signingStatus, signedAt
+    })).sort(byId),
+    fields: [...fields].sort(byId)
+  });
+}
 
 /** Completion requires every actual signer/approver, rather than a status alone. */
 export function signatureRequestHasCompletedActions(actual: SignatureRequestObservation) {

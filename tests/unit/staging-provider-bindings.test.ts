@@ -55,6 +55,19 @@ describe("F-FND-10 protected staging bindings", () => {
     }
   });
 
+  it("requires private routing and credential binding together on the protected branch", () => {
+    const endpoint = { ...rows[0], key: "INNGEST_BASE_URL", type: "encrypted" };
+    const binding = { ...rows[0], key: "ALVILLAS_INNGEST_BINDING_SHA256", type: "sensitive" };
+    const check = (...extra: unknown[]) => assertStagingBindings({ hiddenProductionEnvCount: 0, envs: [...rows, ...extra] });
+    expect(() => check(endpoint, binding)).not.toThrow();
+    expect(() => check(endpoint)).toThrow();
+    expect(() => check(binding)).toThrow();
+    expect(() => check(endpoint, { ...binding, type: "encrypted" })).toThrow();
+    expect(() => check({ ...endpoint, gitBranch: null }, binding)).toThrow();
+    expect(() => check(endpoint, binding, binding)).toThrow();
+    expect(() => check({ ...endpoint, key: "INNGEST_API_BASE_URL" })).toThrow();
+  });
+
   it("accepts separate QA resources without reading their values", () => {
     const data = { hiddenProductionEnvCount: 0, envs: [...rows, { key: "R2_BUCKET", type: "sensitive", target: [], customEnvironmentIds: ["qa"] }] };
     expect(() => assertStagingBindings(data)).not.toThrow();

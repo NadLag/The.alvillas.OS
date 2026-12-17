@@ -20,12 +20,16 @@ export function assertStagingBindings(payload: unknown) {
   // Strip values, editor identities and comments before inspecting any scopes.
   const parsed = metadata.safeParse(payload);
   if (!parsed.success) throw new Error("Invalid provider metadata");
-  for (const key of stagingProviderKeys) {
+  const privateWorker = ["INNGEST_BASE_URL", "ALVILLAS_INNGEST_BINDING_SHA256"];
+  const usesPrivateWorker = parsed.data.envs.some(row => privateWorker.includes(row.key));
+  if (parsed.data.envs.some(row => ["INNGEST_EVENT_URL", "INNGEST_API_BASE_URL", "INNGEST_EVENT_API_BASE_URL"].includes(row.key)
+      && row.target?.includes("preview"))) throw new Error("Split worker routing is unavailable");
+  for (const key of [...stagingProviderKeys, ...usesPrivateWorker ? privateWorker : []]) {
     const found = parsed.data.envs.filter(item => item.key === key);
     const row = found[0];
     if (found.length !== 1 || row.target?.length !== 1 || row.target[0] !== "preview" ||
         row.gitBranch !== stagingTarget.credentialBranch || row.customEnvironmentIds?.length ||
-        row.type !== (key === "DOCUMENSO_URL" ? "encrypted" : "sensitive")) {
+        row.type !== (key === "DOCUMENSO_URL" || key === "INNGEST_BASE_URL" ? "encrypted" : "sensitive")) {
       throw new Error("Invalid provider scope for " + key);
     }
   }

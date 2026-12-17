@@ -6127,6 +6127,8 @@
     "addField": "Ajouter un champ",
     "review": "Vérifier la préparation",
     "reviewed": "Préparation privée vérifiée",
+    "arabicFrench": "Le document est en arabe. L’interface de signature est en français.",
+    "arabicEnglish": "Le document est en arabe. L’interface de signature est en anglais.",
     "fieldCount": "Champs explicites : {count}",
     "save": "Mettre la préparation privée en attente"
   },
