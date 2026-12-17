@@ -727,9 +727,13 @@ export class ReservationRepository {
   }
   feed(id: string) { return this.tx.reservationFeed.findFirst({ where: { organizationId: this.organizationId, id, archivedAt: null }, include: { channel: { select: { syncEndpointEncrypted: true, status: true, importEnabled: true, syncMode: true } } } }); }
 
-  async claimFeed(id: string, now: Date) {
+  async claimFeed(id: string, now: Date, dueThrough?: Date) {
     const token = crypto.randomUUID();
-    const result = await this.tx.reservationFeed.updateMany({ where: { organizationId: this.organizationId, id, enabled: true, archivedAt: null, OR: [{ leasedUntil: null }, { leasedUntil: { lt: now } }] }, data: { leaseToken: token, leasedUntil: new Date(now.getTime() + 120000), lastAttemptAt: now } });
+    const result = await this.tx.reservationFeed.updateMany({ where: {
+      organizationId: this.organizationId, id, enabled: true, archivedAt: null,
+      ...(dueThrough && this.dueFeedWhere(dueThrough)),
+      OR: [{ leasedUntil: null }, { leasedUntil: { lte: now } }]
+    }, data: { leaseToken: token, leasedUntil: new Date(now.getTime() + 120000), lastAttemptAt: now } });
     return result.count ? token : null;
   }
   updateFeed(id: string, data: Prisma.ReservationFeedUncheckedUpdateInput) { return this.tx.reservationFeed.update({ where: { organizationId: this.organizationId, id }, data }); }
@@ -742,10 +746,15 @@ export class ReservationRepository {
     return this.tx.feedSyncRun.create({ data: { organizationId: this.organizationId, feedId, status, ...counts, errorCode, createdBy: actorId } });
   }
   private dueFeedWhere(now: Date): Prisma.ReservationFeedWhereInput {
-    return { organizationId: this.organizationId, enabled: true, archivedAt: null, channel: { status: "ACTIVE", importEnabled: true, syncMode: "ICAL", archivedAt: null },
+    return { organizationId: this.organizationId, enabled: true, archivedAt: null, channel: { status: "ACTIVE", importEnabled: true, syncMode: "ICAL", archivedAt: null, syncEndpointEncrypted: { not: null } },
       nextSyncAt: { lte: now }, OR: [{ leasedUntil: null }, { leasedUntil: { lte: now } }] };
   }
-  dueFeeds(now: Date) { return this.tx.reservationFeed.findMany({ where: this.dueFeedWhere(now), orderBy: [{ nextSyncAt: "asc" }, { id: "asc" }], take: 100 }); }
+  dueFeeds(now: Date, limit: number) {
+    return this.tx.reservationFeed.findMany({
+      where: this.dueFeedWhere(now), orderBy: [{ nextSyncAt: "asc" }, { id: "asc" }], take: limit,
+      select: { id: true, propertyId: true, bookingChannelId: true, createdBy: true }
+    });
+  }
   async hasDueFeeds(now: Date) { return Boolean(await this.tx.reservationFeed.findFirst({ where: this.dueFeedWhere(now), select: { id: true } })); }
   createBlock(input: { propertyId: string; source: string; kind: string; checkIn: string; checkOut: string; reason?: string; externalId?: string | null; idempotencyKey: string }, actorId: string) {
     return this.tx.calendarBlock.upsert({ where: { organizationId_idempotencyKey: { organizationId: this.organizationId, idempotencyKey: input.idempotencyKey } }, update: {}, create: { ...input, organizationId: this.organizationId, checkIn: dateToUtc(input.checkIn), checkOut: dateToUtc(input.checkOut), createdBy: actorId } });

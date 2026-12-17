@@ -28,7 +28,17 @@ describe("offline Inngest execution estimates", () => {
     expect(rows[9]).toMatchObject({ properties: 500, scheduled: 47616 });
   });
 
-  it.each([["--organizations", "0"], ["--organizations", "1.5"], ["--calendar-wake-fraction", "1.01"],
+  it("prices lone first pages, extra pages, sparse drains, actions and retries separately", () => {
+    const args = ["--events-per-property-per-day", "5", "--feed-only-fraction", "0.75", "--events-per-drain", "1",
+      "--executions-per-event", "4", "--retry-attempts-per-event", "1", "--other-executions", "1031"];
+    expect(forecast(...args)[6]).toMatchObject({ properties: 10, feedPages: 8928, sharedFeedPages: 6696,
+      feedSteps: 2232, drainSteps: 1550, eventExecutions: 6200, retrySteps: 1550, monthly: 45299 });
+    expect(forecast(...args, "--feed-pages-per-wake", "5")[9]).toMatchObject({ properties: 500, feedPages: 44640, sharedFeedPages: 0, feedSteps: 44640 });
+    expect(forecast(...args, "--organizations", "2")[6]).toMatchObject({ sharedFeedPages: 0, feedSteps: 17856 });
+  });
+
+  it.each([["--feed-only-fraction", "1.01"], ["--feed-pages-per-wake", "21"], ["--events-per-drain", "0"],
+    ["--executions-per-event", "0"], ["--retry-attempts-per-event", "-1"], ["--organizations", "0"], ["--organizations", "1.5"], ["--calendar-wake-fraction", "1.01"],
     ["--other-executions", "-1"], ["--events-per-property-per-day", "1e20"]])("rejects unsafe %s %s", (key, value) => {
     expect(() => forecast(key, value)).toThrow();
   });
