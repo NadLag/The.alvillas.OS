@@ -6,6 +6,8 @@ import { createHmac } from "node:crypto";
 import { consumeAutomations, consumeInventoryMinimums, dispatchOutbox, dispatchRequestOrganization, inngestFunctions, outboxDispatchEvent, recognizeSupplierInvoices, failSupplierInvoiceRecognitions, generateDocuments, failDocumentGenerations, prepareSignatures, distributeSignatures, admitGuestAgreementSignatures, observeSignatureWebhooks, recoverSignatureIdentities, archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums, scheduledBusinessWork, scheduledBusinessWorkTick } from "@/platform/events/inngest-functions";
 import type { OutboxDatabase } from "@/platform/events/outbox-repository";
 import { inngestDispatchCadence, inngestSchedulesEnabled } from "@/platform/events/inngest-runtime";
+import { outboxRecovery, startFeedRecovery } from "@/platform/events/inngest-functions";
+import * as feeds from "@/modules/reservations/application/reservation-management-service";
 import * as operations from "@/modules/reservations/application/operation-automation";
 
 const organizationId = "018f0a0b-0000-7000-9000-000000000001";
@@ -214,5 +216,64 @@ describe("Inngest signed outbox dispatcher", () => {
       list.mockRestore();
       schedule.mockRestore();
     }
+  });
+});
+
+describe("due feed recovery", () => {
+  const work = { id: organizationId, outbox: false, feeds: true, calendar: false, dueThrough: Date.parse("2026-12-17T00:00:00Z") };
+  const full = { attempted: 100, failed: 1, more: true };
+  const last = { ...full, more: false };
+  afterEach(() => vi.restoreAllMocks());
+
+  function recover(steps: string[], due = [work], failDispatch = false) {
+    const handler = Reflect.get(outboxRecovery!, "fn") as (input: {
+      step: { run: (name: string, execute: () => Promise<unknown>) => Promise<unknown> };
+    }) => Promise<unknown>;
+    return handler({ step: { run: async (name, execute) => {
+      steps.push(name);
+      if (name === "find-due-organizations") return startFeedRecovery(due);
+      if (name.startsWith("drain-due-outbox-")) {
+        if (failDispatch) throw new Error("exhausted retries");
+        return { dispatched: 1, failed: 0, skipped: 0 };
+      }
+      if (name.startsWith("refresh-calendar-")) return 1;
+      return execute();
+    } } });
+  }
+
+  it("handles a lone due page inside discovery and checkpoints each continuation with the same cutoff", async () => {
+    const sync = vi.spyOn(feeds, "scheduleReservationSyncs").mockResolvedValue(last);
+    const steps: string[] = [];
+    await expect(recover(steps)).resolves.toMatchObject({ feeds: { pages: 1, attempted: 100 } });
+    expect(steps).toEqual(["find-due-organizations"]);
+    steps.length = 0;
+    for (let page = 0; page < 4; page++) sync.mockResolvedValueOnce(full);
+    await expect(recover(steps)).resolves.toMatchObject({ feeds: { pages: 5, attempted: 500, failed: 5, deferred: 0 } });
+    expect(steps).toEqual(["find-due-organizations", ...[1, 2, 3, 4].map(i => `sync-reservation-feeds-${organizationId}-${i}`)]);
+    expect(sync.mock.calls).toEqual(Array(6).fill([organizationId, { dueThrough: new Date(work.dueThrough) }]));
+  });
+
+  it("isolates transient discovery failure and preserves the durable feed retry step", async () => {
+    const sync = vi.spyOn(feeds, "scheduleReservationSyncs").mockRejectedValueOnce(new Error("DB unavailable")).mockResolvedValue(last);
+    const steps: string[] = [];
+    await recover(steps);
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(steps).toEqual(["find-due-organizations", `sync-reservation-feeds-${organizationId}`]);
+  });
+
+  it("does not share when other work is due and finishes independent recovery before surfacing failure", async () => {
+    const sync = vi.spyOn(feeds, "scheduleReservationSyncs").mockRejectedValueOnce(new Error("page failed")).mockResolvedValue(last);
+    const steps: string[] = [];
+    await expect(recover(steps, [{ ...work, outbox: true, calendar: true }, { ...work, id: outboxEventId }], true))
+      .rejects.toThrow("Scheduled recovery failed: outbox, feeds");
+    expect(steps).toEqual(["find-due-organizations", `drain-due-outbox-${organizationId}`, `sync-reservation-feeds-${organizationId}`,
+      `refresh-calendar-${organizationId}`, `sync-reservation-feeds-${outboxEventId}`]);
+    expect(sync.mock.calls.map(([id]) => id)).toEqual([organizationId, outboxEventId]);
+  });
+
+  it("bounds a persistent backlog and leaves the remainder eligible at the next tick", async () => {
+    const sync = vi.spyOn(feeds, "scheduleReservationSyncs").mockResolvedValue(full);
+    await expect(recover([])).resolves.toMatchObject({ feeds: { pages: 20, deferred: 1 } });
+    expect(sync).toHaveBeenCalledTimes(20);
   });
 });

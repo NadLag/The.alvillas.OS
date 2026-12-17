@@ -291,7 +291,7 @@ export async function importReservationCsv(ctx: ReservationActorContext, input: 
   }, { timeout: 120000 });
 }
 
-export async function syncReservationFeed(ctx: ReservationActorContext, feedId: string, deps: Deps = {}) {
+export async function syncReservationFeed(ctx: ReservationActorContext, feedId: string, deps: Deps & { dueThrough?: Date } = {}) {
   allowed(ctx, "configure"); z.uuid().parse(feedId);
   const db = database(deps), now = deps.now ?? new Date(), metadata = await meta(deps);
   const claim = await withTenant(db, ctx.organizationId, async tx => {
@@ -301,7 +301,7 @@ export async function syncReservationFeed(ctx: ReservationActorContext, feedId: 
     if (!property) throw new ReservationNotFoundError();
     allowed(ctx, "configure", feed.propertyId, undefined, undefined, property); allowed(ctx, "create", feed.propertyId, undefined, undefined, property); allowed(ctx, "edit", feed.propertyId, undefined, undefined, property);
     if (feed.channel.status !== "ACTIVE" || !feed.channel.importEnabled || feed.channel.syncMode !== "ICAL" || !feed.channel.syncEndpointEncrypted) return null;
-    const policy = await repository.feedPolicy(feed.propertyId, now), token = await repository.claimFeed(feed.id, now);
+    const policy = await repository.feedPolicy(feed.propertyId, now), token = await repository.claimFeed(feed.id, now, deps.dueThrough);
     return token ? { feed, token, property, policy } : null;
   });
   if (!claim) return { status: "BUSY", imported: 0, modified: 0, suspected: 0 };
@@ -388,16 +388,20 @@ export async function syncReservationFeed(ctx: ReservationActorContext, feedId: 
   }
 }
 
-export async function scheduleReservationSyncs(organizationId: string, deps: Deps = {}) {
+export async function scheduleReservationSyncs(organizationId: string, deps: Deps & { dueThrough?: Date } = {}) {
   const db = database(deps), now = deps.now ?? new Date();
-  const feeds = await withTenant(db, organizationId, tx => new ReservationRepository(tx, organizationId).dueFeeds(now));
+  const dueThrough = deps.dueThrough ?? now;
+  const pageSize = 100;
+  const started = performance.now();
+  const feeds = await withTenant(db, organizationId, tx => new ReservationRepository(tx, organizationId).dueFeeds(dueThrough, pageSize + 1));
   const results: Array<{ status: string }> = [];
   const processFeed = async (feed: (typeof feeds)[number]) => {
     const recordDenied = async () => withTenant(db, organizationId, async tx => {
-      const repository = new ReservationRepository(tx, organizationId), current = await repository.feed(feed.id);
-      if (!current || (current.leasedUntil && current.leasedUntil > now)) return;
+      const repository = new ReservationRepository(tx, organizationId);
+      // A manual sync or a different recovery run may have advanced the due date.
+      if (!await repository.claimFeed(feed.id, deps.now ?? new Date(), dueThrough)) return;
       const policy = await repository.feedPolicy(feed.propertyId, now);
-      await repository.updateFeed(feed.id, { consecutiveFailures: { increment: 1 }, lastError: "feed_scheduling_not_authorized", nextSyncAt: new Date(now.getTime() + policy.interval_minutes * 60000) });
+      await repository.updateFeed(feed.id, { leaseToken: null, leasedUntil: null, consecutiveFailures: { increment: 1 }, lastError: "feed_scheduling_not_authorized", nextSyncAt: new Date(now.getTime() + policy.interval_minutes * 60000) });
       await recordPropertyReservationSync(tx, organizationId, feed.bookingChannelId, now, "FAILED");
       await repository.syncRun(feed.id, "FAILED", { imported: 0, modified: 0, suspected: 0 }, "feed_scheduling_not_authorized", feed.createdBy);
       await repository.exception(feed.propertyId, null, "FEED_SYNC_FAILED", `feed-failed:${feed.id}`, { feedId: feed.id, errorCode: "feed_scheduling_not_authorized" }, feed.createdBy);
@@ -408,15 +412,24 @@ export async function scheduleReservationSyncs(organizationId: string, deps: Dep
     const account = await withTenant(db, organizationId, tx => new ReservationRepository(tx, organizationId).feedCreator(feed.createdBy!));
     if (!account || account.status !== "ACTIVE") { await recordDenied(); return; }
     const ctx: ReservationActorContext = { organizationId, actorId: feed.createdBy, personId: account.personId, authContext: await authContextForAccount(organizationId, feed.createdBy, { db }) };
-    try { results.push(await syncReservationFeed(ctx, feed.id, { ...deps, db, requestId: `scheduled-feed:${feed.id}:${now.toISOString()}` })); }
-    catch { await recordDenied(); logger.warn("reservation scheduled feed denied", { organizationId, jobId: feed.id }); }
-    };
+    try { results.push(await syncReservationFeed(ctx, feed.id, { ...deps, db, dueThrough, requestId: `scheduled-feed:${feed.id}:${now.toISOString()}` })); }
+    catch (error) {
+      if (!(error instanceof ReservationAuthorizationError)) throw error;
+      await recordDenied();
+      logger.warn("reservation scheduled feed denied", { organizationId, jobId: feed.id });
+    }
+  };
   let cursor = 0;
-  await Promise.all(Array.from({ length: Math.min(8, feeds.length) }, async () => {
-    while (cursor < feeds.length) { const feed = feeds[cursor++]; await processFeed(feed); }
+  const workers = await Promise.allSettled(Array.from({ length: Math.min(8, feeds.length) }, async () => {
+    while (cursor < Math.min(pageSize, feeds.length)) {
+      if (cursor > 0 && performance.now() - started >= 90_000) break;
+      await processFeed(feeds[cursor++]);
+    }
   }));
+  // Never return a checkpoint while another worker still holds a lease.
+  if (workers.some(result => result.status === "rejected")) throw new Error("reservation_feed_page_unavailable");
 
-  return { attempted: results.length, failed: results.filter(result => result.status === "FAILED").length };
+  return { more: cursor < feeds.length, attempted: results.length, failed: results.filter(result => result.status === "FAILED").length };
 }
 
 export async function getReservationWorkspace(ctx: ReservationActorContext, query: unknown, deps: Deps = {}) {

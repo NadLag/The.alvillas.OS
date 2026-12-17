@@ -1,0 +1,9 @@
+# ADR 0334 | F-FND-09 and F-RES-02 | Recover due calendar feeds in bounded pages
+
+The five-minute recovery used to fetch at most 100 feeds per tenant. A simultaneous group of 500 took at least five ticks, even with fast endpoints. A separate worker could advance a feed after discovery and before its scheduled claim. That could cause another fetch or a stale access failure.
+
+Keep DEC-09, the signed registry, tenant boundary and timer cadence. Freeze the due cutoff at discovery. Select the oldest eligible rows with one lookahead, then recheck eligibility atomically at claim, including when recording a denial. Do not apply the scheduled cutoff to a manual request. Advance the database due time under the existing policy. Each continuation reads from the beginning of the remaining due set, so rows that finish between calls cannot shift unprocessed rows past an offset. Keep eight workers per page. Stop admitting new work after 90 seconds or 100 feeds and checkpoint progress. Limit each recovery to 20 pages per organization. Excess rows remain due for the next tick. These are execution bounds, not changes to business recurrence.
+
+When a single tenant has only feeds due, process its first page inside durable discovery. This saves one step. A page exception falls back to an independent step with the usual retries. Keep separate steps for mixed work and continuations. A terminal error must surface after attempting the independent queues. Database claims protect concurrent runs and retries. Never store an endpoint, calendar, signer or guest in step state.
+
+Keep the transactional outbox, consumer admission keys and existing inventory batching. Debouncing individual business events would discard source references. Changing the scheduler or replacing the provider would require a separate decision under DEC-09. No database migration or additional service is required.

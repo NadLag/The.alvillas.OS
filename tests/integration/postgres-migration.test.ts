@@ -8395,6 +8395,41 @@ describe("PostgreSQL baseline", () => {
     expect(await withTenant(prisma, f.organization.id, tx => tx.auditLog.count({ where: { action: "guest.merged" } }))).toBe(1);
   });
 
+  it("F-RES-02 drains 500 due feeds across checkpoints without admitting later, foreign or already claimed work", async () => {
+    const f = await reservationManagementFixture(), control = await reservationManagementFixture();
+    const sample = await f.feed(), foreign = await control.feed(), now = new Date();
+    const organizationId = f.organization.id;
+    const channels = Array.from({ length: 500 }, (_, index) => ({ id: randomUUID(), sourceKey: `TEST_${index}` }));
+    await withTenant(prisma, organizationId, async tx => {
+      const { channel: original } = await tx.reservationFeed.findUniqueOrThrow({ where: { id: sample.id }, include: { channel: true } });
+      await tx.bookingChannel.createMany({ data: channels.map(channel => ({
+        ...channel, organizationId, propertyId: f.property.id, displayName: "Calendar", syncMode: "ICAL", importEnabled: true,
+        syncEndpointEncrypted: original.syncEndpointEncrypted, maskedSyncEndpoint: original.maskedSyncEndpoint
+      })) });
+      await tx.reservationFeed.createMany({ data: channels.map((channel, index) => ({
+        organizationId, propertyId: f.property.id, source: "AIRBNB", name: "Calendar", bookingChannelId: channel.id,
+        createdBy: f.ctx.actorId, idempotencyKey: randomUUID(), nextSyncAt: index === 499 ? new Date(now.getTime() + 1000) : now
+      })) });
+    });
+    // Revoke the fixture's grants after connecting the feeds. Recheck before any fetch.
+    await withTenant(prisma, organizationId, tx => tx.roleAssignment.updateMany({
+      where: { organizationId, userAccountId: f.ctx.actorId }, data: { validTo: now }
+    }));
+    const transport = vi.fn(() => Promise.reject(new Error("unexpected fetch")));
+    const page = () => scheduleReservationSyncs(organizationId, { ...f.deps, now: new Date(now.getTime() + 2000), dueThrough: now, transport });
+    for (let index = 0; index < 5; index++) {
+      expect(await page()).toEqual({ more: index < 4, attempted: 100, failed: 100 });
+    }
+    expect(await page()).toEqual({ more: false, attempted: 0, failed: 0 });
+    await withTenant(prisma, organizationId, async tx => {
+      expect(await tx.feedSyncRun.count({ where: { organizationId, status: "FAILED" } })).toBe(500);
+      expect(await tx.auditLog.count({ where: { organizationId, action: "reservation.feed.failed" } })).toBe(500);
+      expect(await tx.reservationFeed.count({ where: { organizationId, consecutiveFailures: 1, leaseToken: null } })).toBe(500);
+    });
+    expect(await withTenant(prisma, control.organization.id, tx => tx.feedSyncRun.count({ where: { feedId: foreign.id } }))).toBe(0);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
   it("F-RES scheduled synchronization reuses canonical feeds, enforces current permissions and reports revocation", async () => {
     const f = await reservationManagementFixture(), feed = await f.feed();
     await withTenant(prisma, f.organization.id, async tx => {
@@ -8408,6 +8443,9 @@ describe("PostgreSQL baseline", () => {
     const now = new Date();
     const scheduled = await scheduleReservationSyncs(f.organization.id, { ...f.deps, now, transport: () => Promise.resolve({ status: 200, content: f.ical([f.event]), etag: null, lastModified: null }) });
     expect(scheduled).toMatchObject({ attempted: 1, failed: 0 });
+    const staleTransport = vi.fn(() => Promise.reject(new Error("stale claim must not fetch")));
+    await expect(syncReservationFeed(f.ctx, feed.id, { ...f.deps, now, dueThrough: now, transport: staleTransport })).resolves.toMatchObject({ status: "BUSY" });
+    expect(staleTransport).not.toHaveBeenCalled();
     expect(await withTenant(prisma, f.organization.id, tx => tx.reservation.count())).toBe(1);
     expect((await withTenant(prisma, f.organization.id, tx => tx.bookingChannel.findFirstOrThrow({ where: { propertyId: f.property.id } }))).syncEndpointEncrypted).not.toContain("never-log");
     await withTenant(prisma, f.organization.id, tx => tx.roleAssignment.updateMany({ where: { userAccountId: f.ctx.actorId }, data: { validTo: new Date() } }));

@@ -7,6 +7,11 @@ const freeExecutions = 50_000;
 const { values } = parseArgs({ options: {
   "events-per-property-per-day": { type: "string", default: "1" },
   "feed-wake-fraction": { type: "string", default: "1" },
+  "feed-only-fraction": { type: "string", default: "0" },
+  "feed-pages-per-wake": { type: "string", default: "1" },
+  "events-per-drain": { type: "string", default: "5" },
+  "executions-per-event": { type: "string", default: "2.2" },
+  "retry-attempts-per-event": { type: "string", default: "0" },
   "calendar-wake-fraction": { type: "string", default: "0" },
   "other-executions": { type: "string", default: "0" },
   "organizations": { type: "string", default: "1" },
@@ -23,6 +28,14 @@ const parseAssumption = (value, upperBound = Infinity) => {
 };
 const eventRate = parseAssumption(values["events-per-property-per-day"]);
 const feedWakeFraction = parseAssumption(values["feed-wake-fraction"], 1);
+const feedOnlyFraction = parseAssumption(values["feed-only-fraction"], 1);
+const feedPagesPerWake = parseAssumption(values["feed-pages-per-wake"], 20);
+const eventsPerDrain = parseAssumption(values["events-per-drain"], 100);
+const executionsPerEvent = parseAssumption(values["executions-per-event"]);
+const retryAttemptsPerEvent = parseAssumption(values["retry-attempts-per-event"]);
+if (feedPagesPerWake < 1 || eventsPerDrain < 1 || executionsPerEvent < 1) {
+  throw new Error("Pages, events per drain and executions per event must be at least one");
+}
 const calendarWakeFraction = parseAssumption(values["calendar-wake-fraction"], 1);
 const otherExecutions = parseAssumption(values["other-executions"]);
 if (!Number.isSafeInteger(otherExecutions)) throw new Error("Other executions must be an exact integer");
@@ -39,7 +52,8 @@ const expected = (properties, days) => {
   const businessTicks = minutes / 15;
   const operationsTicks = minutes / 30;
   const active = Math.min(organizations, properties);
-  const feedSteps = active * Math.ceil(dispatchTicks * feedWakeFraction);
+  const feedWakes = active * Math.ceil(dispatchTicks * feedWakeFraction);
+  const feedPages = Math.ceil(feedWakes * feedPagesPerWake);
   const calendarSteps = organizations * Math.ceil(dispatchTicks * calendarWakeFraction);
   let pages = 0, drainSteps = 0, events = 0;
   for (let index = 0; index < active; index++) {
@@ -47,23 +61,30 @@ const expected = (properties, days) => {
     pages += Math.ceil(count / 100);
     const handled = Math.ceil(count * days * eventRate);
     events += handled;
-    drainSteps += Math.min(dispatchTicks, Math.ceil(handled / 5));
+    drainSteps += Math.min(dispatchTicks, Math.ceil(handled / eventsPerDrain));
   }
+  // A first page shares discovery only on ticks with no other work due.
+  // Bound the supplied share even if drain and calendar ticks fully overlap.
+  const availableTicks = dispatchTicks - Math.max(drainSteps, calendarSteps);
+  const sharedFeedPages = organizations === 1 ? Math.min(availableTicks, Math.floor(feedWakes * feedOnlyFraction)) : 0;
+  const feedSteps = feedPages - sharedFeedPages;
   const scheduled = dispatchTicks * 2 + businessTicks * (2 + 2 * organizations)
     + operationsTicks * (organizations + pages);
   // The optional staging poll only adds its idle cost. Add actual extra
   // actions, slow page continuations and other environments separately.
   const staging = values["staging-recovery"] ? businessTicks * 2 : 0;
   if (!Number.isSafeInteger(events * 11)) throw new Error("The event estimate exceeds the exact integer range");
-  const variable = feedSteps + calendarSteps + drainSteps + Math.ceil(events * 11 / 5);
+  const retrySteps = Math.ceil(events * retryAttemptsPerEvent);
+  const eventExecutions = executionsPerEvent === 2.2 ? Math.ceil(events * 11 / 5) : Math.ceil(events * executionsPerEvent);
+  const variable = feedSteps + calendarSteps + drainSteps + eventExecutions + retrySteps;
   const monthly = scheduled + variable + staging + otherExecutions;
   if (!Number.isSafeInteger(monthly)) throw new Error("Monthly executions exceed the exact integer range");
-  return { days, properties, scheduled, feedSteps, calendarSteps, drainSteps, events, variable, staging,
+  return { days, properties, scheduled, feedWakes, feedPages, sharedFeedPages, feedSteps, retrySteps, eventExecutions, calendarSteps, drainSteps, events, variable, staging,
     monthly, freeHeadroom: freeExecutions - monthly };
 };
 
 const properties = [2, 10, 50, 100, 500];
-const assumptions = { organizations, eventsPerPropertyPerDay: eventRate, fractionOfRecoveryTicksWithFeeds: feedWakeFraction,
+const assumptions = { organizations, feedOnlyFraction, feedPagesPerWake, eventsPerDrain, executionsPerEvent, retryAttemptsPerEvent, eventsPerPropertyPerDay: eventRate, fractionOfRecoveryTicksWithFeeds: feedWakeFraction,
   fractionOfRecoveryTicksWithCalendarRefresh: calendarWakeFraction, otherExecutions, stagingRecovery: values["staging-recovery"] };
 const forecast = [30, 31].flatMap(days => properties.map(count => expected(count, days)));
 if (values.json) console.log(JSON.stringify({ assumptions, forecast }));

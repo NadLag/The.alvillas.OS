@@ -96,10 +96,29 @@ export async function dispatchOrganization(organizationId: string, db: OutboxDat
   return total;
 }
 
+type RecoveryWork = {
+  id: string; outbox: boolean; feeds: boolean; calendar: boolean; dueThrough: number;
+  firstPage?: Awaited<ReturnType<typeof scheduleReservationSyncs>>;
+};
+const feedPageLimit = 20;
+
+export async function startFeedRecovery(due: RecoveryWork[]): Promise<RecoveryWork[]> {
+  // Only share the discovery checkpoint when nothing else depends on it.
+  // A failed page still gets its own durable retries alongside any other work.
+  const only = due.length === 1 ? due[0] : null;
+  if (!only?.feeds || only.outbox || only.calendar) return due;
+  try {
+    const first = await scheduleReservationSyncs(only.id, { dueThrough: new Date(only.dueThrough) });
+    return [{ ...only, feeds: first.more, firstPage: first }];
+  } catch {
+    return due;
+  }
+}
+
 async function dueOrganizations(includeSchedules: boolean) {
   const now = new Date();
   const organizations = await OutboxRepository.organizations(prisma);
-  const due: Array<{ id: string; outbox: boolean; feeds: boolean; calendar: boolean }> = [];
+  const due: RecoveryWork[] = [];
   for (const { id } of organizations) {
     const [outbox, feeds] = await withTenant(prisma, id, tx => Promise.all([
       new OutboxRepository(tx, id).hasDue(now),
@@ -107,9 +126,9 @@ async function dueOrganizations(includeSchedules: boolean) {
     ]));
     // Retry an unavailable reporting probe in its own step so it cannot block outbox recovery.
     const calendar = includeSchedules && await withTenant(prisma, id, tx => kpiCalendarNeedsRefresh(tx, id)).catch(() => true);
-    if (outbox || feeds || calendar) due.push({ id, outbox, feeds, calendar });
+    if (outbox || feeds || calendar) due.push({ id, outbox, feeds, calendar, dueThrough: now.getTime() });
   }
-  return due;
+  return startFeedRecovery(due);
 }
 
 export const dispatchOutbox = inngest.createFunction({
@@ -120,28 +139,52 @@ export const dispatchOutbox = inngest.createFunction({
   return { organizations: 1, ...await step.run(`dispatch-${id}`, () => dispatchOrganization(id)) };
 });
 
-const outboxRecovery = dispatchCadence ? inngest.createFunction({
+export const outboxRecovery = dispatchCadence ? inngest.createFunction({
   id: "recover-due-outbox", name: "ALVILLAS OS due outbox and reservation feed recovery", ...wakeRetry,
   triggers: [{ cron: dispatchCadence }]
 }, async ({ step }) => {
   const organizations = await step.run("find-due-organizations", () => dueOrganizations(schedulesEnabled));
   const total = { organizations: organizations.length, dispatched: 0, failed: 0, skipped: 0 };
-  let calendarFailed = false;
-  for (const { id, outbox, feeds, calendar } of organizations) {
+  const failures = new Set<string>();
+  const feedTotals = { pages: 0, attempted: 0, failed: 0, deferred: 0 };
+  const recordPage = (page: Awaited<ReturnType<typeof scheduleReservationSyncs>>) => {
+    feedTotals.pages++;
+    feedTotals.attempted += page.attempted;
+    feedTotals.failed += page.failed;
+  };
+  for (const work of organizations) {
+    const { id, outbox, feeds, calendar, dueThrough } = work;
     if (outbox) {
-      const dispatch = await step.run(`drain-due-outbox-${id}`, () => dispatchOrganization(id));
-      total.dispatched += dispatch.dispatched;
-      total.failed += dispatch.failed;
-      total.skipped += dispatch.skipped;
+      try {
+        const dispatch = await step.run(`drain-due-outbox-${id}`, () => dispatchOrganization(id));
+        total.dispatched += dispatch.dispatched;
+        total.failed += dispatch.failed;
+        total.skipped += dispatch.skipped;
+      } catch { failures.add("outbox"); }
     }
-    if (feeds) await step.run(`sync-reservation-feeds-${id}`, () => scheduleReservationSyncs(id));
+    const first = work.firstPage;
+    if (first) recordPage(first);
+    if (feeds) {
+      try {
+        let more = true;
+        for (let page = first ? 1 : 0; more && page < feedPageLimit; page++) {
+          const name = `sync-reservation-feeds-${id}${page ? `-${page}` : ""}`;
+          const result = await step.run(name, () => scheduleReservationSyncs(id, {
+            dueThrough: dueThrough === undefined ? undefined : new Date(dueThrough)
+          }));
+          recordPage(result);
+          more = result.more;
+        }
+        if (more) feedTotals.deferred++;
+      } catch { failures.add("feeds"); }
+    }
     if (calendar) {
       try { await step.run(`refresh-calendar-${id}`, () => refreshKpiCalendar(id)); }
-      catch { calendarFailed = true; }
+      catch { failures.add("calendar"); }
     }
   }
-  if (calendarFailed) throw new Error("Scheduled KPI calendar refresh unavailable");
-  return total;
+  if (failures.size) throw new Error(`Scheduled recovery failed: ${[...failures].join(", ")}`);
+  return { ...total, feeds: feedTotals };
 }) : null;
 
 // These services commit independently and use their existing database claims,
