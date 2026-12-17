@@ -593,29 +593,7 @@ jobs:
           vercel curl --scope "$VERCEL_ORG_ID" /api/health --deployment "$DEPLOYMENT_URL" -- --fail --show-error --silent > /tmp/health.json
           vercel curl --scope "$VERCEL_ORG_ID" /api/readiness --deployment "$DEPLOYMENT_URL" -- --fail --show-error --silent > /tmp/readiness.json
           vercel curl --scope "$VERCEL_ORG_ID" /api/version --deployment "$DEPLOYMENT_URL" -- --fail --show-error --silent > /tmp/version.json
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            const health = JSON.parse(readFileSync("/tmp/health.json", "utf8"));
-            const readiness = JSON.parse(readFileSync("/tmp/readiness.json", "utf8"));
-            const version = JSON.parse(readFileSync("/tmp/version.json", "utf8"));
-            if (health.service !== "alvillas-os") throw new Error("Unexpected health payload");
-            if (readiness.status !== "ready") throw new Error("Staging readiness failed");
-            for (const name of ["email", "signature", "sentry", "storage", "inngest"]) {
-              const matches = readiness.checks?.filter(check => check.name === "provider:" + name);
-              if (matches?.length !== 1 || matches[0].status !== "ok") throw new Error("Missing staging provider " + name);
-            }
-            if (version.service !== "alvillas-os" || !version.version) throw new Error("Unexpected version payload");
-            if (version.version !== process.env.GITHUB_SHA) throw new Error(`Unexpected version SHA ${version.version}`);
-            if (version.environment !== "preview") throw new Error("Unexpected deployment environment");
-            if (version.commitRef !== "main") throw new Error(`Unexpected commit ref ${version.commitRef}`);
-            console.log(JSON.stringify({
-              deployment: process.env.DEPLOYMENT_URL,
-              health: health.status,
-              readiness: readiness.status,
-              version: version.version,
-              checks: readiness.checks?.map((check) => `${check.name}:${check.status}`).join(",")
-            }));
-          '
+          node scripts/ci/production-qualification.mjs staging /tmp/health.json /tmp/readiness.json /tmp/version.json
         env:
           DEPLOYMENT_URL: ${{ steps.deploy.outputs.url }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
@@ -626,36 +604,21 @@ jobs:
           test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
           npx tsx scripts/staging-provider-bindings.ts
           vercel alias set "$DEPLOYMENT_URL" "$STAGING_ALIAS" --scope "$VERCEL_ORG_ID"
-          # Alias propagation can briefly serve the previous deployment. Keep the
-          # exact-commit assertion and wait only for that verified Preview SHA.
+          # A previous deployment can serve the same SHA with different bindings.
           for attempt in {1..12}; do
             vercel curl --scope "$VERCEL_ORG_ID" "/api/version?verify=${GITHUB_SHA}-${attempt}" --deployment "https://${STAGING_ALIAS}" -- --fail --show-error --silent -H 'Cache-Control: no-cache' > /tmp/staging-version.json
             if node --input-type=module -e '
               import { readFileSync } from "node:fs";
               const version = JSON.parse(readFileSync("/tmp/staging-version.json", "utf8"));
-              process.exit(version.service === "alvillas-os" && version.environment === "preview" && version.commitRef === "main" && version.version === process.env.GITHUB_SHA ? 0 : 1);
+              const candidate = JSON.parse(readFileSync("/tmp/version.json", "utf8"));
+              process.exit(version.deploymentId === candidate.deploymentId && version.service === "alvillas-os" && version.environment === "preview" && version.commitRef === "main" && version.version === process.env.GITHUB_SHA ? 0 : 1);
             '; then break; fi
-            if [ "$attempt" = 12 ]; then echo "Stable staging alias did not converge to the verified commit"; exit 1; fi
+            if [ "$attempt" = 12 ]; then echo "Stable staging alias did not converge to the tested deployment"; exit 1; fi
             sleep 5
           done
           vercel curl --scope "$VERCEL_ORG_ID" /api/health --deployment "https://${STAGING_ALIAS}" -- --fail --show-error --silent > /tmp/staging-health.json
           vercel curl --scope "$VERCEL_ORG_ID" /api/readiness --deployment "https://${STAGING_ALIAS}" -- --fail --show-error --silent > /tmp/staging-readiness.json
-          node --input-type=module -e '
-            import { readFileSync } from "node:fs";
-            const health = JSON.parse(readFileSync("/tmp/staging-health.json", "utf8"));
-            const readiness = JSON.parse(readFileSync("/tmp/staging-readiness.json", "utf8"));
-            const version = JSON.parse(readFileSync("/tmp/staging-version.json", "utf8"));
-            if (health.service !== "alvillas-os" || readiness.status !== "ready") throw new Error("Stable staging health or readiness failed");
-            if (version.service !== "alvillas-os" || version.environment !== "preview" || version.commitRef !== "main") throw new Error("Unexpected stable staging service or environment");
-            if (version.version !== process.env.GITHUB_SHA) throw new Error(`Stable staging alias points at ${version.version}`);
-            console.log(JSON.stringify({
-              stagingUrl: `https://${process.env.STAGING_ALIAS}`,
-              health: health.status,
-              readiness: readiness.status,
-              version: version.version,
-              commitRef: version.commitRef
-            }));
-          '
+          node scripts/ci/production-qualification.mjs staging-alias /tmp/staging-health.json /tmp/staging-readiness.json /tmp/staging-version.json /tmp/version.json
         env:
           DEPLOYMENT_URL: ${{ steps.deploy.outputs.url }}
           VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}

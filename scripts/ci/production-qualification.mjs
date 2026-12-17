@@ -13,10 +13,12 @@ const requiredJobs = [
   "deploy-staging"
 ];
 const stagingSteps = [
+  "Verify staging branch and provider isolation before migrations",
   "Apply verified preview migrations",
   "Verify the Prisma engine in the prebuilt Preview",
   "Smoke staging deployment",
-  "Assign stable staging alias"
+  "Assign stable staging alias",
+  "Verify staging Inngest signature"
 ];
 const read = file => JSON.parse(readFileSync(file, "utf8"));
 
@@ -64,11 +66,24 @@ export function assertReadyDeployment(sha, environment, health, readiness, versi
     readyService.deploymentId === version.deploymentId, "Release readiness belongs to a different deployment");
 }
 
+export function assertStagingDeployment(sha, health, readiness, version, candidate = version) {
+  assertReadyDeployment(sha, "preview", health, readiness, version);
+  assert(candidate?.deploymentId === version.deploymentId, "Staging alias differs from the tested deployment");
+  for (const name of ["email", "signature", "sentry", "storage", "inngest"]) {
+    const matches = readiness.checks?.filter(check => check.name === "provider:" + name);
+    assert(matches?.length === 1 && matches[0].status === "ok", "Missing staging provider " + name);
+  }
+}
+
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [operation, first, ...files] = process.argv.slice(2);
   const sha = process.env.GITHUB_SHA ?? "";
   if (operation === "main-ci") assertQualifiedMain(sha, read(first));
-  else if (operation === "deployment") assertReadyDeployment(sha, first, ...files.map(read));
+  else if ((operation === "staging" && files.length === 2) || (operation === "staging-alias" && files.length === 3)) {
+    const [health, readiness, version, candidate] = [first, ...files].map(read);
+    assertStagingDeployment(sha, health, readiness, version, candidate);
+    process.stdout.write(JSON.stringify({ operation, version: sha, deploymentId: version.deploymentId }) + "\n");
+  } else if (operation === "deployment") assertReadyDeployment(sha, first, ...files.map(read));
   else if (operation === "approval" && files.length === 1) assertProductionApproval(read(first), read(files[0]), Number(process.env.GITHUB_REPOSITORY_OWNER_ID));
-  else throw new Error("Expected main-ci, deployment or approval qualification");
+  else throw new Error("Expected main-ci, staging, staging-alias, deployment or approval qualification");
 }

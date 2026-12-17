@@ -8,7 +8,13 @@ Use the protected operations runner and an approved [rclone distribution](https:
 | `alvillas-backup` | `ALVILLAS_STORAGE_BACKUP_BUCKET` | List, read and write the protected backup bucket for capture. Restore uses a read-only credential. |
 | `alvillas-restore` | `ALVILLAS_STORAGE_RESTORE_BUCKET` | List, read and write a new, isolated restore bucket |
 
-Set up distinct private buckets, keep public access disabled, and apply the owner-approved [R2 bucket lock and retention policy](https://developers.cloudflare.com/r2/buckets/bucket-locks/) to `snapshots/` on the backup bucket. Use a dedicated restore runner with an isolated bucket and one writer per drill. Keep configuration, credentials, encryption keys, and object contents in approved private storage.
+Keep all three buckets private and separate. Use a dedicated restore runner with one writer per drill. Keep configuration, credentials, encryption keys, and object contents in approved private storage.
+
+## Verify retention before capture
+
+Apply the owner-approved [R2 bucket lock](https://developers.cloudflare.com/r2/buckets/bucket-locks/) to the physical recovery objects. With a direct S3 remote rooted at the storage account, verify that the physical keys actually start with `snapshots/` before relying on that prefix. With the [paired recovery](paired-recovery.md) crypt remote, directory names are encrypted. A literal `snapshots/` rule misses the ciphertext. Use a bucket-wide lock on a dedicated physical bucket for that retention class. Keep held copies separately protected and preserve existing locks.
+
+Before relying on a capture, have the independent custodian compare the active provider rule and retention dates against the physical keys for the files and verification receipt. Include the database dump and pair receipt for paired recovery. Verify that application and capture identities cannot change the lock. Keep the rule evidence outside the writer's account. A successful byte comparison or rclone `--immutable` alone cannot establish provider retention. Stop qualification if any object lacks coverage. Never test deletion against a retained backup.
 
 ## Capture
 
