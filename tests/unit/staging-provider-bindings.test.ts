@@ -105,6 +105,9 @@ describe("F-FND-10 protected staging bindings", () => {
     for (const [i, action] of ["scripts/staging-migrate.ts", "vercel deploy --prebuilt", "vercel alias set"].entries()) {
       expect(stages[i+1]).toContain(action);
     }
-    expect(stages[2]).toContain("Missing staging provider");
+    expect(stages[2]).toContain("production-qualification.mjs staging /tmp/health.json /tmp/readiness.json /tmp/version.json");
+    expect(readFileSync("scripts/ci/production-qualification.mjs", "utf8")).toContain("Missing staging provider");
+    expect(stages[3]).toContain("version.deploymentId === candidate.deploymentId");
+    expect(stages[3]).toContain("production-qualification.mjs staging-alias /tmp/staging-health.json /tmp/staging-readiness.json /tmp/staging-version.json /tmp/version.json");
   });
 });

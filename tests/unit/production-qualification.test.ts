@@ -31,7 +31,11 @@ function assertReadyDeployment(environment: string, health: object, readiness: o
   if (result.status !== 0) throw new Error(result.stderr);
 }
 
-const steps = ["Apply verified preview migrations", "Verify the Prisma engine in the prebuilt Preview", "Smoke staging deployment", "Assign stable staging alias"].map(name => ({
+const steps = [
+  "Verify staging branch and provider isolation before migrations", "Apply verified preview migrations",
+  "Verify the Prisma engine in the prebuilt Preview", "Smoke staging deployment", "Assign stable staging alias",
+  "Verify staging Inngest signature"
+].map(name => ({
   name, status: "completed", conclusion: "success"
 }));
 const successfulRun = () => ({
@@ -80,13 +84,35 @@ describe("production release qualification", () => {
     }
   });
 
-  it("requires exactly one completed migration, package, smoke and alias check", () => {
+  it("requires exactly one completed isolation, migration, package, smoke, alias and signature check", () => {
     const run = successfulRun();
     for (const required of steps) {
       for (const changed of [steps.filter(step => step !== required), [...steps, required],
         steps.map(step => step === required ? { ...step, conclusion: "skipped" } : step)]) {
         const jobs = run.jobs.map(job => job.name === "deploy-staging" ? { ...job, steps: changed } : job);
         expect(() => assertQualifiedMain({ ...run, jobs })).toThrow(/required staging step/i);
+      }
+    }
+  });
+
+  it("binds both probes to one tested Preview even when the commit was deployed twice", () => {
+    const health = { service: "alvillas-os", status: "ok", version: sha };
+    const version = { service: "alvillas-os", environment: "preview", version: sha, commitRef: "main", deploymentId: "dpl_New" };
+    const old = { ...version, deploymentId: "dpl_Old" };
+    const checks = ["email", "signature", "sentry", "storage", "inngest"].map(name => ({ name: "provider:" + name, status: "ok" }));
+    const readiness = { service: version, status: "ready", checks };
+    expect(qualify(["staging"], health, readiness, version).status).toBe(0);
+    expect(qualify(["staging-alias"], health, readiness, version, version).status).toBe(0);
+    expect(qualify(["staging-alias"], health, readiness, version).status).toBe(1);
+    expect(qualify(["staging-alias"], health, { ...readiness, service: old }, old, version).stderr).toMatch(/alias differs/i);
+    expect(qualify(["staging"], health, { ...readiness, service: old }, version).stderr).toMatch(/different deployment/i);
+    expect(qualify(["staging"], { ...health, status: "error" }, readiness, version).stderr).toMatch(/health must/i);
+    for (const check of checks) {
+      const others = checks.filter(candidate => candidate !== check);
+      for (const revised of [others, [...others, { ...check, status: "missing" }], [...checks, check]]) {
+        const input = { ...readiness, checks: revised };
+        expect(qualify(["staging"], health, input, version).stderr).toContain("Missing staging provider");
+        expect(qualify(["staging-alias"], health, input, version, version).stderr).toContain("Missing staging provider");
       }
     }
   });
