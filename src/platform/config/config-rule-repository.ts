@@ -265,10 +265,11 @@ export class ConfigRuleRepository {
       AND: [{ OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }] }, { OR: [{ scopeType: "organization", scopeId: null }, { scopeType: "property", scopeId: { in: propertyIds } }] }] } });
     return new Map(propertyIds.map(id => [id, resolveConfigCandidates(rules.filter(rule => rule.scopeType === "organization" || rule.scopeId === id))]));
   }
-  async scopedSnapshot(scopes: readonly ConfigScopeCandidate[], asOf: Date) {
-    const wanted = normalizedScopes(scopes);
+  async scopedSnapshot(scopes: readonly ConfigScopeCandidate[], asOf: Date, keys?: readonly string[]) {
+    const wanted = normalizedScopes(scopes), requested = keys && new Set(keys);
     const transaction = this.tx, organizationId = this.organizationId, point = asOf.getTime(), identity = scopeIdentity(wanted);
     const rules = wanted.length ? await this.tx.configRule.findMany({ where: { organizationId: this.organizationId, archivedAt: null,
+      ...(requested ? { key: { in: [...requested] } } : {}),
       lifecycle: { in: ["ACTIVE", "RETIRED"] }, effectiveFrom: { lte: asOf }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: asOf } }],
       AND: [{ OR: wanted.map(scopeFilter) }] } }) : [];
     const selected = new Map<string, ResolvedConfigRule | null>();
@@ -277,6 +278,7 @@ export class ConfigRuleRepository {
     return { appliesTo(tx: TenantTransaction, organization: string, candidates: readonly ConfigScopeCandidate[], at: Date) {
       return tx === transaction && organization === organizationId && at.getTime() === point && scopeIdentity(candidates) === identity;
     }, resolve(key: string) {
+      if (requested && !requested.has(key)) throw new Error("Configuration key outside snapshot");
       if (!selected.has(key)) selected.set(key, resolveConfigCandidates(rules.filter(rule => rule.key === key)));
       return selected.get(key) ?? null;
     } };

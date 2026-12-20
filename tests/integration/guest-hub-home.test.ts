@@ -7,6 +7,7 @@ import { activateConfigRuleVersion, createConfigRuleVersion, retireConfigRuleVer
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { guestHubHome } from "@/modules/guest-hub/application/guest-hub-home";
 import { GuestHubRepository } from "@/modules/guest-hub/infrastructure/guest-hub-repository";
+import { guestHubCheckInPolicyKey } from "@/platform/config/guest-hub-check-in-policy";
 import { guestHubPropertyInformationKey } from "@/platform/config/guest-hub-property-information";
 import {reviewGuestHubIssue,issueGuestHubLink,reviewGuestHubRevocation,revokeGuestHubLink} from "@/modules/guest-hub/application/guest-hub-service";
 import {visitGuestHubLink} from "@/modules/guest-hub/application/guest-hub-visit";
@@ -39,7 +40,15 @@ describe("actual scoped multilingual Guest Hub home source",()=>{
  it("withdraws image approval immediately without changing or reminting the original capability",async()=>{const before=await withTenant(db,f.organizationId,tx=>tx.guestHubLink.findUniqueOrThrow({where:{id:issued.id}}));await presentation([]);expect((await visit()).home.photoUrl).toBeNull();expect(await withTenant(db,f.organizationId,tx=>tx.guestHubLink.findUniqueOrThrow({where:{id:issued.id}}))).toEqual(before);});
  it("closes a real in-flight media-policy withdrawal before returning data or committing an opened audit",async()=>{
   await presentation(["https://photos.example.test"]);const before=await withTenant(db,f.organizationId,tx=>tx.auditLog.count({where:{action:"guest_hub.link_opened",resourceId:issued.id}}));let changed=false;
-  const racing=db.$extends({query:{configRule:{async findMany({args,query}){const rows=await query(args);if(args.where?.key===guestHubPresentationPolicyKey&&!changed){changed=true;await presentation([]);}return rows;}}}});
+  const racing=db.$extends({query:{configRule:{async findMany({args,query}){
+   const rows=await query(args),key=args.where?.key;
+   if(!changed && typeof key==="object" && key && Array.isArray(key.in) && key.in.includes(guestHubPresentationPolicyKey)){
+    expect(key.in).toEqual([guestHubPresentationPolicyKey,guestHubCheckInPolicyKey]);
+    changed=true;
+    await presentation([]);
+   }
+   return rows;
+  }}}});
   const checked:TenantTransactionRunner={$transaction:(work,options)=>racing.$transaction(tx=>work(tx as unknown as TenantTransaction),options)};
   await expect(visitGuestHubLink({token:issued.token},{...deps(),db:checked})).rejects.toBeInstanceOf(GuestHubInvalidLinkError);expect(changed).toBe(true);expect(await withTenant(db,f.organizationId,tx=>tx.auditLog.count({where:{action:"guest_hub.link_opened",resourceId:issued.id}}))).toBe(before);expect((await visit()).home.photoUrl).toBeNull();
  });

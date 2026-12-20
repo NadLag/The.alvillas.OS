@@ -4,7 +4,7 @@
 
 Blocking stylesheets before the parser script delayed the Guest Hub exchange on the staging mobile profile. Compile the Guest selectors and design foundation from the existing styles and inline them on the Guest surface. Start the high priority private request after removing the fragment. Hydration claims the response once and validates the closed response schema.
 
-Retain the request budgets, tenant transactions, original capability checks, locks, authorization and final data checks. Each check reads the reservation, revocation, effective agreement, channel and database clock together. Never reuse private results across checks or visits.
+Retain the request budgets, tenant transactions, original capability checks, locks, authorization and final data checks. Each check reads the reservation, revocation, effective agreement, channel and database clock together. Use a fresh, key-restricted configuration snapshot for presentation and check-in at each home read. Keep property-only metadata lookup separate. Never reuse private results across checks or visits.
 
 The Field shell and its adjacent notification toolbar inherit the existing large target token. Cover both empty and assigned navigation in all three languages. A browser test cannot establish physical device or independent accessibility acceptance.
 

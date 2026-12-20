@@ -6,19 +6,23 @@ import type {GuestHubNativeSource} from "../infrastructure/guest-hub-repository"
 import {guestHubHomeSchema,guestHubCalendarStage,guestHubPublicPhoto,guestHubPresentationPolicyKey,guestHubPresentationPolicySchema,type GuestHubPresentationPolicy} from "../domain/guest-hub-presentation";
 import { guestHubPropertyInformationKey, type GuestHubPropertyInformation } from "@/platform/config/guest-hub-property-information";
 import { readGuestHubPropertyInformation } from "@/platform/config/guest-hub-property-information-encryption";
+import { guestHubCheckInPolicyKey } from "@/platform/config/guest-hub-check-in-policy";
 import { readGuestHubCheckIn } from "./guest-hub-check-in";
 
 /** Resolve only after the signed native source has passed its independent read authority. */
 export async function guestHubHome(tx:TenantTransaction,organizationId:string,source:GuestHubNativeSource,scopes:ConfigScopeCandidate[],now:Date,env?:NodeJS.ProcessEnv){
  const repository = new ConfigRuleRepository(tx, organizationId);
  const calendarStage = guestHubCalendarStage(source.checkIn.toISOString().slice(0,10),source.checkOut.toISOString().slice(0,10),source.timezone,now);
- const [rule, propertyRule, checkInReadiness] = await Promise.all([
-   repository.resolve({key:guestHubPresentationPolicyKey,scopes,asOf:now}),
+ // Read these two policies at the same authorized instant. Private property information stays metadata-only.
+ const keys = calendarStage === "PAST" ? [guestHubPresentationPolicyKey] : [guestHubPresentationPolicyKey, guestHubCheckInPolicyKey];
+ const [policies, propertyRule] = await Promise.all([
+   repository.scopedSnapshot(scopes, now, keys),
    calendarStage === "PAST" ? null : repository.resolveMetadata({
      key: guestHubPropertyInformationKey, scopes: [{ scopeType: "property", scopeId: source.propertyId }], asOf: now
-   }),
-   calendarStage === "PAST" ? null : readGuestHubCheckIn(tx, organizationId, source, now, env, { source, scopes })
+   })
  ]);
+ const rule = policies.resolve(guestHubPresentationPolicyKey);
+ const checkInReadiness = calendarStage === "PAST" ? null : await readGuestHubCheckIn(tx, organizationId, source, now, env, { source, scopes, policies });
  let policy:GuestHubPresentationPolicy|null=null;
  if(rule?.createdBy&&rule.lifecycle==="ACTIVE"){try{policy=guestHubPresentationPolicySchema.parse(rule.parsedValue);}catch(error){if(!(error instanceof ZodError))throw error;}}
  let propertyInformation: GuestHubPropertyInformation | undefined;
