@@ -62,7 +62,8 @@ export async function initialMobilePage(page: Page) {
     const scripts = performance.getEntriesByType("resource").filter((entry): entry is PerformanceResourceTiming => {
       const url = new URL(entry.name);
       return entry instanceof PerformanceResourceTiming && url.origin === location.origin &&
-        url.pathname.startsWith("/_next/static/") && url.pathname.endsWith(".js");
+        (url.pathname.startsWith("/_next/static/") || url.pathname.startsWith("/guest-view/")) &&
+        url.pathname.endsWith(".js");
     });
     if (!scripts.length || scripts.some(entry => !Number.isSafeInteger(entry.transferSize) || entry.transferSize < 1)) {
       throw new Error("Missing initial JavaScript transfer evidence");

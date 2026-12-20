@@ -4,10 +4,8 @@ import { guestStyles } from "../guest-styles";
 
 export { generateMetadata, generateStaticParams } from "@/i18n/locale-document";
 
-const guestMessageScopes = [
-  "GuestAccess", "GuestStay", "GuestProfile", "GuestStayDetails", "GuestIdentityDocuments",
-  "GuestHouseRules", "GuestAgreement", "GuestServiceOrders", "Groceries", "Transfers"
-];
+// Optional form messages load with the granted sections after the private visit.
+const guestMessageScopes = ["GuestAccess", "GuestStay"];
 
 export default function GuestLocaleLayout(props: LocaleDocumentProps) {
   return <LocaleDocument {...props} messageScopes={guestMessageScopes}>

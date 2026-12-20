@@ -1,6 +1,6 @@
 import {randomUUID} from "node:crypto";
 import {PrismaClient} from "@prisma/client";
-import {test,expect,type Page} from "@playwright/test";
+import {test,expect,type Page,type ElementHandle} from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
 import {withTenant} from "@/platform/db/tenant";
 import {bootstrapOrganizationId} from "@/platform/identity/bootstrap";
@@ -102,6 +102,7 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
   let photoRequests=0;await visitor.route("https://photos.example.test/**",async route=>{photoRequests++;expect(route.request().url().includes(token)).toBe(false);const headers=await route.request().allHeaders();expect(headers.referer).toBeUndefined();expect(headers.cookie).toBeUndefined();await route.fulfill({status:200,contentType:"image/png",headers:{"Cache-Control":"private, no-store"},body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=","base64")});});const guest=await visitor.newPage();guest.on("pageerror",error=>errors.push(error.name));await guest.bringToFront();
   // The initial private visit must complete even when the application scripts have not arrived.
   let releaseScripts!: () => void;
+  let earlyHeading: ElementHandle<HTMLElement | SVGElement>;
   const scriptsReady = new Promise<void>(resolve => { releaseScripts = resolve; });
   const applicationScript = (url: URL) => url.origin === origin && url.pathname.startsWith("/_next/static/") && url.pathname.endsWith(".js");
   await guest.route(applicationScript, async route => { await scriptsReady; await route.fallback(); });
@@ -121,6 +122,8 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
     expect(await guest.locator("#guest-hub-visit-bootstrap").evaluate(script =>
       Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some(link =>
         Boolean(link.compareDocumentPosition(script) & Node.DOCUMENT_POSITION_FOLLOWING)))).toBe(false);
+    await expect(guest.locator("#guest-stay-title")).toHaveText(fixture.property.name);
+    earlyHeading = await guest.locator("#guest-stay-title").elementHandle();
     expect(await guest.getByTestId("guest-stay-home").count()).toBe(0);
   } finally {
     releaseScripts();
@@ -128,6 +131,8 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
   await guest.waitForLoadState("load");
   await guest.unroute(applicationScript);
   const record=guest.getByTestId("guest-access-record");await expect(record.locator("time")).toHaveCount(2);await expect(guest).toHaveURL(new RegExp("/"+locale+"/guest/"+original.id+"$","u"));expect(await guest.evaluate(()=>location.hash==="")).toBe(true);expect(await guest.evaluate(()=>"alvillasGuestEntry" in (window.history.state??{}))).toBe(false);await expect(guest.getByTestId("guest-stay-home")).toContainText(fixture.property.name);await expect(guest.getByTestId("guest-stay-stage")).toContainText(messages[locale].GuestStay.calendarStage.UPCOMING);const image=guest.getByTestId("guest-stay-photo").locator("img");await expect(image).toBeVisible();await expect.poll(()=>image.evaluate(node=>(node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);expect(photoRequests).toBeGreaterThan(0);
+  expect(await earlyHeading.evaluate(element => document.getElementById("guest-stay-title") === element)).toBe(true);
+  await earlyHeading.dispose();
   expect(visits).toBe(1);
   const guestDetails = guest.getByTestId("guest-property-information");
   await expect(guestDetails.getByText(guestInformation.instructions[locale], { exact: true }))

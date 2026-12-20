@@ -1,5 +1,8 @@
+import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
-import { describe, expect, it, vi } from "vitest";
+import { GET, generateStaticParams } from "@/app/guest-view/[file]/route";
+import { readGuestHeading } from "@/modules/guest-hub/ui/guest-view-reader";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { guestStyles } from "@/app/(guest-hub)/guest-styles";
 import { guestHubVisitBootstrapScript } from "@/modules/guest-hub/ui/guest-hub-visit-bootstrap";
 
@@ -75,6 +78,30 @@ describe("initial Guest Hub visit", () => {
     if (field === "state") expect(page.globals.history.state.alvillasGuestEntry).toBe("different");
   });
 
+  it.each(["visibilitychange", "pagehide", "offline", "hashchange", "popstate", "deadline"])(
+    "clears the early heading immediately on %s before hydration", async event => {
+      const page = browser("/en/guest", "#" + token);
+      const heading = { textContent: "" };
+      const readGuestHeading = vi.fn(() => Promise.resolve("Verified <Villa>"));
+      const { file } = generateStaticParams()[0];
+      // Node's script VM has no browser URL loader. Only replace the module
+      // fetch. The generated asset runs unmodified in guest-hub-links.spec.ts.
+      const script = guestHubVisitBootstrapScript.replace('import("/guest-view/' + file + '")', "Promise.resolve(testReader)");
+      Object.assign(page.document, { getElementById: (id: string) => id === "guest-stay-title" ? heading : undefined });
+      runInNewContext(script, { ...page.globals, testReader: { readGuestHeading } });
+      await vi.waitFor(() => expect(heading.textContent).toBe("Verified <Villa>"));
+      expect(readGuestHeading).toHaveBeenCalledTimes(1);
+      if (event === "deadline") page.globals.setTimeout.mock.calls[0][0]();
+      else if (event === "visibilitychange") {
+        page.document.visibilityState = "hidden";
+        page.document.dispatchEvent(new Event(event));
+      } else page.events.dispatchEvent(new Event(event));
+      expect(heading.textContent).toBe("");
+      expect(page.fetch.mock.calls[0][1].signal?.aborted).toBe(true);
+      expect(page.fetch).toHaveBeenCalledTimes(1);
+    }
+  );
+
   it("does not start a request if history replacement is denied", () => {
     const page = browser("/fr/guest", `#${token}`);
     page.globals.history.replaceState.mockImplementation(() => { throw new Error("denied"); });
@@ -134,7 +161,7 @@ describe("initial Guest Hub visit", () => {
     expect(page.window.alvillasInitialGuestVisit).toBeUndefined();
   });
 
-  it.each(["offline", "pagehide"])("retires the unclaimed response on %s", event => {
+  it.each(["offline", "pagehide", "popstate"])("retires the unclaimed response on %s", event => {
     const page = browser("/en/guest", `#${token}`);
     page.start();
     page.events.dispatchEvent(new Event(event));
@@ -171,4 +198,68 @@ describe("initial Guest Hub visit", () => {
       expect(page.window.alvillasInitialGuestVisit).toBeUndefined();
     }
   );
+});
+
+describe("early Guest Hub heading", () => {
+  const origin = "https://test.example";
+  const id = "b26ab1f4-4094-4259-9ad3-2488655930c6";
+  const home = { propertyName: "Maison <b>bleue</b>", photoUrl: null, adultCount: 2, childCount: 0,
+    checkedAt: "2026-10-19T10:00:00Z", calendarStage: "UPCOMING" };
+  const guest = { id, propertyId: id, reservationId: id, state: "ACTIVE", locale: "fr", home,
+    timezone: "UTC", expiresAt: "2099-10-25T12:00:00Z", checkIn: "2099-10-23", checkOut: "2099-10-25" };
+  const path = origin + "/api/guest-hub/visit";
+  const headers = { "cache-control": "private, no-store", "content-type": "application/json" };
+  function received(body: unknown = guest, init: ResponseInit = { headers }, url = path) {
+    vi.stubGlobal("location", { origin });
+    return Object.defineProperty(new Response(JSON.stringify(body), init), "url", { value: url });
+  }
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("serves the same reader at exactly its content hash", async () => {
+    const [params] = generateStaticParams();
+    const request = new Request(origin + "/guest-view/" + params.file);
+    const asset = await GET(request, { params: Promise.resolve(params) });
+    expect(asset.headers.get("content-type")).toContain("text/javascript");
+    expect(createHash("sha256").update(await asset.text()).digest("hex") + ".js").toBe(params.file);
+    expect(guestHubVisitBootstrapScript).toContain('import("/guest-view/' + params.file + '")');
+    expect((await GET(request, { params: Promise.resolve({ file: "stale.js" }) })).status).toBe(404);
+  });
+
+  it("leaves the response for hydration and returns only the verified property name", async () => {
+    const response = received();
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    expect(await readGuestHeading(response, new AbortController().signal)).toBe(home.propertyName);
+    expect(await response.json()).toEqual(guest);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("rejects unknown fields, invalid states, wrong content types and oversized responses", async () => {
+    for (const response of [
+      received({ ...guest, private: true }),
+      received({ ...guest, home: { ...home, unexpected: "sensitive" } }),
+      received({ ...guest, state: "REVOKED" }),
+      received(guest, { headers: { ...headers, "content-type": "text/plain" } }),
+      received(guest, { headers: { ...headers, "content-length": "262145" } })
+    ]) {
+      await expect(readGuestHeading(response, new AbortController().signal)).rejects.toThrow();
+      expect(response.bodyUsed).toBe(false);
+    }
+  });
+
+  it("does not disclose a name after cancellation, expiry, redirects or incorrect cache scope", async () => {
+    const controller = new AbortController();
+    const pending = readGuestHeading(received(), controller.signal);
+    controller.abort();
+    expect(await pending).toBeUndefined();
+    expect(await readGuestHeading(received(), new AbortController().signal, Date.parse(guest.expiresAt))).toBeUndefined();
+    for (const response of [
+      received({ ...guest, expiresAt: "2020-01-01T00:00:00Z" }),
+      received(guest, { status: 404, headers }),
+      received(guest, { headers }, "https://another.example/api/guest-hub/visit"),
+      Object.defineProperty(received(), "redirected", { value: true }),
+      received(guest, { headers: { ...headers, "cache-control": "no-store" } }),
+      received(guest, { headers: { ...headers, "cache-control": "private" } })
+    ]) expect(await readGuestHeading(response, new AbortController().signal)).toBeUndefined();
+  });
 });
