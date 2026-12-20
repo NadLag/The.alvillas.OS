@@ -10,6 +10,12 @@ CI builds the application before browser acceptance and runs `next start` with `
 
 ## Staging
 
+Use [historical migration verification](historical-migration-verification.md) for the two known historical source differences. Preserve the original migration records.
+
+The Preview workflow selects `RESERVATION_ADAPTER_MODE=ical` for the existing adapter. A feed still needs its own property configuration and authority. PayPal is optional. Only bind sandbox credentials to the protected Preview branch, with `PAYPAL_BASE_URL=https://api-m.sandbox.paypal.com`. A configured adapter alone proves neither external delivery nor a transaction.
+
+For a review made before background activation was configured, publish a new organization version of `onboarding.wizard` in the authorized configuration editor. Preserve existing settings and supply the approved activation modes, full effect order and retry policy. Refresh the activation workspace, open configuration review and save a new validated revision. Review and confirm that revision only after its workflow and package sources and isolated worker are ready. Never resend an old event to validate a new worker. Use the isolated PostgreSQL onboarding activation request and job tests with loopback delivery for rehearsal.
+
 The staging project is `the-alvillas-os`.
 
 `main` supplies the source for the GitHub `deploy-staging` job and the permanent `https://the-alvillas-os-staging.vercel.app` Preview alias. Leave `STAGING_DEPLOYMENTS_PAUSED=true` and Vercel automatic Preview deployments disabled during a spending hold. Each control covers a different deployment path. Existing Previews can still serve requests and incur storage costs.

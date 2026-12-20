@@ -75,6 +75,12 @@ export function OnboardingActivationWorkspace({locale,scope,sessionId}:{locale:A
     {readiness.delivery?<OwnerEmailTracking delivery={readiness.delivery} locale={locale}/>:null}
    </section>}
   </section>}
-  {metadata&&!metadata.canApprove&&!activation&&!pending&&<p>{t("activation.unavailableReview")}</p>}<div className="form-actions">{!pending&&!review&&<button type="button" className={metadata?.canApprove?"secondary-button":"primary-button"} disabled={busy||state==="offline"} onClick={refresh} data-testid="onboarding-activation-refresh">{t("activation.refresh")}</button>}<a className="secondary-button" href={"/"+locale+"/app/onboarding"}>{t("back")}</a></div>
+  {metadata?.setup&&!pending&&<section data-testid="activation-setup" role="status">
+   {metadata.setup==="BACKGROUND_REQUIRED"?<p>{t("activation.backgroundRequired")}</p>:<>
+    <p>{t("activation.reviewRequired")}</p>
+    <a className="secondary-button" href={`/${locale}/app/onboarding?session=${sessionId}&step=REVIEW`}>{t("configuration.open")}</a>
+   </>}
+  </section>}
+  {metadata&&!metadata.setup&&!metadata.canApprove&&!activation&&!pending&&<p>{t("activation.unavailableReview")}</p>}<div className="form-actions">{!pending&&!review&&<button type="button" className={metadata?.canApprove?"secondary-button":"primary-button"} disabled={busy||state==="offline"} onClick={refresh} data-testid="onboarding-activation-refresh">{t("activation.refresh")}</button>}<a className="secondary-button" href={"/"+locale+"/app/onboarding"}>{t("back")}</a></div>
  </section>;
 }

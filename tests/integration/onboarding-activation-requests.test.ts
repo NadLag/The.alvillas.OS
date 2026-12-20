@@ -3,7 +3,7 @@ import {PrismaClient} from "@prisma/client";
 import {afterAll,afterEach,beforeAll,describe,expect,it,vi} from "vitest";
 import {withTenant,type TenantTransaction} from "@/platform/db/tenant";
 import {authContextForAccount} from "@/platform/authz/account-context";
-import {reviewOnboardingActivation,admitOnboardingActivation,recoverOnboardingActivation} from "@/modules/onboarding/application/onboarding-service";
+import {readOnboardingActivationWorkspace,reviewOnboardingConfiguration,admitOnboardingConfiguration,reviewOnboardingActivation,admitOnboardingActivation,recoverOnboardingActivation} from "@/modules/onboarding/application/onboarding-service";
 import {OnboardingAccessError,OnboardingConflictError,OnboardingConfigurationError} from "@/modules/onboarding/domain/onboarding-wizard";
 import {OnboardingActivationRepository} from "@/modules/onboarding/infrastructure/onboarding-activation-repository";
 import * as payload from "@/modules/onboarding/domain/onboarding-activation-payload";
@@ -39,6 +39,32 @@ describe("durable activation requests preserve native Review until actual comple
  it("recovers accepted intent after approval and Property edit withdrawal",async()=>{const f=await fixture(),input=await command(f),receipt=await admitOnboardingActivation(f.ctx,input,f.deps);await withdraw(f,"onboarding:approve");await withdraw(f,"property:edit");f.ctx.authContext={...await authContextForAccount(f.organizationId,f.account.id,{db}),personId:f.person.id};expect(await recoverOnboardingActivation(f.ctx,{sessionId:receipt.sessionId,idempotencyKey:input.idempotencyKey},f.deps)).toEqual({recorded:true,activation:{...receipt,replayed:true}});});
  it("rejects changed data under an accepted nonce",async()=>{const f=await fixture(),input=await command(f);await admitOnboardingActivation(f.ctx,input,f.deps);const before=await effects(f);await expect(admitOnboardingActivation(f.ctx,{...input,reason:"Different submitted activation reason"},f.deps)).rejects.toBeInstanceOf(OnboardingConflictError);expect(await effects(f)).toEqual(before);});
  it("rejects a second nonce for the same reviewed property",async()=>{const f=await fixture(),input=await command(f);await admitOnboardingActivation(f.ctx,input,f.deps);const before=await effects(f);await expect(admitOnboardingActivation(f.ctx,{...input,idempotencyKey:randomUUID()},f.deps)).rejects.toBeInstanceOf(OnboardingConflictError);expect(await effects(f)).toEqual(before);});
+ it("recovers a review made before background configuration without replaying the original or granting access",async()=>{
+  const f=await fixture(false), sessionId=f.review.sessionId;
+  const workspace=()=>readOnboardingActivationWorkspace(f.ctx,{sessionId},f.deps);
+  expect(await workspace()).toMatchObject({canApprove:false,setup:"BACKGROUND_REQUIRED",run:null});
+  const denied={...f.ctx,authContext:{...f.ctx.authContext,permissions:new Set([...f.ctx.authContext.permissions].filter(key=>key!=="onboarding:approve"))}};
+  const held=await readOnboardingActivationWorkspace(denied,{sessionId},f.deps);
+  expect(held.canApprove).toBe(false);
+  expect(held.setup).toBeUndefined();
+  const policy={...f.policy,activation:{modes:["BACKGROUND"],effects:["WORKFLOWS","TASKS","DOCUMENTS","EMAIL","NOTIFICATION"],retry:{max_attempts:4,backoff_seconds:60}}};
+  await withTenant(db,f.organizationId,tx=>new ConfigRuleRepository(tx,f.organizationId).createVersion({
+   key:"onboarding.wizard",scopeType:"organization",createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),
+   value:policy,reason:"Isolated activation policy recovery"
+  }));
+  expect(await workspace()).toMatchObject({canApprove:false,setup:"REVIEW_REQUIRED"});
+  await expect(reviewOnboardingActivation(f.ctx,f.activationDraft,f.deps)).rejects.toBeInstanceOf(OnboardingConflictError);
+  const draft={...f.configurationDraft,previousRevisionId:f.review.id};
+  const checked=await reviewOnboardingConfiguration(f.ctx,draft,f.deps);
+  const next=await admitOnboardingConfiguration(f.ctx,{...draft,idempotencyKey:randomUUID(),reviewFingerprint:checked.reviewFingerprint,reason:"Validate under the explicitly configured background policy"},f.deps);
+  expect(await workspace()).toMatchObject({canApprove:true,review:{revisionId:next.id},run:null});
+  const activate={...f.activationDraft,previousRevisionId:next.id};
+  const reviewed=await reviewOnboardingActivation(f.ctx,activate,f.deps);
+  const input={...activate,idempotencyKey:randomUUID(),reviewFingerprint:reviewed.reviewFingerprint,reason:"Accept only the new review"};
+  const first=await admitOnboardingActivation(f.ctx,input,f.deps);
+  expect(await admitOnboardingActivation(f.ctx,input,f.deps)).toMatchObject({runId:first.runId,replayed:true});
+  expect(await effects(f)).toMatchObject({runs:1,property:{status:"DRAFT"}});
+ },120000);
  it("does not infer an activation policy from an accepted Review",async()=>{const f=await fixture(false),before=await effects(f);await expect(reviewOnboardingActivation(f.ctx,f.activationDraft,f.deps)).rejects.toBeInstanceOf(OnboardingConfigurationError);expect(await effects(f)).toEqual(before);});
  it.each(["onboarding:approve","onboarding:edit","property:edit","financial_transaction:export","team_member:view"])("rejects current independent %s withdrawal before accepting an intent",async key=>{const f=await fixture(),input=await command(f);await withdraw(f,key);const before=await effects(f);await expect(admitOnboardingActivation(f.ctx,input,f.deps)).rejects.toBeInstanceOf(OnboardingAccessError);expect(await effects(f)).toEqual(before);});
  it("requires held approval even after stored approval is restored",async()=>{const f=await fixture();await withdraw(f,"onboarding:approve");f.ctx.authContext={...await authContextForAccount(f.organizationId,f.account.id,{db}),personId:f.person.id};await withTenant(db,f.organizationId,tx=>tx.roleAssignment.update({where:{id:f.grants["onboarding:approve"]},data:{archivedAt:null}}));await expect(reviewOnboardingActivation(f.ctx,f.activationDraft,f.deps)).rejects.toBeInstanceOf(OnboardingAccessError);});

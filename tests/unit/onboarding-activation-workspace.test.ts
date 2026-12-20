@@ -5,6 +5,12 @@ import {onboardingActivationWorkspaceInputSchema,onboardingActivationWorkspaceSc
 const propertyId=randomUUID(),metadata=()=>({sessionId:randomUUID(),property:{id:propertyId,name:"Actual approved villa"},review:{revisionId:randomUUID(),propertyId},canApprove:true,run:null});
 describe("private native activation navigation contract",()=>{
  it("accepts actual scoped review metadata without accepting a completion claim",()=>{const value=metadata();expect(onboardingActivationWorkspaceSchema.parse(value)).toEqual(value);expect(onboardingActivationWorkspaceSchema.safeParse({...value,ready:true}).success).toBe(false);});
+ it("does not mix a setup instruction with approval or a missing review",()=>{
+  const value={...metadata(),setup:"REVIEW_REQUIRED"};
+  expect(onboardingActivationWorkspaceSchema.safeParse(value).success).toBe(false);
+  expect(onboardingActivationWorkspaceSchema.safeParse({...value,canApprove:false,review:null}).success).toBe(false);
+  expect(onboardingActivationWorkspaceSchema.safeParse({...value,canApprove:false}).success).toBe(true);
+ });
  it("requires the original native property for a selectable review",()=>{expect(onboardingActivationWorkspaceSchema.safeParse({...metadata(),property:{id:randomUUID(),name:"Another actual property"}}).success).toBe(false);});
  it("cannot grant approval without an actual native review",()=>{expect(onboardingActivationWorkspaceSchema.safeParse({...metadata(),review:null}).success).toBe(false);});
  it("cannot advertise another admission for the same already recorded review",()=>{const value=metadata();expect(onboardingActivationWorkspaceSchema.safeParse({...value,run:{runId:randomUUID(),reviewRevisionId:value.review.revisionId,idempotencyKey:randomUUID()}}).success).toBe(false);});

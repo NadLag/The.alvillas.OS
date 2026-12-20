@@ -126,11 +126,14 @@ function formEvidence(tx: TenantTransaction, organizationId: string, source: Gue
 
 /** Accept only completed evidence owned by the actual original stay and guest. */
 export async function readGuestHubCheckIn(tx: TenantTransaction, organizationId: string, stay: Stay, now: Date,
-  env: NodeJS.ProcessEnv = process.env, verified?: { source: GuestHubNativeSource; scopes: ConfigScopeCandidate[] }): Promise<GuestHubCheckInReadiness | null> {
+  env: NodeJS.ProcessEnv = process.env, verified?: { source: GuestHubNativeSource; scopes: ConfigScopeCandidate[];
+    policies?: Awaited<ReturnType<ConfigRuleRepository["scopedSnapshot"]>> }): Promise<GuestHubCheckInReadiness | null> {
   const scopes = verified?.scopes ?? await new ReservationConfigScopeRepository(tx, organizationId).scopes({
     propertyId: stay.propertyId, source: stay.bookingSource, asOf: now
   });
-  const rule = await new ConfigRuleRepository(tx, organizationId).resolve({ key: guestHubCheckInPolicyKey, scopes, asOf: now });
+  const rule = verified?.policies?.appliesTo(tx, organizationId, scopes, now)
+    ? verified.policies.resolve(guestHubCheckInPolicyKey)
+    : await new ConfigRuleRepository(tx, organizationId).resolve({ key: guestHubCheckInPolicyKey, scopes, asOf: now });
   if (!rule?.createdBy || rule.lifecycle !== "ACTIVE") return null;
   const policy = guestHubCheckInPolicySchema.parse(rule.parsedValue);
   if (!policy.enabled) return null;

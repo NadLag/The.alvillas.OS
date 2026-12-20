@@ -1,6 +1,8 @@
 import { hostedInngestTarget } from "@/platform/events/inngest-runtime";
 import { parseSentryDsn } from "@/platform/observability/sentry";
 import { hasArabicPdfRenderer } from "@/platform/exports/pdf-renderer-mode";
+import { previewPaymentEndpointAllowed } from "./payment-environment";
+import { IcalReservationAdapter } from "./real";
 import { pushConfiguration } from "./web-push";
 
 export type ProviderStatus = {
@@ -17,6 +19,20 @@ type ProviderRequirement = {
   configuredWhen?: (env: Record<string, string | undefined>) => boolean;
   detail: string;
 };
+
+// Use the same normalizer as feed ingestion. This probe never fetches a URL or persists a stay.
+function canNormalizeCalendar() {
+  try {
+    const entries = new IcalReservationAdapter().normalize({
+      content: "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Blocked\r\nDTSTART;VALUE=DATE:20000101\r\nDTEND;VALUE=DATE:20000102\r\nEND:VEVENT\r\nEND:VCALENDAR",
+      source: "AIRBNB", timezone: "UTC"
+    });
+    return entries.length === 1 && entries[0].kind === "block" &&
+      entries[0].checkIn === "2000-01-01" && entries[0].checkOut === "2000-01-02";
+  } catch {
+    return false;
+  }
+}
 
 const providerRequirements: ProviderRequirement[] = [
   {
@@ -42,7 +58,7 @@ const providerRequirements: ProviderRequirement[] = [
   {
     name: "reservation_adapter",
     requiredKeys: ["RESERVATION_ADAPTER_MODE"],
-    detail: "Reservation adapter selection"
+    detail: "iCal reservation adapter selection"
   },
   {
     name: "notification",
@@ -80,9 +96,17 @@ const providerRequirements: ProviderRequirement[] = [
 
 export function readProviderStatuses(env: Record<string, string | undefined> = process.env): ProviderStatus[] {
   return providerRequirements.map((provider) => {
-    const missingKeys = provider.requiredKeys.filter((key) => !env[key]);
+    const missingKeys = provider.requiredKeys.filter((key) => !env[key]?.trim());
+    if (provider.name === "payment" && !previewPaymentEndpointAllowed(env)) missingKeys.push("PAYPAL_BASE_URL");
+    if (provider.name === "reservation_adapter" && env.RESERVATION_ADAPTER_MODE !== "ical" && !missingKeys.length) {
+      missingKeys.push("RESERVATION_ADAPTER_MODE");
+    }
     if (provider.name === "inngest" && (env.VERCEL_ENV === "preview" || env.VERCEL_ENV === "production") &&
         !hostedInngestTarget(env)) missingKeys.push("ALVILLAS_INNGEST_BINDING_SHA256");
+    if (provider.name === "reservation_adapter" && !missingKeys.length && !canNormalizeCalendar()) {
+      return { name: provider.name, status: "missing", requiredKeys: provider.requiredKeys, missingKeys,
+        detail: "iCal normalization failed" };
+    }
     const configured = provider.configuredWhen
       ? provider.configuredWhen(env)
       : missingKeys.length === 0;
@@ -94,7 +118,7 @@ export function readProviderStatuses(env: Record<string, string | undefined> = p
       missingKeys: configured ? [] : missingKeys,
       detail: configured
         ? `${provider.detail} configured`
-        : `${provider.detail} missing ${missingKeys.join(", ")}`
+        : `${provider.detail} missing or invalid ${missingKeys.join(", ")}`
     };
   });
 }

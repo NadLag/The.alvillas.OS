@@ -12,13 +12,37 @@ export class GuestHubRepository{
  async clock(){const rows=await this.tx.$queryRaw<Array<{now:Date}>>(Prisma.sql`SELECT clock_timestamp() AS now`);return rows[0].now;}
  async lockCommand(commandKey:string){await this.tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${"guest-hub-command:"+this.organizationId+":"+commandKey},0))`);}
  async lockLink(linkId:string){await this.tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${"guest-hub-link:"+this.organizationId+":"+linkId},0))`);}
- async source(reservationId:string){
-  const rows=await this.tx.$queryRaw<GuestHubNativeSource[]>(Prisma.sql`SELECT r.id AS "reservationId",r.property_id AS "propertyId",r.guest_id AS "guestId",r.status AS "reservationStatus",r.source AS "bookingSource",(r.archived_at IS NULL AND p.archived_at IS NULL AND g.archived_at IS NULL AND g.merged_into_id IS NULL) AS "sourceAvailable",r.check_in AS "checkIn",r.check_out AS "checkOut",p.timezone,
+ private reservationSource(reservationId:string) {
+  return Prisma.sql`SELECT r.id AS "reservationId",r.property_id AS "propertyId",r.guest_id AS "guestId",r.status AS "reservationStatus",r.source AS "bookingSource",(r.archived_at IS NULL AND p.archived_at IS NULL AND g.archived_at IS NULL AND g.merged_into_id IS NULL) AS "sourceAvailable",r.check_in AS "checkIn",r.check_out AS "checkOut",p.timezone,
    p.name AS "propertyName",p.photo_urls AS "photoUrls",r.adult_count AS "adultCount",r.child_count AS "childCount",p.city,p.region,p.city_id AS "cityId",p.region_id AS "regionId",r.reference,r.guest_preferred_locale AS locale,r.created_at AS "reservationCreatedAt",g.created_at AS "guestCreatedAt",
    r.xmin::text AS "reservationVersion",r.ctid::text AS "reservationTuple",r.version AS "reservationNumber",p.xmin::text AS "propertyVersion",p.ctid::text AS "propertyTuple",g.xmin::text AS "guestVersion",g.ctid::text AS "guestTuple"
    FROM reservation r JOIN property p ON p.organization_id=r.organization_id AND p.id=r.property_id JOIN guest g ON g.organization_id=r.organization_id AND g.id=r.guest_id
-   WHERE r.organization_id=${this.organizationId}::uuid AND r.id=${reservationId}::uuid`);
+   WHERE r.organization_id=${this.organizationId}::uuid AND r.id=${reservationId}::uuid`;
+ }
+ async source(reservationId:string){
+  const rows=await this.tx.$queryRaw<GuestHubNativeSource[]>(this.reservationSource(reservationId));
   return rows[0]??null;
+ }
+ // One fresh statement per authorization boundary. Scope dates and expiry use the same database clock.
+ async visitSource(reservationId:string,linkId:string) {
+  type Visit = GuestHubNativeSource & { now: Date; revoked: boolean; agreementId: string|null; channelId: string|null };
+  const [row] = await this.tx.$queryRaw<Visit[]>(Prisma.sql`
+   WITH instant AS MATERIALIZED (SELECT clock_timestamp() AS now)
+   SELECT s.*, instant.now,
+    EXISTS (SELECT FROM guest_hub_link_revocation v
+      WHERE v.organization_id=${this.organizationId}::uuid AND v.link_id=${linkId}::uuid) AS revoked,
+    (SELECT a.id FROM management_agreement a
+      WHERE a.organization_id=${this.organizationId}::uuid AND a.property_id=s."propertyId"
+       AND a.archived_at IS NULL AND a.status<>'DRAFT' AND a.effective_from<=instant.now
+       AND (a.effective_to IS NULL OR a.effective_to>instant.now)
+      ORDER BY a.effective_from DESC,a.id DESC LIMIT 1) AS "agreementId",
+    (SELECT c.id FROM booking_channel c
+      WHERE c.organization_id=${this.organizationId}::uuid AND c.property_id=s."propertyId"
+       AND c.source_key=s."bookingSource" AND c.archived_at IS NULL) AS "channelId"
+   FROM (${this.reservationSource(reservationId)}) s CROSS JOIN instant`);
+  if (!row) return null;
+  const {now,revoked,agreementId,channelId,...source}=row;
+  return {source,now,revoked,agreementId,channelId};
  }
  async lockSources(reservationId:string){
   await this.tx.$queryRaw(Prisma.sql`SELECT r.id FROM reservation r JOIN property p ON p.organization_id=r.organization_id AND p.id=r.property_id JOIN guest g ON g.organization_id=r.organization_id AND g.id=r.guest_id WHERE r.organization_id=${this.organizationId}::uuid AND r.id=${reservationId}::uuid FOR SHARE OF r,p,g`);
