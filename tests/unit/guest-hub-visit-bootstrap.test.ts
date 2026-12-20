@@ -1,5 +1,6 @@
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import { guestStyles } from "@/app/(guest-hub)/guest-styles";
 import { guestHubVisitBootstrapScript } from "@/modules/guest-hub/ui/guest-hub-visit-bootstrap";
 
 const token = "alvillas-guest-v1.fictional.payload.signature";
@@ -32,6 +33,13 @@ function browser(pathname: string, hash: string) {
 }
 
 describe("initial Guest Hub visit", () => {
+  it("retains the shared form and agreement controls without importing Office styles", () => {
+    expect(guestStyles).toContain(".guest-stay-tools");
+    expect(guestStyles).toContain(":is(.guest-house-rules-form, .guest-agreement-form)");
+    expect(guestStyles).toContain(".service-catalog-list");
+    expect(guestStyles).not.toMatch(/@import|\.compensation-page|<\/style/iu);
+  });
+
   it("clears the fragment before sending and hands over only once to the same history entry", async () => {
     const page = browser("/ar/guest", `#${token}`);
     const { history, location } = page.globals;
@@ -41,6 +49,7 @@ describe("initial Guest Hub visit", () => {
       return Promise.resolve(page.response);
     });
     page.start();
+    expect(page.fetch.mock.calls[0][1]).toMatchObject({ priority: "high", cache: "no-store", referrerPolicy: "no-referrer" });
     const claim = page.window.alvillasClaimGuestEntry;
     expect(claim?.("another entry")).toBeUndefined();
     const visit = claim?.(marker);

@@ -12,6 +12,7 @@ import type {
   StorageProvider
 } from "@/platform/providers";
 import type { AppLocale } from "@/i18n/routing";
+import { previewPaymentEndpointAllowed } from "./payment-environment";
 import type { AppEnv } from "@/platform/env/env";
 import { paymentCaptureIntent, verifiedPayPalCapture, verifiedPayPalCaptureEvidence, payPalOrderState, PaymentCaptureEvidenceError } from "./payment-capture";
 import { paymentRefundIntent, paymentRefundLookup, verifiedPayPalRefundResult, PaymentRefundEvidenceError } from "./payment-refund";
@@ -278,6 +279,7 @@ export class PayPalPaymentProvider implements PaymentProvider {
     env: EnvLike = process.env,
     private readonly transport: HttpTransport = fetch
   ) {
+    if (!previewPaymentEndpointAllowed(env)) throw new Error("Preview requires the PayPal sandbox");
     this.clientId = required(env, "PAYPAL_CLIENT_ID");
     this.secret = required(env, "PAYPAL_SECRET");
     this.apiBaseUrl = baseUrl(env.PAYPAL_BASE_URL || "https://api-m.paypal.com");

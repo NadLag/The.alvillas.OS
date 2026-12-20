@@ -99,7 +99,7 @@ describe("production release qualification", () => {
     const health = { service: "alvillas-os", status: "ok", version: sha };
     const version = { service: "alvillas-os", environment: "preview", version: sha, commitRef: "main", deploymentId: "dpl_New" };
     const old = { ...version, deploymentId: "dpl_Old" };
-    const checks = ["email", "signature", "sentry", "storage", "inngest"].map(name => ({ name: "provider:" + name, status: "ok" }));
+    const checks = ["email", "signature", "sentry", "storage", "inngest", "reservation_adapter"].map(name => ({ name: "provider:" + name, status: "ok" }));
     const readiness = { service: version, status: "ready", checks };
     expect(qualify(["staging"], health, readiness, version).status).toBe(0);
     expect(qualify(["staging-alias"], health, readiness, version, version).status).toBe(0);

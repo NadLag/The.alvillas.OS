@@ -7,6 +7,7 @@ import {bootstrapOrganizationId} from "@/platform/identity/bootstrap";
 import {ConfigRuleRepository} from "@/platform/config/config-rule-repository";
 import {parseConfigRuleValue} from "@/platform/config/rule-registry";
 import {onboardingActivationCommandSchema,onboardingActivationOrderedReviewSchema,onboardingActivationReviewSchema} from "@/modules/onboarding/domain/onboarding-activation";
+import {onboardingPolicyKey,onboardingPolicySchema} from "@/modules/onboarding/domain/onboarding-policy";
 import type {OnboardingActivationPolicy} from "@/modules/onboarding/domain/onboarding-activation-policy";
 import {e2eEmail,ensureE2EAccount,waitForE2EAdminLoginWindow,completeE2EAdminMfa} from "./support/auth";
 import {advanceNativeActivationToDeliveryBrowserFixture,prepareNativeActivationApprovalBrowserFixture,prepareNativeActivationBrowserFixture,completeNativeActivationBrowserFixture,publishNativeActivationDocumentsBrowserFixture} from "./support/onboarding-activation-fixture";
@@ -18,6 +19,49 @@ import fr from "../../messages/fr.json" with {type:"json"};
 import ar from "../../messages/ar.json" with {type:"json"};
 
 const messages={en,fr,ar};
+
+test("Activation setup requires a fresh review after enabling background processing",async({page},info)=>{
+ test.setTimeout(180000);
+ const db=new PrismaClient(),organizationId=bootstrapOrganizationId,email=e2eEmail("activation-setup-"+randomUUID(),info.project.name);
+ const password=process.env.ADMIN_PASSWORD??"correct horse battery staple";
+ try{
+  await ensureE2EAccount(email,password,{permissionKeys:["onboarding:view"],page});
+  const account=await withTenant(db,organizationId,tx=>tx.userAccount.findUniqueOrThrow({where:{organizationId_email:{organizationId,email}},select:{id:true}}));
+  await page.goto("/en/login");
+  await waitForE2EAdminLoginWindow(page,email);
+  await page.getByTestId("login-email").fill(email);
+  await page.getByTestId("login-password").fill(password);
+  await page.getByTestId("login-submit").click();
+  await completeE2EAdminMfa(page,email);
+  await expect(page).toHaveURL(/\/en\/app/u);
+  const {sessionId}=await prepareNativeActivationApprovalBrowserFixture({
+   organizationId,accountId:account.id,origin:new URL(page.url()).origin,
+   effectOrder:["WORKFLOWS","TASKS","DOCUMENTS","EMAIL","NOTIFICATION"],output:info.outputPath("activation-setup.private.json")
+  });
+  const key=onboardingPolicyKey,scopeType="organization";
+  const rule=await withTenant(db,organizationId,tx=>new ConfigRuleRepository(tx,organizationId).resolve({key,scopes:[{scopeType,scopeId:null}]}));
+  if(!rule)throw new Error("Expected native wizard policy");
+  const {activation,...withoutBackground}=onboardingPolicySchema.parse(rule.parsedValue);
+  expect(activation).toBeDefined();
+  const publish=(value:unknown)=>withTenant(db,organizationId,tx=>new ConfigRuleRepository(tx,organizationId).createVersion({
+   key,scopeType,createdBy:account.id,effectiveFrom:rule.effectiveFrom,value:parseConfigRuleValue(key,value),reason:"Isolated background setup regression"
+  }));
+  await publish(withoutBackground);
+  const setup=page.getByTestId("activation-setup"),form=page.getByTestId("onboarding-activation-form");
+  for(const locale of ["en","fr","ar"]as const){
+   await page.goto(`/${locale}/app/onboarding?session=${sessionId}&step=ACTIVATE`);
+   await expect(setup).toContainText(messages[locale].OnboardingWizard.activation.backgroundRequired);
+   await expect(form).toHaveCount(0);
+  }
+  await publish({...withoutBackground,activation});
+  await page.getByTestId("onboarding-activation-refresh").click();
+  await expect(setup).toContainText(ar.OnboardingWizard.activation.reviewRequired);
+  await expect(form).toHaveCount(0);
+  await setup.getByRole("link").click();
+  await expect(page.getByTestId("onboarding-configuration-form")).toBeVisible();
+ }finally{await db.$disconnect();}
+});
+
 test("Actual activation approval shows the approved nondefault effect order",async({page},info)=>{
  test.setTimeout(180000);
  const db=new PrismaClient(),email=e2eEmail("activation-effect-order-"+randomUUID(),info.project.name);

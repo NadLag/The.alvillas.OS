@@ -14,9 +14,9 @@ export function guestHubSourceSnapshot(organizationId:string,source:GuestHubNati
   propertyVersion:source.propertyVersion,propertyTuple:source.propertyTuple,guestVersion:source.guestVersion,guestTuple:source.guestTuple,
   checkOut:source.checkOut.toISOString().slice(0,10),timezone:source.timezone};
 }
-export async function guestHubSettings(tx:TenantTransaction,organizationId:string,source:GuestHubNativeSource,now:Date){
+export async function guestHubSettings(tx:TenantTransaction,organizationId:string,source:GuestHubNativeSource,now:Date,visit?:{agreementId:string|null;channelId:string|null}){
  try{
-  const scopes=await new ReservationConfigScopeRepository(tx,organizationId).scopes({propertyId:source.propertyId,source:source.bookingSource,asOf:now});
+  const scopes=visit ? ReservationConfigScopeRepository.candidates(source.propertyId,source.cityId,visit.agreementId,visit.channelId) : await new ReservationConfigScopeRepository(tx,organizationId).scopes({propertyId:source.propertyId,source:source.bookingSource,asOf:now});
   const rule=await new ConfigRuleRepository(tx,organizationId).resolve({key:guestHubLinkPolicyKey,scopes,asOf:now});
   if(!rule?.createdBy||rule.lifecycle!=="ACTIVE")throw new GuestHubConfigurationError();
   const policy=guestHubLinkPolicySchema.parse(rule.parsedValue),snapshot={id:rule.id,version:rule.version,value:rule.value};

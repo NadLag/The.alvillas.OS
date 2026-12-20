@@ -16,13 +16,17 @@ export class ReservationConfigScopeRepository {
       this.tx.managementAgreement.findFirst({ where: { organizationId: this.organizationId, propertyId: input.propertyId, archivedAt: null, status: { not: "DRAFT" }, effectiveFrom: { lte: input.asOf }, OR: [{ effectiveTo: null }, { effectiveTo: { gt: input.asOf } }] }, orderBy: [{ effectiveFrom: "desc" }, { id: "desc" }], select: { id: true } }),
       input.source ? this.tx.bookingChannel.findFirst({ where: { organizationId: this.organizationId, propertyId: input.propertyId, sourceKey: input.source, archivedAt: null }, select: { id: true } }) : null
     ]);
+    return ReservationConfigScopeRepository.candidates(input.propertyId,property?.cityId,agreement?.id,channel?.id,input.ownerId);
+  }
+
+  static candidates(propertyId:string,cityId?:string|null,agreementId?:string|null,channelId?:string|null,ownerId?:string):ConfigScopeCandidate[] {
     return [
       { scopeType: "organization", scopeId: null },
-      ...(property?.cityId ? [{ scopeType: "city", scopeId: property.cityId }] : []),
-      ...(input.ownerId ? [{ scopeType: "owner", scopeId: input.ownerId }] : []),
-      { scopeType: "property", scopeId: input.propertyId },
-      ...(agreement ? [{ scopeType: "agreement", scopeId: agreement.id }] : []),
-      ...(channel ? [{ scopeType: "booking_source_property", scopeId: channel.id }] : [])
+      ...(cityId ? [{ scopeType: "city", scopeId: cityId }] : []),
+      ...(ownerId ? [{ scopeType: "owner", scopeId: ownerId }] : []),
+      { scopeType: "property", scopeId: propertyId },
+      ...(agreementId ? [{ scopeType: "agreement", scopeId: agreementId }] : []),
+      ...(channelId ? [{ scopeType: "booking_source_property", scopeId: channelId }] : [])
     ];
   }
 }

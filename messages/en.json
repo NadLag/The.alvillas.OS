@@ -7135,6 +7135,8 @@
       "ready": "Ready to go live",
       "notReady": "Go-live checks still pending",
       "configurationChanged": "Configuration has changed since approval. Review the current configuration before going live.",
+      "backgroundRequired": "Ask an administrator to configure background activation in the onboarding rules. Then refresh this page and review the configuration again.",
+      "reviewRequired": "The onboarding rules have changed. Save a new configuration review before approving activation.",
       "unavailableReview": "Complete the configuration review and check your approval access to start activation.",
       "delivery": {
         "title": "Owner email tracking",

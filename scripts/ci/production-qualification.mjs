@@ -69,7 +69,7 @@ export function assertReadyDeployment(sha, environment, health, readiness, versi
 export function assertStagingDeployment(sha, health, readiness, version, candidate = version) {
   assertReadyDeployment(sha, "preview", health, readiness, version);
   assert(candidate?.deploymentId === version.deploymentId, "Staging alias differs from the tested deployment");
-  for (const name of ["email", "signature", "sentry", "storage", "inngest"]) {
+  for (const name of ["email", "signature", "sentry", "storage", "inngest", "reservation_adapter"]) {
     const matches = readiness.checks?.filter(check => check.name === "provider:" + name);
     assert(matches?.length === 1 && matches[0].status === "ok", "Missing staging provider " + name);
   }

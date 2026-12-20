@@ -14,6 +14,8 @@ const nextConfig = {
   outputFileTracingIncludes: {
     // Linux CI builds on Debian, while Vercel functions load the RHEL engine.
     "/*": ["./node_modules/.prisma/client/libquery_engine-rhel-openssl-3.0.x.so.node"],
+    "/*/guest": ["./src/app/globals.css", "./src/app/design-foundation.css"],
+    "/*/guest/*": ["./src/app/globals.css", "./src/app/design-foundation.css"],
     "/api/finance/accountant-exports/download": pdfRenderAssets,
     "/api/documents/generation/complete": pdfRenderAssets,
     "/*/app/owner-portal/properties/*/statement-download": pdfRenderAssets,

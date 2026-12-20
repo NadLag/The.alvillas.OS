@@ -7135,6 +7135,8 @@
       "ready": "Prête pour la mise en service",
       "notReady": "Des vérifications restent à effectuer",
       "configurationChanged": "La configuration a changé depuis son approbation. Vérifiez la configuration actuelle avant la mise en service.",
+      "backgroundRequired": "Demandez ? un administrateur de configurer l?activation en arri?re-plan dans les r?gles d?int?gration. Actualisez ensuite cette page et v?rifiez ? nouveau la configuration.",
+      "reviewRequired": "Les r?gles d?int?gration ont chang?. Enregistrez une nouvelle v?rification de la configuration avant d?approuver l?activation.",
       "unavailableReview": "Terminez la vérification de la configuration et contrôlez vos droits d’approbation pour lancer l’activation.",
       "delivery": {
         "title": "Suivi de l’e-mail au propriétaire",

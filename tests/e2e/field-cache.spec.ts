@@ -31,6 +31,42 @@ test("Field offline sign-in has a 48 px touch target in each locale", async ({ p
   }
 });
 
+test("Field navigation and notifications have 48 px targets and keyboard access in every locale", async ({ page }, info) => {
+  test.skip(!process.env.DATABASE_URL, "Real PostgreSQL required for authenticated field navigation");
+  test.setTimeout(240000);
+  const fixture = await openFieldFixture(page, info, "en");
+  try {
+    await page.setViewportSize({ width: 360, height: 800 });
+    for (const locale of ["en", "fr", "ar"]) {
+      await page.goto(`/${locale}/app/field`);
+      const assigned = page.getByTestId("field-view-assigned");
+      await expect(page.getByTestId("field-view-today")).toHaveAttribute("aria-pressed", "true");
+      await expect(page.locator(".notification-toolbar button").first()).toBeVisible();
+      await expect(page.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr");
+      const checkTargets = async () => {
+        const small = await page.locator('button:visible, a[href]:visible, select:visible, textarea:visible, input:visible, [role="button"]:visible')
+          .evaluateAll(elements => elements.flatMap(element => {
+            const { width, height } = element.getBoundingClientRect();
+            return width < 48 || height < 48 ? [{ tag: element.tagName, width, height }] : [];
+          }));
+        expect(small).toEqual([]);
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      };
+      await checkTargets();
+      await assigned.focus();
+      await page.keyboard.press("Enter");
+      await expect(assigned).toHaveAttribute("aria-pressed", "true");
+      await expect(page.getByTestId("field-task-card")).toBeVisible();
+      await checkTargets();
+      expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+      const today = page.getByTestId("field-view-today");
+      if (info.project.name === "field-mobile") await today.tap();
+      else await today.click();
+      await expect(page.getByTestId("field-view-today")).toHaveAttribute("aria-pressed", "true");
+    }
+  } finally { await fixture.db.$disconnect(); }
+});
+
 test("Field day cache survives offline reload, language changes and a single durable completion", async ({ page }, info) => {
   test.skip(!process.env.DATABASE_URL, "Real PostgreSQL required for field day cache"); test.setTimeout(240000);
   const f = await openFieldFixture(page, info, "en", { checklistItems: 3 });

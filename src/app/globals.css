@@ -208,6 +208,11 @@
   font-size: var(--font-size-lg);
 }
 
+.audience-shell--field,
+.notification-toolbar:has(~ .audience-shell--field) {
+  --target-min: var(--target-field-large);
+}
+
 .shell-header {
   border-block-end: 1px solid var(--border);
   padding-block-end: var(--space-7);

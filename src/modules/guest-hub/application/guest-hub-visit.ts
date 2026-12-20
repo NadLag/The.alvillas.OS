@@ -50,7 +50,10 @@ function assertOriginal(row:GuestHubLink|null,claims:GuestHubCapabilityClaims,to
 }
 async function actualSource(tx:TenantTransaction,claims:GuestHubCapabilityClaims,token:string){
  const repository=new GuestHubRepository(tx,claims.organizationId),row=await repository.byId(claims.linkId);assertOriginal(row,claims,token);
- const source=await repository.source(row.reservationId);if(!source)throw new GuestHubInvalidLinkError();const now=await repository.clock(),settings=await guestHubSettings(tx,claims.organizationId,source,now),state=currentGuestHubState(row,source,settings,!!await repository.revocation(row.id),now);
+ const visit=await repository.visitSource(row.reservationId,row.id);
+ if(!visit)throw new GuestHubInvalidLinkError();
+ const {source,now,revoked}=visit,settings=await guestHubSettings(tx,claims.organizationId,source,now,visit);
+ const state=currentGuestHubState(row,source,settings,revoked,now);
  return{repository,row,source,now,settings,state};
 }
 /** Ephemeral authority is constructed only after original database identity and current eligibility succeed. */

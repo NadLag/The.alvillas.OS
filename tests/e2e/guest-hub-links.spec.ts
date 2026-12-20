@@ -118,6 +118,9 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
     expect(await guest.evaluate(value => JSON.stringify(window.history.state).includes(value), token)).toBe(false);
     expect(received.headers()["cache-control"]).toContain("no-store");
     await expect(guest.locator("#guest-hub-visit-bootstrap")).toHaveCount(1);
+    expect(await guest.locator("#guest-hub-visit-bootstrap").evaluate(script =>
+      Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some(link =>
+        Boolean(link.compareDocumentPosition(script) & Node.DOCUMENT_POSITION_FOLLOWING)))).toBe(false);
     expect(await guest.getByTestId("guest-stay-home").count()).toBe(0);
   } finally {
     releaseScripts();

@@ -1,3 +1,4 @@
+import { readProviderStatuses } from "@/platform/providers/status";
 import { describe, expect, it, vi } from "vitest";
 import { digestReceiptSchema } from "@/platform/email/digest-receipt";
 import {
@@ -253,5 +254,44 @@ describe("real provider adapters", () => {
 
     expect(transport.mock.calls[0]?.[0]).toBe("https://pdf.example.test/render");
     expect(request?.headers?.Authorization).toBe("Bearer pdf-token");
+  });
+});
+
+describe("adapter readiness and Preview boundaries", () => {
+  const status = (name: string, env: Record<string, string>) => readProviderStatuses(env).find(row => row.name === name);
+  it("distinguishes a selected iCal adapter from a disabled or unknown selection", () => {
+    for (const mode of ["", "none", "invalid"]) {
+      expect(status("reservation_adapter", { RESERVATION_ADAPTER_MODE: mode }))
+        .toMatchObject({ status: "missing", missingKeys: ["RESERVATION_ADAPTER_MODE"] });
+    }
+    expect(status("reservation_adapter", { RESERVATION_ADAPTER_MODE: "ical" })?.status).toBe("configured");
+  });
+
+  it("requires working calendar normalization without invoking a reservation feed", () => {
+    const sync = vi.spyOn(IcalReservationAdapter.prototype, "sync");
+    const normalize = vi.spyOn(IcalReservationAdapter.prototype, "normalize").mockReturnValueOnce([]);
+    try {
+      expect(status("reservation_adapter", { RESERVATION_ADAPTER_MODE: "ical" }))
+        .toMatchObject({ status: "missing", detail: "iCal normalization failed" });
+      expect(sync).not.toHaveBeenCalled();
+    } finally {
+      normalize.mockRestore();
+      sync.mockRestore();
+    }
+  });
+
+  it("requires an explicit sandbox on Preview before constructing a payment client", () => {
+    const preview = { VERCEL_ENV: "preview", PAYPAL_CLIENT_ID: "fixture", PAYPAL_SECRET: "fixture" };
+    const transport = vi.fn();
+    for (const endpoint of ["", "https://api-m.paypal.com", "https://api-m.sandbox.paypal.com.invalid"]) {
+      const env = { ...preview, PAYPAL_BASE_URL: endpoint };
+      expect(status("payment", env)).toMatchObject({ status: "missing", missingKeys: ["PAYPAL_BASE_URL"] });
+      expect(() => new PayPalPaymentProvider(env, transport)).toThrow(/sandbox/u);
+    }
+    const sandbox = { ...preview, PAYPAL_BASE_URL: "https://api-m.sandbox.paypal.com" };
+    expect(status("payment", sandbox)?.status).toBe("configured");
+    expect(status("payment", { ...sandbox, PAYPAL_SECRET: " " })?.status).toBe("missing");
+    expect(() => new PayPalPaymentProvider(sandbox, transport)).not.toThrow();
+    expect(transport).not.toHaveBeenCalled();
   });
 });
