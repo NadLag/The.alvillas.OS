@@ -135,6 +135,34 @@ test("public landing exposes a clear sign in path and login fits 360px", async (
   expect(panelBox.width).toBeLessThanOrEqual(360);
 });
 
+test("sign-in controls reflow at 320px with expanded text spacing", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  for (const locale of ["fr", "en", "ar"]) {
+    await page.goto(`/${locale}/login`);
+    const passkey = page.getByTestId("login-passkey");
+    await expect(passkey).toBeVisible();
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+
+    await page.locator(".auth-page, .auth-page *").evaluateAll(elements => {
+      for (const element of elements) {
+        if (!(element instanceof HTMLElement)) continue;
+        element.style.lineHeight = "1.5";
+        element.style.letterSpacing = "0.12em";
+        element.style.wordSpacing = "0.16em";
+        if (element.tagName === "P") element.style.marginBottom = "2em";
+      }
+    });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+    const box = await visibleBox(passkey);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(320);
+    expect(await passkey.evaluate(button =>
+      button.scrollWidth <= button.clientWidth && button.scrollHeight <= button.clientHeight
+    )).toBe(true);
+  }
+});
+
 test.describe("admin authentication", () => {
   test.skip(!hasDatabase, "DATABASE_URL is required for auth E2E");
   test.describe.configure({ mode: "serial" });

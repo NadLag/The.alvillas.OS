@@ -365,6 +365,11 @@
   margin-top: var(--space-9);
 }
 
+.auth-form .secondary-button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .auth-method-fieldset {
   display: grid;
   gap: var(--space-4);
