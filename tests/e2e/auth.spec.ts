@@ -163,6 +163,24 @@ test("sign-in controls reflow at 320px with expanded text spacing", async ({ pag
   }
 });
 
+test("forced colors preserve visible keyboard focus on sign-in controls", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto("/fr/login");
+  await page.getByTestId("login-email").focus();
+  for (const id of ["login-password", "login-submit", "login-recover-link"]) {
+    await page.keyboard.press("Tab");
+    const control = page.getByTestId(id);
+    await expect(control).toBeFocused();
+    await expect(control).toHaveCSS("outline-style", "solid");
+    await expect(control).toHaveCSS("outline-width", "2px");
+  }
+  await page.getByTestId("locale-switch-en").focus();
+  await page.keyboard.press("Tab");
+  const language = page.getByTestId("locale-switch-fr");
+  await expect(language).toBeFocused();
+  await expect(language).toHaveCSS("outline-style", "solid");
+});
+
 test.describe("admin authentication", () => {
   test.skip(!hasDatabase, "DATABASE_URL is required for auth E2E");
   test.describe.configure({ mode: "serial" });
