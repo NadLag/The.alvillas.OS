@@ -2,7 +2,7 @@ import type { OutboxEvent as PrismaOutboxEvent } from "@prisma/client";
 import { withTenant, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { captureException } from "@/platform/observability/sentry";
 import { logger } from "@/platform/observability/logger";
-import { OutboxRepository, type OutboxDatabase } from "./outbox-repository";
+import { OutboxRepository, type OutboxDatabase, type OutboxSelection } from "./outbox-repository";
 
 export type OutboxHandler = (event: PrismaOutboxEvent) => Promise<void>;
 
@@ -51,6 +51,7 @@ export async function dispatchOutboxBatch(
     limit?: number;
     now?: Date;
     timeBudgetMs?: number;
+    selection?: OutboxSelection;
     errorReporter?: OutboxErrorReporter;
     retry?: OutboxRetryOptions;
   } = {}
@@ -89,7 +90,7 @@ export async function dispatchOutboxBatch(
     const repository = new OutboxRepository(tx, organizationId);
     await repository.lockDispatcher();
     const now = options.now ?? new Date();
-    const events = await repository.due(now, limit);
+    const events = await repository.due(now, limit, options.selection);
     const result: DispatchOutboxResult = { dispatched: 0, failed: 0, skipped: 0 };
     const started = performance.now();
 

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { runInNewContext } from "node:vm";
 import { GET, generateStaticParams } from "@/app/guest-view/[file]/route";
 import { readGuestHeading } from "@/modules/guest-hub/ui/guest-view-reader";
+import { guestHubRequest } from "@/modules/guest-hub/ui/guest-hub-browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { guestStyles } from "@/app/(guest-hub)/guest-styles";
 import { guestHubVisitBootstrapScript } from "@/modules/guest-hub/ui/guest-hub-visit-bootstrap";
@@ -232,6 +233,25 @@ describe("early Guest Hub heading", () => {
     expect(await readGuestHeading(response, new AbortController().signal)).toBe(home.propertyName);
     expect(await response.json()).toEqual(guest);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the same private response boundary during hydration and cookie refresh", async () => {
+    const signal = new AbortController().signal;
+    const initial = (response: Response) => guestHubRequest("visit", {}, signal, undefined,
+      { initialVisit: Promise.resolve(response) });
+    await expect(initial(received())).resolves.toEqual(guest);
+    for (const response of [
+      received(guest, { headers: { ...headers, "cache-control": "no-store" } }),
+      received(guest, { headers }, origin + "/api/guest-hub/links/" + id + "/visit"),
+      Object.defineProperty(received(), "redirected", { value: true })
+    ]) await expect(initial(response)).rejects.toMatchObject({ state: "unavailable" });
+    const refresh = "links/" + id + "/visit";
+    const fetch = vi.fn().mockResolvedValueOnce(received())
+      .mockResolvedValueOnce(received(guest, { headers }, origin + "/api/guest-hub/" + refresh));
+    vi.stubGlobal("fetch", fetch);
+    await expect(guestHubRequest(refresh, {}, signal)).rejects.toMatchObject({ state: "unavailable" });
+    await expect(guestHubRequest(refresh, {}, signal)).resolves.toEqual(guest);
+    expect(fetch).toHaveBeenCalledWith("/api/guest-hub/" + refresh, expect.objectContaining({ redirect: "error" }));
   });
 
   it("rejects unknown fields, invalid states, wrong content types and oversized responses", async () => {

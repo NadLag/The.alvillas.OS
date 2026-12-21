@@ -45,6 +45,8 @@ export const envSchema = z.object({
   INNGEST_API_BASE_URL: optionalUrl,
   INNGEST_EVENT_API_BASE_URL: optionalUrl,
   ALVILLAS_INNGEST_BINDING_SHA256: z.string().optional(),
+  ALVILLAS_INNGEST_SCHEDULES: z.string().optional(),
+  ALVILLAS_INNGEST_RELEASE_AT: z.string().optional(),
   INNGEST_ENV: z.string().optional(),
   INNGEST_DEV: z.enum(["0", "1"]).optional().or(z.literal("")),
   NODE_ENV: z.string().optional(),

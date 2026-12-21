@@ -18,6 +18,16 @@ For a review made before background activation was configured, publish a new org
 
 The staging project is `the-alvillas-os`.
 
+### Supervised event-only dispatch
+
+Keep `ALVILLAS_INNGEST_SCHEDULES=event-only` for protected acceptance. The staging workflow supplies `ALVILLAS_INNGEST_RELEASE_AT` at upload. Check the alias, deployment, private worker binding and signing configuration again before dispatch. Verify the synthetic source and any external recipient against the approved exercise. Never run a broad drain or send a historical reference.
+
+For one newly created, independently approved source, send an authenticated POST to `/api/jobs/outbox` through protected access. Use the existing job credential in a private header. Supply exactly `deploymentId` from the verified release and `organizationId`, `outboxEventId`, `eventType` from the original row. Keep payloads, provider URLs and credentials out of the body and logs. Match the accepted event to its native worker result. Confirm the next document, callback, archive or activation continuation against the original run and wait for its due time before selecting it separately.
+
+HTTP 200 confirms dispatch only. Require downstream receipts and audit evidence before acceptance. A 409 means no eligible new row. On 502, timeout or an uncertain response, stop that chain and reconcile the row with the provider before any retry. Retain the original nonce, delivery and failure history. Leave scheduled recovery off.
+
+### Release controls
+
 `main` supplies the source for the GitHub `deploy-staging` job and the permanent `https://the-alvillas-os-staging.vercel.app` Preview alias. Leave `STAGING_DEPLOYMENTS_PAUSED=true` and Vercel automatic Preview deployments disabled during a spending hold. Each control covers a different deployment path. Existing Previews can still serve requests and incur storage costs.
 
 Use the protected `alvillas-staging` branch for Vercel credential selection. Keep GitHub's staging environment on main and preserve the production branch and QA resources. Configure Documenso, Resend, Sentry and Inngest only on this branch in Preview. Store the staging origin as Config, the other eight values as Secrets. Do not copy these into build logs or Preview defaults. See [ADR 0333](../adr/0333-protected-staging-credentials.md).

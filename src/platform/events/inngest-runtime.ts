@@ -58,7 +58,11 @@ export function inngestSchedulesEnabled(env: InngestEnv = process.env) {
     (env.VERCEL_ENV === "production" || env.ALVILLAS_INNGEST_SCHEDULES === "on"));
 }
 
+export function eventOnlyPreview(env: InngestEnv = process.env) {
+  return env.VERCEL_ENV === "preview" && env.ALVILLAS_INNGEST_SCHEDULES === "event-only";
+}
+
 export function inngestDispatchCadence(env: InngestEnv = process.env) {
-  if (inngestRuntime(env) === "disabled" || (env.VERCEL_ENV === "preview" && env.ALVILLAS_INNGEST_SCHEDULES === "event-only")) return undefined;
+  if (inngestRuntime(env) === "disabled" || eventOnlyPreview(env)) return undefined;
   return inngestSchedulesEnabled(env) ? "*/5 * * * *" : "*/15 * * * *";
 }

@@ -17,7 +17,7 @@ import { Inngest, NonRetriableError } from "inngest";
 import { z } from "zod";
 import { prisma } from "@/platform/db/client";
 import { ReservationRepository } from "@/modules/reservations/infrastructure/reservation-repository";
-import { inngestDispatchCadence, hostedInngestTarget, inngestRuntime, inngestSchedulesEnabled, localInngestOrigin } from "./inngest-runtime";
+import { eventOnlyPreview, inngestDispatchCadence, hostedInngestTarget, inngestRuntime, inngestSchedulesEnabled, localInngestOrigin } from "./inngest-runtime";
 import { withTenant } from "@/platform/db/tenant";
 import { readEnv } from "@/platform/env/env";
 import { createInngestOutboxHandlers } from "./inngest";
@@ -84,6 +84,8 @@ const operationsBatchSize = 100;
 const wakeRetry = { concurrency: { limit: 1 }, retries: 3 } as const;
 
 export async function dispatchOrganization(organizationId: string, db: OutboxDatabase = prisma) {
+  // A dispatch marker names a whole tenant. It cannot select a new approved source.
+  if (eventOnlyPreview()) throw new NonRetriableError("outbox_batch_disabled");
   const handlers = createInngestOutboxHandlers(readEnv(), undefined, undefined, { db });
   const total: DispatchOutboxResult = { dispatched: 0, failed: 0, skipped: 0 };
   for (let batch = 0; batch < 4; batch++) {
