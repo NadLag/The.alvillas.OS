@@ -16,7 +16,7 @@ export const guestHubVisitBootstrapScript = `(() => {
   } catch { return; }
   if (location.hash || history.state?.alvillasGuestEntry !== marker) return;
   const submit = signal => fetch("/api/guest-hub/visit", {
-    method: "POST", priority: "high", credentials: "same-origin", cache: "no-store", referrerPolicy: "no-referrer", signal,
+    method: "POST", priority: "high", credentials: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer", signal,
     headers: { "content-type": "application/json" }, body: JSON.stringify({ token })
   }).catch(() => null);
   const controller = new AbortController();

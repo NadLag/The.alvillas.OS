@@ -1625,6 +1625,42 @@ describe("PostgreSQL baseline", () => {
     expect(await withTenant(prisma, second.id, tx => tx.outboxEvent.count())).toBe(0);
   });
 
+  it("dispatches only the fresh approved Preview row while earlier due work stays untouched", async () => {
+    const first = await prisma.organization.create({ data: { name: "Preview event selection" } });
+    const other = await prisma.organization.create({ data: { name: "Separate Preview tenant" } });
+    const now = new Date(Date.now() + 60_000), releaseAt = new Date(now.getTime() - 120_000);
+    const eventType = "InventoryBelowMinimum";
+    const rows = await withTenant(prisma, first.id, async tx => {
+      const repo = new OutboxRepository(tx, first.id);
+      const earlier = await repo.append(eventType, {}, "earlier", new Date(releaseAt.getTime() - 1));
+      const held = await repo.append(eventType, {}, "held", new Date());
+      const future = await repo.append(eventType, {}, "future", new Date(), { nextAttemptAt: new Date(now.getTime() + 1) });
+      const failed = await repo.append(eventType, {}, "attempted", new Date());
+      const retry = await repo.update(failed.id, { attemptCount: 1, processedAt: new Date(), lastError: "uncertain" });
+      const approved = await repo.append(eventType, {}, "approved", new Date());
+      return { earlier, held, future, retry, approved };
+    });
+    const received: string[] = [];
+    const send = (id: string, organizationId = first.id, type = eventType, cutoff = releaseAt) =>
+      dispatchOutboxBatch(prisma, organizationId, { "*": event => {
+        received.push(event.id);
+        return Promise.resolve();
+      } }, { now, selection: { outboxEventId: id, eventType: type, releaseAt: cutoff } });
+    for (const row of [rows.earlier, rows.future, rows.retry]) expect((await send(row.id)).dispatched).toBe(0);
+    expect((await send(rows.approved.id, other.id)).dispatched).toBe(0);
+    expect((await send(rows.approved.id, first.id, "StocktakeVariance")).dispatched).toBe(0);
+    expect((await send(rows.approved.id, first.id, eventType, now)).dispatched).toBe(0);
+    const attempts = await Promise.all([send(rows.approved.id), send(rows.approved.id)]);
+    expect(attempts.map(value => value.dispatched).sort()).toEqual([0, 1]);
+    expect((await send(rows.approved.id)).dispatched).toBe(0);
+    expect(received).toEqual([rows.approved.id]);
+    await withTenant(prisma, first.id, async tx => {
+      const repo = new OutboxRepository(tx, first.id);
+      for (const row of [rows.earlier, rows.held, rows.future, rows.retry]) expect(await repo.event(row.id)).toEqual(row);
+      expect(await repo.event(rows.approved.id)).toMatchObject({ status: "DISPATCHED", processedAt: now });
+    });
+  });
+
   it("serializes independent outbox drains and forwards tenant-safe idempotent references once", async () => {
     const first = await prisma.organization.create({ data: { name: "Inngest concurrent first" } });
     const second = await prisma.organization.create({ data: { name: "Inngest concurrent second" } });

@@ -6,6 +6,8 @@ export type OutboxDatabase = TenantTransactionRunner & {
   organization: { findMany(args: { select: { id: true }; orderBy: { createdAt: "asc" } }): Promise<Array<{ id: string }>> };
 };
 
+export type OutboxSelection = { outboxEventId: string; eventType: string; releaseAt: Date };
+
 export class OutboxRepository {
   constructor(private readonly tx: TenantTransaction, private readonly organizationId: string) {}
 
@@ -23,8 +25,18 @@ export class OutboxRepository {
     return { organizationId: this.organizationId, status: "PENDING", OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }] };
   }
 
-  due(now: Date, limit: number) {
-    return this.tx.outboxEvent.findMany({ where: this.dueWhere(now), orderBy: [{ occurredAt: "asc" }, { id: "asc" }], take: limit });
+  due(now: Date, limit: number, selection?: OutboxSelection) {
+    const where = this.dueWhere(now);
+    if (selection) {
+      // Check the original insertion and business time under the dispatcher lock.
+      // A due retry or a newly copied historical source is never a fresh admission.
+      const window = { gte: selection.releaseAt, lte: now };
+      return this.tx.outboxEvent.findMany({ where: {
+        ...where, id: selection.outboxEventId, type: selection.eventType,
+        createdAt: window, occurredAt: window, processedAt: null, attemptCount: 0, lastError: null
+      }, take: 1 });
+    }
+    return this.tx.outboxEvent.findMany({ where, orderBy: [{ occurredAt: "asc" }, { id: "asc" }], take: limit });
   }
 
   async hasDue(now: Date) {

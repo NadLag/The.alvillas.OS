@@ -570,6 +570,7 @@ jobs:
             --meta githubCommitSha="$GITHUB_SHA" --meta githubCommitRef=alvillas-staging --meta alvillasSourceRef=main \
             --env "VERCEL_GIT_COMMIT_SHA=$GITHUB_SHA" --env VERCEL_GIT_COMMIT_REF=main \
             --env INNGEST_ENV --env INNGEST_EVENT_KEY --env INNGEST_SIGNING_KEY \
+            --env "ALVILLAS_INNGEST_RELEASE_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
             --env ALVILLAS_INNGEST_SCHEDULES --env RESERVATION_ADAPTER_MODE=ical --env PDF_RENDERER_MODE "${personal_env[@]}")"
           deployment_url="$(DEPLOYMENT_OUTPUT="$deployment_output" node --input-type=module -e '
             const output = process.env.DEPLOYMENT_OUTPUT ?? "";

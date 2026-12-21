@@ -50,6 +50,20 @@ export function GuestHubVisit({locale,initialLinkId}:{locale:AppLocale;initialLi
  },[view,state,clearTitle]);
  // Invalidate the live request generation, including requests started by focus/visibility handlers.
  const invalidate=useCallback(()=>{controller.current?.abort();epoch.current++;clearTitle();},[clearTitle]);
+ const expiresAt=view?.expiresAt;
+ useEffect(()=>{
+  if (!expiresAt) return;
+  const deadline=Date.parse(expiresAt);
+  let timer:number;
+  const check=()=>{
+   const remaining=deadline-Date.now();
+   // Browsers use signed 32-bit delays. A future booking can exceed that limit.
+   if(remaining>0) timer=window.setTimeout(check,Math.min(remaining,2_147_483_647));
+   else { invalidate(); setView(null); setState("link_unavailable"); }
+  };
+  timer=window.setTimeout(check,Math.max(0,Math.min(deadline-Date.now(),2_147_483_647)));
+  return ()=>window.clearTimeout(timer);
+ },[expiresAt,invalidate]);
  const load=useCallback(async(mode: VisitLoad = "initial", initialVisit?: InitialGuestVisit)=>{
   if (controller.current && !controller.current.signal.aborted) {
    if (mode !== "check-in") return;
@@ -66,6 +80,7 @@ export function GuestHubVisit({locale,initialLinkId}:{locale:AppLocale;initialLi
    ]);
    if(own!==epoch.current||selected.signal.aborted)return;
    const result=reader.guestHubPublicViewSchema.parse(inputView);
+   if(!(Date.parse(result.expiresAt)>Date.now()))throw new GuestHubBrowserError("link_unavailable");
    if(!original&&linkId.current&&result.id!==linkId.current)throw new GuestHubBrowserError("link_unavailable");
    token.current=null;submitEntry.current=null;linkId.current=result.id;history.replaceState(history.state,"","/"+locale+"/guest/"+result.id);setView(result);setState("ready");
   }catch(error){if(own!==epoch.current||selected.signal.aborted)return;setView(null);setState(error instanceof GuestHubBrowserError?error.state:"unavailable");}finally{if(own===epoch.current)controller.current=null;}

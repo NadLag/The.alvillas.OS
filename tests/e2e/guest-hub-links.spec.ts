@@ -101,6 +101,7 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
   expect((await new AxeBuilder({page}).analyze()).violations).toEqual([]);expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   let photoRequests=0;await visitor.route("https://photos.example.test/**",async route=>{photoRequests++;expect(route.request().url().includes(token)).toBe(false);const headers=await route.request().allHeaders();expect(headers.referer).toBeUndefined();expect(headers.cookie).toBeUndefined();await route.fulfill({status:200,contentType:"image/png",headers:{"Cache-Control":"private, no-store"},body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=","base64")});});const guest=await visitor.newPage();guest.on("pageerror",error=>errors.push(error.name));await guest.bringToFront();
   // The initial private visit must complete even when the application scripts have not arrived.
+  if (locale === "en") await guest.clock.install({ time: new Date(original.expiresAt.getTime() - 120_000) });
   let releaseScripts!: () => void;
   let earlyHeading: ElementHandle<HTMLElement | SVGElement>;
   const scriptsReady = new Promise<void>(resolve => { releaseScripts = resolve; });
@@ -140,6 +141,16 @@ for(const locale of["en","fr","ar"]as const)test("Actual scoped Guest Hub links 
   await expect(guestDetails.getByRole("link")).toHaveAttribute("href", `tel:${guestInformation.supportPhone}`);
   await expect(guestDetails).not.toContainText(guestInformation.wifi.network);
   await expect(guestDetails).not.toContainText(guestInformation.wifi.password);
+  if (locale === "en") {
+    // Keep the page in the foreground with no refresh, offline or navigation event.
+    await guest.clock.fastForward(121_000);
+    await expect(guest.getByTestId("guest-access-status")).toContainText(messages.en.GuestAccess.states.link_unavailable);
+    await expect(guest.locator("#guest-stay-title")).toBeEmpty();
+    await expect(guestDetails).toHaveCount(0);
+    await expect(record.locator("time")).toHaveCount(0);
+    expect(visits).toBe(1);
+    await guest.clock.setSystemTime(new Date());
+  }
   const cookies=await visitor.cookies(origin+"/api/guest-hub/links/"+original.id+"/visit"),cookie=cookies.find(value=>value.name.endsWith(original.id));if(!cookie)throw Error("Actual essential scoped Guest Hub cookie required");expect(cookie.value===token).toBe(true);expect({httpOnly:cookie.httpOnly,sameSite:cookie.sameSite,path:cookie.path,expires:cookie.expires}).toEqual({httpOnly:true,sameSite:"Strict",path:"/api/guest-hub/links/"+original.id,expires:-1});expect(await guest.evaluate(()=>document.cookie.includes("alvillas_guest"))).toBe(false);
   opened=response(guest,"links/"+original.id+"/visit");await guest.reload();expect((await opened).status()).toBe(200);await expect(record.locator("time")).toHaveCount(2);await privateStorage(guest,[token,reason]);expect(await guest.evaluate(async()=>{const value:unknown=await(await fetch("/api/auth/session")).json();return Boolean(value&&typeof value==="object"&&"user"in value&&value.user);})).toBe(false);
   const otherLocale=locale==="ar"?"en":"ar";opened=response(guest,"links/"+original.id+"/visit");await guest.getByRole("link",{name:messages[locale].GuestAccess.languages[otherLocale],exact:true}).click();expect((await opened).status()).toBe(200);expect(await guest.evaluate(()=>document.documentElement.dir)).toBe(otherLocale==="ar"?"rtl":"ltr");await expect(guest.getByTestId("guest-stay-home")).toContainText(fixture.property.name);opened=response(guest,"links/"+original.id+"/visit");await guest.getByRole("link",{name:messages[otherLocale].GuestAccess.languages[locale],exact:true}).click();expect((await opened).status()).toBe(200);expect(await guest.evaluate(()=>document.documentElement.dir)).toBe(locale==="ar"?"rtl":"ltr");const foreign=await visitor.request.post("/api/guest-hub/links/"+randomUUID()+"/visit",{headers:{Origin:origin},data:{}});expect(foreign.status()).toBe(404);expect((await visitor.cookies(origin+"/api/guest-hub/links/"+original.id+"/visit")).find(value=>value.name===cookie.name)?.value===token).toBe(true);
