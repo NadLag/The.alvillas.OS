@@ -1,8 +1,7 @@
 import * as z from "zod/mini";
 import { guestHubPropertyInformationSchema, guestHubCheckInReadinessSchema } from "@/platform/config/guest-hub-disclosed-information";
 
-export const guestHubTokenMaximumBytes = 4096;
-export const guestHubTokenPattern = /^alvillas-guest-v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/u;
+export { guestHubTokenMaximumBytes, guestHubTokenPattern } from "./guest-hub-token-text";
 
 export function guestHubPublicPhotoOrigin(value: string) {
   const url = new URL(value), host = url.hostname;

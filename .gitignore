@@ -15,3 +15,6 @@ ci-typecheck-evidence/
 *.log
 tsconfig.tsbuildinfo
 src/platform/offline/worker-code.generated.json
+src/modules/guest-hub/ui/guest-view-code.generated.json
+src/modules/guest-hub/ui/guest-view-file.generated.json
+src/modules/guest-hub/ui/guest-options.*.generated.json

@@ -1,5 +1,6 @@
 import {readBoundedResponseBytes} from "@/platform/http/read-exact-response";
 
+export const guestHubResponseMaxBytes = 262144;
 export type GuestHubBrowserState="loading"|"ready"|"uncertain"|"forbidden"|"offline"|"validation"|"conflict"|"configuration_unavailable"|"rate_limited"|"link_unavailable"|"unavailable";
 export class GuestHubBrowserError extends Error{constructor(readonly state:GuestHubBrowserState){super(state);}}
 export class GuestHubBrowserValidationError extends GuestHubBrowserError{constructor(readonly fields:Readonly<Record<string,string>>){super("validation");}}
@@ -16,7 +17,7 @@ export async function guestHubRequest(path:string,input:unknown,signal:AbortSign
   if(!response)throw new GuestHubBrowserError(navigator.onLine?"unavailable":"offline");
   if(response.status===401||response.status===403){await response.body?.cancel().catch(()=>undefined);throw new GuestHubBrowserError("forbidden");}
   // The closed three-language processing notice may contain 30 paragraphs of 240 Unicode characters.
-  const bytes=await readBoundedResponseBytes(response,262144);let value:unknown;try{value=JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(bytes));}finally{bytes.fill(0);}
+  const bytes=await readBoundedResponseBytes(response,guestHubResponseMaxBytes);let value:unknown;try{value=JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(bytes));}finally{bytes.fill(0);}
   if(!response.ok){const error=value&&typeof value==="object"&&"error" in value?nativeErrors.find(code=>code===value.error):undefined;if(error){const fields=error==="validation"?options?.validationFields?.(value):null;if(fields)throw new GuestHubBrowserValidationError(fields);throw new GuestHubBrowserError(error);}throw new GuestHubBrowserError(mutation?"uncertain":"unavailable");}
   if(!response.headers.get("content-type")?.includes("application/json"))throw new GuestHubBrowserError(mutation?"uncertain":"unavailable");return value;
  }catch(error){if(error instanceof GuestHubBrowserError)throw error;if(signal.aborted)throw error;throw new GuestHubBrowserError(mutation?"uncertain":typeof navigator!=="undefined"&&!navigator.onLine?"offline":"unavailable");}
