@@ -23,9 +23,14 @@ for (const locale of ["en", "fr", "ar"] as const) test(`scoped configuration his
     await page.goto(`/${locale}/app/configuration`); const filter = page.getByTestId("config-history-filter");
     const providers = page.getByTestId("configuration-providers");
     const labels = { en, fr, ar }[locale].Configuration.providers;
-    await expect(providers.locator("summary")).toHaveText(labels.title);
-    await providers.locator("summary").focus();
+    // A streamed summary can already have text in a hidden segment before it can receive focus.
+    const summary = providers.locator("summary");
+    await expect(summary).toBeVisible();
+    await expect(summary).toHaveText(labels.title);
+    await summary.focus();
+    await expect(summary).toBeFocused();
     await page.keyboard.press("Enter");
+    await expect(providers).toHaveJSProperty("open", true);
     await expect(providers.getByText(labels.signature, { exact: true })).toBeVisible();
     await expect(providers.locator("dt")).toHaveCount(11);
     await expect(providers.locator("dd")).toHaveCount(11);
@@ -35,7 +40,8 @@ for (const locale of ["en", "fr", "ar"] as const) test(`scoped configuration his
     await expect(providers).not.toContainText(/DOCUMENSO_|PAYPAL_|API_KEY|DATABASE_URL|WEBHOOK_SECRET/u);
     expect((await new AxeBuilder({ page }).include('[data-testid="configuration-providers"]').analyze()).violations).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    await providers.locator("summary").click();
+    await summary.click();
+    await expect(providers).toHaveJSProperty("open", false);
     if (locale === "ar") {
       const configuration = page.getByTestId("configuration-page");
       await expect(configuration.getByRole("heading", { level: 1, name: "قواعد العمل", exact: true })).toBeVisible();
