@@ -406,8 +406,8 @@ export class IdentityRepository {
     });
   }
 
-  async validateActiveSession(input: { sessionId: string; userAccountId: string; sessionVersion: number }, now: Date) {
-    const where = {
+  private activeSession(input: { sessionId: string; userAccountId: string; sessionVersion: number }, now: Date) {
+    return {
       id: input.sessionId,
       organizationId: this.organizationId,
       userAccountId: input.userAccountId,
@@ -415,6 +415,18 @@ export class IdentityRepository {
       revokedAt: null,
       expiresAt: { gt: now }
     };
+  }
+
+  async signOutSession(input: { sessionId: string; userAccountId: string; sessionVersion: number }, now: Date) {
+    const result = await this.tx.authSession.updateMany({
+      where: this.activeSession(input, now),
+      data: { revokedAt: now }
+    });
+    return result.count === 1;
+  }
+
+  async validateActiveSession(input: { sessionId: string; userAccountId: string; sessionVersion: number }, now: Date) {
+    const where = this.activeSession(input, now);
     const session = await this.tx.authSession.findFirst({ where, select: { lastSeenAt: true } });
     if (!session) return false;
 

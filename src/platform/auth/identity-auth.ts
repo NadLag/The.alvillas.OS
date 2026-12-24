@@ -517,6 +517,34 @@ export async function beginVerifiedPasskeyLogin(input: {
   };
 }
 
+const signOutClaims = z.object({
+  organizationId: z.uuid(),
+  userId: z.uuid(),
+  authSessionId: z.uuid(),
+  sessionVersion: z.number().int().positive()
+});
+
+// Self-service logout uses only the verified JWT supplied by Auth.js.
+// Administrative revocation of other sessions remains a separate permission.
+export async function endSignedInSession(token: unknown): Promise<void> {
+  const claims = signOutClaims.safeParse(token);
+  if (!claims.success) return;
+  const { organizationId, userId, authSessionId, sessionVersion } = claims.data;
+  await withTenant(prisma as unknown as TenantTransactionRunner, organizationId, async (tx) => {
+    const now = new Date();
+    const changed = await new IdentityRepository(tx, organizationId).signOutSession(
+      { userAccountId: userId, sessionId: authSessionId, sessionVersion }, now
+    );
+    if (!changed) return;
+    await writeAuditEvent(tx, {
+      organizationId, actorId: userId, action: "identity.session.revoke",
+      resourceType: "identity", resourceId: userId,
+      after: { sessionId: authSessionId, revokedAt: now.toISOString() },
+      reason: "Account sign-out", requestId: crypto.randomUUID(), occurredAt: now
+    });
+  });
+}
+
 export async function validateAuthSession(input: {
   organizationId: string;
   userAccountId: string;
