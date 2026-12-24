@@ -15,6 +15,7 @@ import { TaxHookLookup } from "./tax-hook-lookup";
 import { auth } from "@/platform/auth/session";
 import { authorizeOrganizationSource } from "@/platform/authz/organization-authority";
 import { financialRuleAccess } from "@/platform/config/financial-rule-authority";
+import { readProviderStatuses } from "@/platform/providers/status";
 import { routing, type AppLocale } from "@/i18n/routing";
 
 export const dynamic = "force-dynamic";
@@ -88,6 +89,10 @@ export default async function ConfigurationPage({
     }
   }
 
+  const canViewProviders = !denied && authorizeOrganizationSource(
+    ctx.authContext, "view", { type: "config_rule", organizationId: ctx.organizationId }, new Date()
+  );
+
   return (
     <AdminShell className="resource-page" testId="configuration-page">
       <ShellHeader
@@ -108,6 +113,20 @@ export default async function ConfigurationPage({
         </section>
       ) : (
         <>
+          {canViewProviders ? (
+            <details className="panel" data-testid="configuration-providers">
+              <summary>{t("providers.title")}</summary>
+              <p>{t("providers.hint")}</p>
+              <dl className="detail-grid">
+                {readProviderStatuses().map(({ name, status }) => (
+                  <div key={name}>
+                    <dt>{t(`providers.${name}`)}</dt>
+                    <dd>{t(`providers.${status}`)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          ) : null}
           <form className="audit-filter-form" method="get" data-testid="config-preview-form">
             <label className="field">
               <span>{t("form.key")}</span>

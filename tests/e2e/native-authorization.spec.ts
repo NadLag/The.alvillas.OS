@@ -128,6 +128,7 @@ for (const locale of ["en", "fr", "ar"] as const) test(`Native business actions 
     await withTenant(f.db, f.organizationId, tx => tx.roleAssignment.updateMany({ where: { userAccountId: user.id }, data: { validTo: new Date() } }));
     expect(accountSchema.parse(await (await employee.request.get("/api/auth/session")).json()).user.id).toBe(user.id);
     await employee.goto(`/${locale}/app/configuration`); await expect(employee.getByTestId("configuration-denied")).toBeVisible(); await expect(employee.getByTestId("config-rule-create-form")).toHaveCount(0);
+    await expect(employee.getByTestId("configuration-providers")).toHaveCount(0);
     await expect(employee.locator("html")).toHaveAttribute("dir", locale === "ar" ? "rtl" : "ltr"); expect((await new AxeBuilder({ page: employee }).analyze()).violations).toEqual([]);
     expect(await employee.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     const after = await withTenant(f.db, f.organizationId, async tx => ({ transactions: await tx.financialTransaction.findMany({ orderBy: { id: "asc" }, include: { postings: { orderBy: { id: "asc" } } } }),

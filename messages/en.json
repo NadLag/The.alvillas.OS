@@ -758,6 +758,23 @@
     }
   },
   "Configuration": {
+    "providers": {
+      "title": "Service configuration",
+      "hint": "These checks show which services are configured. They do not test live delivery.",
+      "configured": "Configured",
+      "missing": "Not configured",
+      "email": "Email",
+      "signature": "Electronic signatures",
+      "payment": "Payments",
+      "storage": "File storage",
+      "reservation_adapter": "Reservation calendar",
+      "notification": "Notifications",
+      "web_push": "Browser notifications",
+      "pdf": "Arabic PDF rendering",
+      "sentry": "Error reporting",
+      "inngest": "Background jobs",
+      "rate_limiter": "Request limits"
+    },
     "eyebrow": "Configuration",
     "title": "Business rules",
     "subtitle": "Create, activate, retire and preview effective business rules for organization and property scopes.",

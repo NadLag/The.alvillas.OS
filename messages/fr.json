@@ -758,6 +758,23 @@
     }
   },
   "Configuration": {
+    "providers": {
+      "title": "Configuration des services",
+      "hint": "Ces contrôles indiquent quels services sont configurés. Ils ne testent pas l’envoi en conditions réelles.",
+      "configured": "Configuré",
+      "missing": "Non configuré",
+      "email": "E-mail",
+      "signature": "Signatures électroniques",
+      "payment": "Paiements",
+      "storage": "Stockage de fichiers",
+      "reservation_adapter": "Calendrier de réservation",
+      "notification": "Notifications",
+      "web_push": "Notifications du navigateur",
+      "pdf": "Création de PDF en arabe",
+      "sentry": "Signalement des erreurs",
+      "inngest": "Tâches en arrière-plan",
+      "rate_limiter": "Limitation des requêtes"
+    },
     "eyebrow": "Configuration",
     "title": "Regles metier",
     "subtitle": "Creez, activez, retirez et previsualisez les regles metier effectives par organisation et propriete.",
