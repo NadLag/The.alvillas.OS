@@ -221,9 +221,23 @@ test.describe("admin authentication", () => {
     await expect(page).toHaveURL(/\/en\/app/u);
     await expect(page.getByTestId("app-shell")).toBeVisible();
 
+    const response = await page.request.get("/api/auth/session");
+    expect(response.ok()).toBe(true);
+    const { user } = await response.json() as { user: { id: string; sessionId: string } };
+    expect(user.id).toBeTruthy();
+    expect(user.sessionId).toBeTruthy();
+    const sessionCount = (revoked: boolean) =>
+      withTenant(prisma as unknown as TenantTransactionRunner, bootstrapOrganizationId, tx =>
+        tx.authSession.count({ where: {
+          organizationId: bootstrapOrganizationId, id: user.sessionId, userAccountId: user.id,
+          revokedAt: revoked ? { not: null } : null
+        } })
+      );
+    expect(await sessionCount(false)).toBe(1);
     await page.getByTestId("logout-button").click();
 
     await expect(page).toHaveURL(/\/en\/login/u);
+    expect(await sessionCount(true)).toBe(1);
   });
 
   test("shows MFA only after primary authentication and accepts authenticator codes", async ({ page }, testInfo) => {

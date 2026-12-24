@@ -27,7 +27,7 @@ import type { Session } from "next-auth";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { IntegrationAuthenticator } from "./support/authenticator";
 import { beginPasskeyRegistration, finishPasskeyRegistration, startTotpEnrollment, confirmTotpEnrollment, beginPasskeyAuthentication, verifyPasskeyAuthentication } from "@/modules/identity/application/identity-service";
-import { authenticatePassword, authenticateMfaChallenge, beginVerifiedPasskeyLogin, validateAuthSession } from "@/platform/auth/identity-auth";
+import { authenticatePassword, authenticateMfaChallenge, beginVerifiedPasskeyLogin, endSignedInSession, validateAuthSession } from "@/platform/auth/identity-auth";
 import { identityActorContextFromSession } from "@/modules/identity/application/identity-access";
 import { financeActorContextFromSession } from "@/modules/finance/application/finance-access";
 import { FinanceRepository } from "@/modules/finance/infrastructure/finance-repository";
@@ -1939,6 +1939,30 @@ describe("PostgreSQL baseline", () => {
     const authenticated = await authenticateMfaChallenge({ email, challengeToken: handoff.challengeToken, deviceId: "integration-enrollment-device", mfaCode: totpCode(totp.secret), headers: new Headers() });
     if (!authenticated) throw new Error("Expected real passkey and TOTP authentication");
     expect(authenticated.securitySetupRequired).toBe(false);
+    const claims = {
+      organizationId: authenticated.organizationId,
+      userId: authenticated.id,
+      authSessionId: authenticated.sessionId,
+      sessionVersion: authenticated.sessionVersion
+    };
+    const signedIn = () => validateAuthSession({
+      organizationId: claims.organizationId, userAccountId: claims.userId,
+      sessionId: claims.authSessionId, sessionVersion: claims.sessionVersion
+    });
+    await endSignedInSession({ ...claims, organizationId: randomUUID() });
+    await endSignedInSession({ ...claims, userId: randomUUID() });
+    await endSignedInSession({ ...claims, authSessionId: randomUUID() });
+    await endSignedInSession({ ...claims, sessionVersion: claims.sessionVersion + 1 });
+    expect((await signedIn()).valid).toBe(true);
+    await Promise.all([endSignedInSession(claims), endSignedInSession(claims)]);
+    expect((await signedIn()).valid).toBe(false);
+    await withTenant(runner, claims.organizationId, async tx => {
+      const events = await tx.auditLog.count({ where: {
+        organizationId: claims.organizationId, actorId: claims.userId, resourceId: claims.userId,
+        action: "identity.session.revoke", after: { path: ["sessionId"], equals: claims.authSessionId }
+      } });
+      expect(events).toBe(1);
+    });
     const ctx = { organizationId: bootstrapOrganizationId, actorId: admin.id, personId: admin.personId,
       authContext: await authContextForAccount(bootstrapOrganizationId, admin.id, { db: runner }) };
     const passwordReset = await issueRecoveryCode(ctx, admin.id, { db: runner });

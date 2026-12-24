@@ -6,6 +6,7 @@ import {
   authenticateMfaChallenge,
   authenticatePassword,
   authenticatePin,
+  endSignedInSession,
   validateAuthSession,
   type AuthorizedIdentityUser
 } from "@/platform/auth/identity-auth";
@@ -128,6 +129,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
     strategy: "jwt",
     maxAge: 8 * 60 * 60,
     updateAge: 15 * 60
+  },
+  events: {
+    async signOut(message) {
+      if ("token" in message) await endSignedInSession(message.token);
+    }
   },
   providers: [
     Credentials({
