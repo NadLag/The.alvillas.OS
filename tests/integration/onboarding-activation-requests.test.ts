@@ -23,6 +23,17 @@ async function command(f:Fixture){const reviewed=await reviewOnboardingActivatio
 const withdraw=(f:Fixture,key:string)=>withTenant(db,f.organizationId,tx=>tx.roleAssignment.update({where:{id:f.grants[key]},data:{archivedAt:new Date()}}));
 const effects=(f:Fixture)=>withTenant(db,f.organizationId,async tx=>({native:await tx.propertyOnboardingRevision.count(),runs:await tx.propertyOnboardingActivationRequest.count(),events:await tx.propertyOnboardingActivationEvent.count(),tasks:await tx.operationTask.count(),outbox:await tx.outboxEvent.count(),audits:await tx.auditLog.count(),rules:await tx.configRule.count(),property:await tx.property.findUniqueOrThrow({where:{id:f.review.propertyId!},select:{status:true}})}));
 describe("durable activation requests preserve native Review until actual completion",()=>{
+ it("reports the native property blockers before activation without creating work or exposing sources",async()=>{
+  const f=await fixture(),before=await effects(f);
+  const request={...f.activationDraft,includeEffectOrder:true,includePreparation:true};
+  const prepared=await reviewOnboardingActivation(f.ctx,request,f.deps);
+  const check={...request,includeLifecycle:true};
+  expect(await reviewOnboardingActivation(f.ctx,check,f.deps)).toEqual({...prepared,
+   missingRequirements:["onboarding_profile","photos","management_agreement"]});
+  expect(await effects(f)).toEqual({...before,audits:before.audits+2});
+  await withdraw(f,"property:view");
+  await expect(reviewOnboardingActivation(f.ctx,check,f.deps)).rejects.toBeInstanceOf(OnboardingAccessError);
+ });
  it("warns before admission when a reviewable catalog cannot execute and package sources are missing",async()=>{
   const f=await fixture(),before=await effects(f);
   const review=await reviewOnboardingActivation(f.ctx,f.activationDraft,f.deps);

@@ -1,7 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {describe,expect,it} from "vitest";
 import {onboardingActivationPolicySchema,onboardingActivationEffects} from "@/modules/onboarding/domain/onboarding-activation-policy";
-import {onboardingActivationDraftSchema,onboardingActivationCommandSchema,onboardingActivationReceiptSchema,onboardingActivationReviewSchema,onboardingActivationReviewInputSchema,onboardingActivationPreparedReviewSchema,onboardingActivationOrderedReviewSchema,onboardingActivationRecoverySchema} from "@/modules/onboarding/domain/onboarding-activation";
+import {onboardingActivationDraftSchema,onboardingActivationCommandSchema,onboardingActivationReceiptSchema,onboardingActivationReviewSchema,onboardingActivationReviewInputSchema,onboardingActivationPreparedReviewSchema,onboardingActivationLifecycleReviewSchema,onboardingActivationOrderedReviewSchema,onboardingActivationRecoverySchema} from "@/modules/onboarding/domain/onboarding-activation";
 import {onboardingPolicySchema} from "@/modules/onboarding/domain/onboarding-policy";
 import {canonicalOnboardingRecordDraft} from "@/modules/onboarding/domain/onboarding-record";
 import {nativeOnboardingPolicy} from "../integration/support/onboarding-fixture";
@@ -29,6 +29,14 @@ describe("durable native activation contract",()=>{
   expect(onboardingActivationReviewInputSchema.safeParse({...request,preparation}).success).toBe(false);
   const reviewed={...value,effectOrder,preparation};
   expect(onboardingActivationPreparedReviewSchema.parse(reviewed)).toEqual(reviewed);
+  const lifecycle={...request,includeLifecycle:true},missingRequirements=["onboarding_profile","photos","management_agreement"];
+  expect(onboardingActivationReviewInputSchema.parse(lifecycle)).toEqual(lifecycle);
+  expect(onboardingActivationReviewInputSchema.safeParse({...value.draft,includeLifecycle:true}).success).toBe(false);
+  expect(onboardingActivationReviewInputSchema.safeParse({...lifecycle,missingRequirements:[]}).success).toBe(false);
+  expect(onboardingActivationLifecycleReviewSchema.parse({...reviewed,missingRequirements})).toEqual({...reviewed,missingRequirements});
+  for(const invalid of [undefined,["ownership","ownership"],["private"],[{key:"photos",url:"private"}]]){
+   expect(onboardingActivationLifecycleReviewSchema.safeParse({...reviewed,missingRequirements:invalid}).success).toBe(false);
+  }
   expect(onboardingActivationPreparedReviewSchema.safeParse({...reviewed,preparation:{...preparation,ruleId:"private"}}).success).toBe(false);
   expect(onboardingActivationPreparedReviewSchema.safeParse({...value,effectOrder}).success).toBe(false);
   expect(onboardingActivationOrderedReviewSchema.safeParse({...value,effectOrder:["WORKFLOWS","EMAIL","DOCUMENTS","TASKS","NOTIFICATION"]}).success).toBe(false);

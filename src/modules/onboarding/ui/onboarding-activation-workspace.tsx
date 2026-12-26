@@ -5,14 +5,14 @@ import type {z} from "zod";
 import type {AppLocale} from "@/i18n/routing";
 import {SkeletonBlock} from "@/design-system/shells";
 import {onboardingActivationWorkspaceSchema} from "../domain/onboarding-activation-workspace";
-import {onboardingActivationDraftSchema,onboardingActivationCommandSchema,onboardingActivationPreparedReviewSchema,onboardingActivationReceiptSchema,onboardingActivationRecoverySchema} from "../domain/onboarding-activation";
+import {onboardingActivationDraftSchema,onboardingActivationCommandSchema,onboardingActivationLifecycleReviewSchema,onboardingActivationReceiptSchema,onboardingActivationRecoverySchema} from "../domain/onboarding-activation";
 import {onboardingActivationStatusSchema} from "../domain/onboarding-activation-status";
 import {onboardingActivationEffects} from "../domain/onboarding-activation-policy";
 import {onboardingRequest,OnboardingBrowserError,readCommandNonce,writeCommandNonce,clearCommandNonce,type OnboardingBrowserState} from "./onboarding-browser";
 
 type Metadata=z.infer<typeof onboardingActivationWorkspaceSchema>;
 type Status=z.infer<typeof onboardingActivationStatusSchema>;
-type Review=z.infer<typeof onboardingActivationPreparedReviewSchema>&{reason:string};
+type Review=z.infer<typeof onboardingActivationLifecycleReviewSchema>&{reason:string};
 type OwnerEmailDelivery=NonNullable<NonNullable<Status["readiness"]>["delivery"]>;
 const checks=["configuration","documents","email","workflows","tasks","notification","activation"]as const;
 
@@ -35,6 +35,7 @@ function OwnerEmailTracking({delivery,locale}:{delivery:OwnerEmailDelivery;local
 }
 
 export function OnboardingActivationWorkspace({locale,scope,sessionId}:{locale:AppLocale;scope:string;sessionId:string}){
+ const requirement=useTranslations("Core.properties.lifecycle.requirementLabels");
  const t=useTranslations("OnboardingWizard"),[metadata,setMetadata]=useState<Metadata|null>(null),[status,setStatus]=useState<Status|null>(null),[review,setReview]=useState<Review|null>(null),[reason,setReason]=useState(""),[state,setState]=useState<OnboardingBrowserState>("loading"),[busy,setBusy]=useState(false),[pending,setPending]=useState<string|null>(null),[unrecorded,setUnrecorded]=useState(false);
  const alive=useRef(false),generation=useRef(0),busyRef=useRef(false),requests=useRef(new Set<AbortController>()),pendingRef=useRef<string|null>(null),nonceKey="alvillas.onboarding.activation.v1."+scope+"."+sessionId;
  const active=useCallback((own:number)=>alive.current&&generation.current===own,[]);
@@ -49,8 +50,8 @@ export function OnboardingActivationWorkspace({locale,scope,sessionId}:{locale:A
  },[active,nonceKey,readStatus,scope,sessionId]);
  const refresh=useCallback(()=>{if(busyRef.current||!navigator.onLine||document.visibilityState==="hidden")return;wipe("loading");void perform(load);},[load,perform,wipe]);
  useEffect(()=>{alive.current=true;let disposed=false;queueMicrotask(()=>{if(disposed)return;pendingRef.current=readCommandNonce(nonceKey);setPending(pendingRef.current);if(!navigator.onLine)wipe("offline");else refresh();});const offline=()=>wipe("offline"),hidden=()=>{if(document.visibilityState==="hidden")wipe(navigator.onLine?"ready":"offline");else refresh();},pagehide=()=>wipe("ready");window.addEventListener("offline",offline);window.addEventListener("online",refresh);window.addEventListener("focus",refresh);window.addEventListener("pagehide",pagehide);document.addEventListener("visibilitychange",hidden);return()=>{disposed=true;alive.current=false;invalidate();window.removeEventListener("offline",offline);window.removeEventListener("online",refresh);window.removeEventListener("focus",refresh);window.removeEventListener("pagehide",pagehide);document.removeEventListener("visibilitychange",hidden);};},[invalidate,nonceKey,refresh,wipe]);
- const requestReview=(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();if(!metadata?.canApprove||!metadata.review||pendingRef.current)return;const rationale=reason.trim();if(!rationale||rationale.length>1000){setState("validation");return;}const selected=metadata.review,draft=onboardingActivationDraftSchema.parse({sessionId,previousRevisionId:selected.revisionId,step:"ACTIVATE",target:{mode:"BACKGROUND",propertyId:selected.propertyId}});void perform(async(signal,own)=>{const result=onboardingActivationPreparedReviewSchema.parse(await onboardingRequest(scope,"activation/review",{...draft,includeEffectOrder:true,includePreparation:true},signal));if(JSON.stringify(result.draft)!==JSON.stringify(draft))throw new OnboardingBrowserError("conflict");if(active(own)){setReview({...result,reason:rationale});setState("ready");}});};
- const confirm=()=>{if(!review||pendingRef.current)return;const checked=review;void perform(async(signal,own)=>{
+ const requestReview=(event:FormEvent<HTMLFormElement>)=>{event.preventDefault();if(!metadata?.canApprove||!metadata.review||pendingRef.current)return;const rationale=reason.trim();if(!rationale||rationale.length>1000){setState("validation");return;}const selected=metadata.review,draft=onboardingActivationDraftSchema.parse({sessionId,previousRevisionId:selected.revisionId,step:"ACTIVATE",target:{mode:"BACKGROUND",propertyId:selected.propertyId}});void perform(async(signal,own)=>{const result=onboardingActivationLifecycleReviewSchema.parse(await onboardingRequest(scope,"activation/review",{...draft,includeEffectOrder:true,includePreparation:true,includeLifecycle:true},signal));if(JSON.stringify(result.draft)!==JSON.stringify(draft))throw new OnboardingBrowserError("conflict");if(active(own)){setReview({...result,reason:rationale});setState("ready");}});};
+ const confirm=()=>{if(!review||review.missingRequirements.length||pendingRef.current)return;const checked=review;void perform(async(signal,own)=>{
   const nonce=crypto.randomUUID(),command=onboardingActivationCommandSchema.parse({...checked.draft,idempotencyKey:nonce,reviewFingerprint:checked.reviewFingerprint,reason:checked.reason});pendingRef.current=nonce;writeCommandNonce(nonceKey,nonce);setPending(nonce);
   const parsed=onboardingActivationReceiptSchema.safeParse(await onboardingRequest(scope,"activation/admit",command,signal));if(!parsed.success||parsed.data.sessionId!==sessionId||parsed.data.idempotencyKey!==nonce||parsed.data.sourceRevisionId!==checked.draft.previousRevisionId||parsed.data.propertyId!==checked.draft.target.propertyId)throw new OnboardingBrowserError("uncertain");if(!active(own))return;
   clearCommandNonce(nonceKey,nonce);pendingRef.current=null;setPending(null);setReview(null);setReason("");await load(signal,own);
@@ -66,7 +67,10 @@ export function OnboardingActivationWorkspace({locale,scope,sessionId}:{locale:A
      {!review.preparation.workflowCatalogReady&&<p>{t("activation.workflowSetup")}</p>}
      {!review.preparation.ownerPackageRulesAvailable&&<p>{t("activation.ownerPackageSetup")}</p>}
     </div>}
-   <p>{t("activation.confirmGuidance")}</p><p className="onboarding-private-text" dir="auto">{review.reason}</p><ol className="onboarding-list">{review.effectOrder.map(effect=><li key={effect}>{t("activation.effects."+effect)}</li>)}</ol><div className="form-actions"><button type="button" className="primary-button" disabled={locked} onClick={confirm} data-testid="onboarding-activation-confirm">{t("activation.confirm")}</button><button type="button" className="secondary-button" disabled={locked} onClick={()=>setReview(null)}>{t("cancel")}</button></div></section>}
+   {review.missingRequirements.length>0?<div role="alert" data-testid="activation-lifecycle-blockers">
+    <strong>{t("activation.propertySetup")}</strong>
+    <ul className="onboarding-list">{review.missingRequirements.map(key=><li key={key}>{requirement(key)}</li>)}</ul>
+   </div>:<p>{t("activation.confirmGuidance")}</p>}<p className="onboarding-private-text" dir="auto">{review.reason}</p><ol className="onboarding-list">{review.effectOrder.map(effect=><li key={effect}>{t("activation.effects."+effect)}</li>)}</ol><div className="form-actions"><button type="button" className="primary-button" disabled={locked||review.missingRequirements.length>0} onClick={confirm} data-testid="onboarding-activation-confirm">{t("activation.confirm")}</button><button type="button" className="secondary-button" disabled={locked} onClick={()=>setReview(null)}>{t("cancel")}</button></div></section>}
   {activation&&<section className="resource-form" data-testid="onboarding-activation-tracking"><h3>{t("activation.states."+activation.state)}</h3><time dateTime={activation.requestedAt}>{new Intl.DateTimeFormat(locale,{dateStyle:"medium",timeStyle:"short"}).format(new Date(activation.requestedAt))}</time>{status?.recorded&&!status.current&&<p role="status">{t("activation.historical")}</p>}<ul className="onboarding-list">{onboardingActivationEffects.map(effect=><li key={effect}><span>{t("activation.effects."+effect)}</span><span>{t(activation.completed.includes(effect)?"complete":"remaining")}</span></li>)}</ul>
    {readiness&&<section data-testid="onboarding-activation-readiness">
     <h3>{t(readiness.ready?"activation.ready":"activation.notReady")}</h3>

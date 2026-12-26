@@ -1,3 +1,5 @@
+import {z} from "zod";
+import {leadStageEvidenceChoicesSchema} from "@/modules/crm/domain/lead-stage-evidence-choices";
 import {randomUUID} from "node:crypto";
 import {PrismaClient} from "@prisma/client";
 import {test,expect} from "@playwright/test";
@@ -55,7 +57,23 @@ let acquired: { ownerId: string; propertyId: string } | undefined;
 const definePropertyScenario = () => {
 test(goldenProperty?"Golden Path applies a property template and retains an override on the original website acquisition":`Actual ${mode} Property wizard preserves original native Owner and physical history in ${locale}`,async({page,context},info)=>{
  const granted=goldenProperty?[...permissions,"config_rule:view","config_rule:create","config_rule:configure","config_rule:export",...agreementPermissions,"team_member:view","staff_compensation:view","staff_compensation:create","role:view","role:assign","identity:view","task:view","task:create","onboarding:approve","owner:export"]:permissions;
- await nativeLeadConversionBrowserFlow(page,context,locale,info,"CREATE",{permissions:granted,websiteAssessment:goldenProperty,afterConversion:async({db,f,conversion,provider})=>{
+ await nativeLeadConversionBrowserFlow(page,context,locale,info,"CREATE",{permissions:granted,websiteAssessment:goldenProperty,afterConversion:async({db,f,conversion,provider,references})=>{
+  const stagePost=async(operation:"evidence"|"review"|"admit",data:unknown,expected=200)=>{
+   const result=await postBrowserJsonOnce(page,"/api/crm/leads/stages/"+operation,{
+    headers:{origin:new URL(page.url()).origin,"x-alvillas-crm-scope":f.scope},data
+   });
+   expect(result.status()).toBe(expected);
+   return result.json();
+  };
+  const advance=async(draft:object)=>{
+   const {reviewFingerprint}=z.object({reviewFingerprint:z.string()}).parse(await stagePost("review",draft));
+   return z.object({id:z.uuid(),toStage:z.string(),replayed:z.literal(false)}).parse(await stagePost("admit",{
+    ...draft,reviewFingerprint,idempotencyKey:randomUUID(),reason:"Advance the original reviewed acquisition with its native evidence"
+   }));
+  };
+  const acquisition={leadId:f.lead.id,evidenceReferences:[...references,{kind:"OWNER_CONVERSION",sourceId:conversion.id}]};
+  const admitted=goldenProperty?await advance({...acquisition,previousRevisionId:conversion.signedStageId,toStage:"ALVILLAS_ONBOARDING"}):null;
+  const release={...acquisition,previousRevisionId:admitted?.id,toStage:"GO_LIVE"};
   const t=messages[locale].OnboardingWizard,financial=await nativeLeadBrowserFinancial(db),posts=provider.calls.filter(call=>call.method==="POST").length,ownerCount=await withTenant(db,bootstrapOrganizationId,tx=>tx.owner.count()),originalOwner=await withTenant(db,bootstrapOrganizationId,tx=>tx.$queryRaw`SELECT to_jsonb(o) AS body,xmin::text,ctid::text FROM owner o WHERE id=${conversion.ownerId}::uuid`),profile=nativeOnboardingPropertyProfile();
   const continuedPolicy:Partial<OnboardingPolicy>=goldenProperty?{
    operating_profile_modes:["LINK"],management_agreement_modes:["LINK"],
@@ -505,6 +523,8 @@ test(goldenProperty?"Golden Path applies a property template and retains an over
    await expect(delivery).toContainText(messages[locale].Notifications.delivery.statuses.ACCEPTED);
    await expect(delivery).toContainText(t.languages.fr);
    expect(await withTenant(db,bootstrapOrganizationId,tx=>tx.property.findUniqueOrThrow({where:{id:propertyId},select:{status:true}}))).toEqual({status:"DRAFT"});
+   expect(admitted?.toStage).toBe("ALVILLAS_ONBOARDING");
+   expect(await stagePost("evidence",release)).toMatchObject({items:[],nextKind:"ONBOARDING_RELEASE",dependency:"F-ONB-07"});
    await completeNativeActivationBrowserFixture({...fixtureRun,...waiting,output:info.outputPath("golden-activation-completed.private.json")});
    await refreshActivation();
    await expect(page.getByTestId("onboarding-activation-tracking")).toContainText(t.activation.states.COMPLETE);
@@ -547,6 +567,22 @@ test(goldenProperty?"Golden Path applies a property template and retains an over
    }
    const activated=await withTenant(db,bootstrapOrganizationId,tx=>tx.propertyOnboardingRevision.findMany({where:{sessionId:ownerRevision.sessionId,step:"ACTIVATE"}}));
    expect(activated).toMatchObject([{propertyId,ownerId:conversion.ownerId,previousId:approvedReview.selected.id}]);
+   const catalog=leadStageEvidenceChoicesSchema.parse(await stagePost("evidence",release));
+   expect(catalog.dependency).toBeNull();
+   expect(catalog.items).toEqual([{kind:"EVIDENCE",evidenceKind:"ONBOARDING_RELEASE",id:activated[0].id,occurredAt:activated[0].createdAt.toISOString()}]);
+   const goLive=(sourceId:string)=>({...release,evidenceReferences:[...acquisition.evidenceReferences,{kind:"ONBOARDING_RELEASE",sourceId}]});
+   expect(await stagePost("review",goLive(approvedReview.selected.id),409)).toEqual({error:"native_evidence_required"});
+   const released=await advance(goLive(catalog.items[0].id));
+   expect(released.toStage).toBe("GO_LIVE");
+   await withTenant(db,bootstrapOrganizationId,async tx=>{
+    const revision=await tx.leadStageRevision.findFirstOrThrow({where:{id:released.id,leadId:f.lead.id}});
+    expect(revision).toMatchObject({previousId:admitted?.id,fromStage:"ALVILLAS_ONBOARDING",toStage:"GO_LIVE"});
+    expect(revision.evidence).toContainEqual({kind:"ONBOARDING_RELEASE",organizationId:bootstrapOrganizationId,leadId:f.lead.id,
+     sourceId:activated[0].id,sourceFingerprint:activated[0].sourceFingerprint,occurredAt:activated[0].createdAt.toISOString()});
+    expect(await tx.outboxEvent.findMany({where:{idempotencyKey:"crm.lead.stage:"+released.id}})).toMatchObject([{
+     type:"crm.lead_stage_recorded",payload:{leadId:f.lead.id,revisionId:released.id,fromStage:"ALVILLAS_ONBOARDING",toStage:"GO_LIVE"}
+    }]);
+   });
    expect(await readMovements()).toEqual(originalMovements);
    await page.goto(`/${locale}/app/onboarding?session=${ownerRevision.sessionId}`);
    await expect(page.getByTestId("onboarding-open-activation")).toHaveAttribute("href",`/${locale}/app/onboarding?session=${ownerRevision.sessionId}&step=ACTIVATE`);

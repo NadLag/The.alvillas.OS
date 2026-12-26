@@ -11,6 +11,13 @@ export class LeadStageRepository{
   current(leadId:string){return this.tx.leadStageRevision.findFirst({where:{organizationId:this.organizationId,leadId},orderBy:{number:"desc"}});}
   byNonce(commandKey:string){return this.tx.leadStageRevision.findFirst({where:{organizationId:this.organizationId,commandKey}});}
   byId(id:string){return this.tx.leadStageRevision.findFirst({where:{organizationId:this.organizationId,id}});}
+  async releaseClaimedByAnotherLead(leadId:string,sourceId:string){
+    const claim=await this.tx.leadStageRevision.findFirst({
+      where:{organizationId:this.organizationId,leadId:{not:leadId},toStage:"GO_LIVE",
+        evidence:{array_contains:[{kind:"ONBOARDING_RELEASE",sourceId}]}},select:{id:true}
+    });
+    return Boolean(claim);
+  }
   proofVersion(id:string){return this.tx.documentVersion.findFirst({where:{organizationId:this.organizationId,id},select:{id:true,documentId:true,number:true,cipherSha256:true,createdAt:true,admission:{select:{sha256:true,contentType:true}},document:{select:{sourceKind:true,sourceId:true,kind:true,typeKey:true,archivedAt:true,revision:true}}}});}
   proofSignatureEvent(id:string){return this.tx.signatureEvent.findFirst({where:{organizationId:this.organizationId,id},select:{id:true,signatureId:true,state:true,providerEvidenceId:true,occurredAt:true,observedAt:true,evidenceHash:true}});}
   providerEvents(ids:readonly string[]){return this.tx.signatureEvent.findMany({where:{organizationId:this.organizationId,id:{in:[...ids]},providerEvidenceId:{not:null}},select:{id:true}});}

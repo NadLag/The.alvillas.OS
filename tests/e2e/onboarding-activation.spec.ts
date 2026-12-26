@@ -96,6 +96,8 @@ test("Actual activation approval shows the approved nondefault effect order",asy
   await form.getByRole("textbox").fill("Approve the configured effect order");
   await page.getByTestId("onboarding-activation-review").click();
   const approval=page.getByTestId("onboarding-activation-review-record");
+  await expect(approval.getByTestId("activation-lifecycle-blockers")).toHaveCount(0);
+  await expect(page.getByTestId("onboarding-activation-confirm")).toBeEnabled();
   const warning=approval.getByTestId("activation-preparation");
   await expect(warning).toContainText(t.activation.workflowSetup);
   await expect(warning).toContainText(t.activation.ownerPackageSetup);
