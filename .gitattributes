@@ -235,3 +235,6 @@ prisma/migrations/20261117214500_laundry_original_command_proof/migration.sql te
 
 prisma/migrations/20261117220000_native_supplier_price_list_versions/migration.sql text eol=lf
 prisma/migrations/20261117221500_supplier_price_command_receipts/migration.sql text eol=lf
+
+# Preserve host configuration digests and Linux interpreter lines across checkouts.
+ops/qa-host/** text eol=lf

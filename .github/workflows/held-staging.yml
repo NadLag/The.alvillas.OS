@@ -1,0 +1,41 @@
+name: Check held staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      staging_sha:
+        description: Approved deployed commit (40 hex characters)
+        required: true
+        type: string
+      deployment_id:
+        description: Deployment ID from the approved release receipt
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: github.repository == 'NadLag/The.alvillas.OS' && github.ref == 'refs/heads/main' && github.ref_protected && vars.STAGING_DEPLOYMENTS_PAUSED == 'true'
+    environment: staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .nvmrc
+      - name: Check protected refs, deployment, readiness and signed discovery using GET only
+        run: node scripts/ci/held-staging.mjs
+        env:
+          STAGING_SHA: ${{ inputs.staging_sha }}
+          STAGING_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          STAGING_DEPLOYMENTS_PAUSED: ${{ vars.STAGING_DEPLOYMENTS_PAUSED }}
+          ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          GH_TOKEN: ${{ github.token }}
+          INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}

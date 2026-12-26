@@ -2,6 +2,8 @@
 
 Use [Incident response](incident-response.md) when a deployment, dependency or protected business operation fails.
 
+For the development workflow and the read-only check between releases, see [cloud development](cloud-development.md). For a separately authorized QA service installation, see [QA host](qa-host.md).
+
 ## Scope
 
 ALVILLAS OS uses its own Vercel project and database. Never deploy this repository to the legacy `alvillas.com` project.

@@ -54,6 +54,10 @@ jobs:
       - run: npm run check:ledger
       - run: npm run check:audit
       - run: npm run check:progress
+      - name: Verify cloud checkout and isolated QA templates
+        run: |
+          node --test scripts/ci/cloud-qualification.test.mjs
+          python3 -B ops/qa-host/test_stack.py -v
       - name: Record verification outcome
         if: always()
         run: node scripts/ci/record-verification.mjs end
@@ -634,26 +638,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
       - name: Verify staging Inngest signature
         if: steps.staging_credentials.outputs.ready == 'true'
-        run: |
-          node --input-type=module <<'NODE'
-          import { createHmac } from 'node:crypto';
-          import assert from 'node:assert/strict';
-          const url = 'https://' + process.env.STAGING_ALIAS + '/api/inngest';
-          const key = process.env.INNGEST_SIGNING_KEY;
-          assert(/^signkey-\w+-[0-9a-f]+$/iu.test(key ?? ''), 'Staging signing key is missing or invalid');
-          const request = headers => fetch(url, { headers, redirect: 'error', signal: AbortSignal.timeout(15000) });
-          assert.equal((await request()).status, 401, 'Unsigned discovery must be denied');
-          const seconds = Math.floor(Date.now() / 1000).toString();
-          const digest = createHmac('sha256', key.replace(/^signkey-\w+-/u, '')).update(seconds).digest('hex');
-          const discovery = await request({ 'x-inngest-signature': 't=' + seconds + '&s=' + digest });
-          assert.equal(discovery.status, 200, 'Signed staging discovery must be available');
-          const catalog = await discovery.json();
-          const schedules = process.env.ALVILLAS_INNGEST_SCHEDULES;
-          const expectedByMode = new Map([['event-only', 19], ['off', 20], ['on', 21]]);
-          assert(expectedByMode.has(schedules), 'Staging schedule mode is invalid');
-          assert.equal(catalog.function_count, expectedByMode.get(schedules), `Unexpected Inngest catalog in ${schedules} mode`);
-          console.log('Verified staging Inngest discovery and signature enforcement');
-          NODE
+        run: node scripts/ci/staging-discovery.mjs
         env:
           INNGEST_SIGNING_KEY: ${{ secrets.INNGEST_SIGNING_KEY }}
           ALVILLAS_INNGEST_SCHEDULES: ${{ vars.ALVILLAS_INNGEST_SCHEDULES || 'event-only' }}

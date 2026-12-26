@@ -1,0 +1,6 @@
+# Apply only after the correct alias, signed discovery and empty tenant queue are verified.
+services:
+  edge:
+    env_file: /etc/alvillas/sync.env
+  worker:
+    command: ["inngest","start","--host","0.0.0.0","--port","8288","--poll-interval","0","--no-ui","--postgres-max-open-conns","30","--sdk-url","https://the-alvillas-os-staging.vercel.app/api/inngest"]
