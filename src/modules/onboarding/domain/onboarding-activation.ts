@@ -4,11 +4,16 @@ import {onboardingActivationEffectSchema,onboardingActivationEffectOrderSchema,o
 
 export const onboardingActivationDraftSchema=z.object({sessionId:onboardingIdSchema,previousRevisionId:onboardingIdSchema,step:z.literal("ACTIVATE"),target:z.object({mode:z.literal("BACKGROUND"),propertyId:onboardingIdSchema}).strict()}).strict();
 export const onboardingActivationCommandSchema=onboardingActivationDraftSchema.extend(onboardingCommandFields);
-export const onboardingActivationReviewInputSchema=onboardingActivationDraftSchema.extend({includeEffectOrder:z.literal(true).optional(),includePreparation:z.literal(true).optional()}).refine(input=>!input.includePreparation||input.includeEffectOrder);
+export const onboardingActivationReviewInputSchema=onboardingActivationDraftSchema.extend({includeEffectOrder:z.literal(true).optional(),includePreparation:z.literal(true).optional(),includeLifecycle:z.literal(true).optional()})
+ .refine(input=>(!input.includePreparation||input.includeEffectOrder)&&(!input.includeLifecycle||input.includePreparation));
 export const onboardingActivationReviewSchema=z.object({draft:onboardingActivationDraftSchema,reviewFingerprint:onboardingFingerprintSchema}).strict();
 export const onboardingActivationOrderedReviewSchema=onboardingActivationReviewSchema.extend({effectOrder:onboardingActivationEffectOrderSchema});
 export const onboardingActivationPreparedReviewSchema=onboardingActivationOrderedReviewSchema.extend({
  preparation:z.object({workflowCatalogReady:z.boolean(),ownerPackageRulesAvailable:z.boolean()}).strict()
+});
+const lifecycleRequirement=z.enum(["ownership","operating_profile","onboarding_profile","photos","management_agreement"]);
+export const onboardingActivationLifecycleReviewSchema=onboardingActivationPreparedReviewSchema.extend({
+ missingRequirements:z.array(lifecycleRequirement).max(lifecycleRequirement.options.length).refine(keys=>new Set(keys).size===keys.length)
 });
 export type OnboardingActivationCommand=z.infer<typeof onboardingActivationCommandSchema>;
 export const onboardingActivationRunStateSchema=z.enum(["PENDING","RUNNING","BLOCKED","COMPLETE","FAILED"]);

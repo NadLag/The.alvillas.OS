@@ -240,9 +240,13 @@ function compactBookingChannelSummary(channel: BookingChannelSummary): Record<st
   };
 }
 
+export type LifecycleAgreement = Pick<ManagementAgreementSummary, "status"> & {
+  rules: readonly Pick<ManagementAgreementSummary["rules"][number], "key" | "lifecycle">[];
+};
+
 export function propertyLifecycleReadiness(
   property: PropertySummary,
-  agreements: readonly ManagementAgreementSummary[]
+  agreements: readonly LifecycleAgreement[]
 ): PropertyLifecycleRequirement[] {
   const shareTotal = property.owners.reduce((total, owner) => total + owner.shareBps, 0);
   const primaryOwners = property.owners.filter((owner) => owner.isPrimary).length;

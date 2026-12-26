@@ -7141,6 +7141,7 @@
       "confirmTitle": "Confirm property activation",
       "confirmGuidance": "Start the approved work. The property becomes active after all required results have been verified.",
       "preparation": "Activation may pause",
+      "propertySetup": "Complete these property requirements before approval, then review the configuration again.",
       "workflowSetup": "Check the workflows before approving. Each workflow needs a name, an enabled or disabled state, a supported trigger and actions, and a retry policy. Review the configuration again after making changes.",
       "ownerPackageSetup": "The owner package rules could not be verified. Check access, the package policy and the approved content for this agreement.",
       "confirm": "Start activation",

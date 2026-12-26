@@ -14,6 +14,7 @@ import {documentEffectiveHistoryFormat} from "@/modules/documents/domain/documen
 import {documentEffectiveHistorySchema} from "@/modules/documents/domain/document-read-model";
 import {LeadStageRepository} from "@/modules/crm/infrastructure/lead-stage-repository";
 import {LeadConversionRepository} from "@/modules/crm/infrastructure/lead-conversion-repository";
+import {nativeLeadOnboardingRelease} from "@/platform/crm/lead-onboarding-release";
 import {nativeLeadOwnerHead} from "@/platform/crm/lead-owner-source";
 import {recheckAccountAuthorization} from "@/platform/authz/current-authority";
 import {LeadPipelineEvidenceError,leadPipelineEvidenceKinds,requireNativeLeadStageProofs,type LeadStageDraft,type LeadPipelinePolicy,type NativeLeadStageProof,type LeadPipelineEvidenceKind} from "@/modules/crm/domain/lead-pipeline";
@@ -66,10 +67,11 @@ export async function nativeLeadStageEvidence(actor:AccountActorContext,tx:Tenan
       const owner=await nativeLeadOwnerHead(tx,actor.organizationId,conversion.ownerId);if(!owner)throw new LeadPipelineEvidenceError();
       await recheckAccountAuthorization(actor,tx,await repository.clock(),[{action:"view",resource:{type:"owner",organizationId:actor.organizationId,id:owner.id,ownerId:owner.id,dataClass:"personal",occurredAt:owner.createdAt}}],new LeadPipelineEvidenceError());
       proofs.push({kind,organizationId:actor.organizationId,leadId:input.leadId,sourceId:conversion.id,sourceFingerprint:commandFingerprint({conversionId:conversion.id,ownerId:conversion.ownerId,signedStageId:conversion.signedStageId,signedArchiveId:conversion.signedArchiveId,commandHash:conversion.commandHash,sourceFingerprint:conversion.sourceFingerprint,ownerUpdatedAt:owner.updatedAt.toISOString()}),occurredAt:conversion.createdAt.toISOString()});
-    }else{
-      // Conversion and release must come from their native producers, never a caller-supplied completion flag.
-      throw new LeadPipelineEvidenceError();
-    }
+    }else if(kind==="ONBOARDING_RELEASE"){
+      const {proof}=await nativeLeadOnboardingRelease(actor,tx,input,{id:reference.sourceId},deps);
+      if(!proof)throw new LeadPipelineEvidenceError();
+      proofs.push(proof);
+    }else throw new LeadPipelineEvidenceError();
   }
   return requireNativeLeadStageProofs(actor.organizationId,input.leadId,required,proofs,now);
 }
@@ -107,7 +109,13 @@ export async function nativeLeadStageEvidenceChoices(actor:AccountActorContext,t
    const rows=await repository.signedArchives(signature.signatureId,after);for(const row of rows.slice(0,20)){const proofs=await nativeLeadStageEvidence(actor,tx,{...draft,evidenceReferences:[...prefix.selected,{kind,sourceId:row.id}]},[...prefix.selected.map(value=>value.kind),kind],policy,await repository.clock(),deps);result.items.push({kind:"EVIDENCE",id:row.id,evidenceKind:kind,occurredAt:proofs.find(value=>value.kind===kind)!.occurredAt});}result.next=rows.length>20?documentReadCursor(actor,filter,rows[19].id):null;
   }else if(kind==="OWNER_CONVERSION"){
    if(input.cursor)throw new LeadPipelineEvidenceError();const conversion=await new LeadConversionRepository(tx,actor.organizationId).byLead(input.leadId);if(conversion){const proofs=await nativeLeadStageEvidence(actor,tx,{...draft,evidenceReferences:[...prefix.selected,{kind,sourceId:conversion.id}]},[...prefix.selected.map(value=>value.kind),kind],policy,await repository.clock(),deps);result.items=[{kind:"EVIDENCE",id:conversion.id,evidenceKind:kind,occurredAt:proofs.find(value=>value.kind===kind)!.occurredAt}];}
-  }else if(kind==="ONBOARDING_RELEASE")result.dependency="F-ONB-07";
+  }else if(kind==="ONBOARDING_RELEASE"){
+   const filter=commandFingerprint({operation:"NATIVE_LEAD_ONBOARDING_RELEASE",draft});
+   const {proof,next}=await nativeLeadOnboardingRelease(actor,tx,draft,{after:readDocumentCursor(actor,filter,input.cursor)},deps);
+   if(proof)result.items=[{kind:"EVIDENCE",id:proof.sourceId,evidenceKind:kind,occurredAt:proof.occurredAt}];
+   result.next=documentReadCursor(actor,filter,next);
+   if(!proof&&!next)result.dependency="F-ONB-07";
+  }
   else if(input.cursor||input.documentId||input.signatureId)throw new LeadPipelineEvidenceError();
   return leadStageEvidenceChoicesSchema.parse(result);
  }catch(error){return nativeLeadStageReadError(error);}

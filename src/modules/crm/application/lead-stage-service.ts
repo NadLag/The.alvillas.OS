@@ -58,7 +58,7 @@ export async function reviewLeadStage(actor:AccountActorContext,raw:unknown,deps
   const input=canonicalLeadStageDraft(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
     const base=await draftContext(actor,tx,input,deps);await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_stage_reviewed",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,fromStage:base.position.stage,toStage:input.toStage,policyId:base.configured.rule.id,reviewFingerprint:base.reviewFingerprint},requestId:deps.requestId??randomUUID(),occurredAt:base.now});await finalDraftFence(actor,tx,input,base,deps);
     return{leadId:input.leadId,previousRevisionId:base.position.revisionId,fromStage:base.position.stage,toStage:input.toStage,kind:base.selected.transition.kind,requiredEvidence:base.selected.transition.evidence,reviewFingerprint:base.reviewFingerprint};
-  });
+  },input.toStage==="GO_LIVE"?{timeout:120000}:undefined);
 }
 export async function admitLeadStage(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
   const input=canonicalLeadStageCommand(raw);
@@ -82,7 +82,7 @@ export async function admitLeadStage(actor:AccountActorContext,raw:unknown,deps:
     const row=await repository.create({id,leadId:input.leadId,previousId:base.position.revisionId,number:(base.current?.number??0)+1,fromStage:base.position.stage,toStage:input.toStage,kind:base.selected.transition.kind,createdBy:actor.actorId,createdAt:base.now,commandKey:input.idempotencyKey,commandHash,reviewFingerprint:input.reviewFingerprint,reasonCipher,reasonSha256,policyId:base.configured.rule.id,policyVersion:base.configured.rule.version,policySnapshot:base.configured.snapshot,authorizationCap,evidence:base.evidence,requestId:deps.requestId??randomUUID()});
     await new OutboxRepository(tx,actor.organizationId).append("crm.lead_stage_recorded",{leadId:row.leadId,revisionId:row.id,fromStage:row.fromStage,toStage:row.toStage},"crm.lead.stage:"+row.id,row.createdAt);
     await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_stage_recorded",resourceType:"lead",resourceId:row.leadId,after:{leadId:row.leadId,revisionId:row.id,fromStage:row.fromStage,toStage:row.toStage,commandHash:row.commandHash,reasonSha256:row.reasonSha256,policyId:row.policyId},requestId:row.requestId,occurredAt:row.createdAt});await finalDraftFence(actor,tx,draft,base,deps,row.id);return receipt(row,false);
-  });
+  },input.toStage==="GO_LIVE"?{timeout:120000}:undefined);
 }
 export async function recoverLeadStage(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
   const input=recoveryInput.parse(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
@@ -110,5 +110,5 @@ export async function readLeadStageEvidenceChoices(actor:AccountActorContext,raw
   const fresh=await finalReadFence(actor,tx,base),current=await settings(tx,actor.organizationId,fresh.now);if(commandFingerprint(current.snapshot)!==commandFingerprint(configured.snapshot))throw new LeadPipelineConflictError();await moveAuthority(actor,tx,fresh,input.toStage);
   const checked=await nativeLeadStageEvidence(actor,tx,draft,prefix.selected.map(reference=>reference.kind),configured.policy,await base.repository.clock(),deps);if(commandFingerprint(checked)!==commandFingerprint(retained))throw new LeadPipelineConflictError();
   return nativeLeadStageEvidenceChoices(actor,tx,input,draft,prefix,configured.policy,deps);
- }).catch(nativeLeadStageReadError);
+ },input.toStage==="GO_LIVE"?{timeout:120000}:undefined).catch(nativeLeadStageReadError);
 }

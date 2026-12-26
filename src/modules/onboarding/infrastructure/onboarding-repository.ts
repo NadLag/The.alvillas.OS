@@ -9,6 +9,16 @@ export class OnboardingRepository{
  async lockSession(sessionId:string){await this.tx.$executeRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId+":onboarding:session:"+sessionId},0))`);}
  session(sessionId:string){return this.tx.propertyOnboardingSession.findFirst({where:{organizationId:this.organizationId,id:sessionId}});}
  current(sessionId:string){return this.tx.propertyOnboardingRevision.findFirst({where:{organizationId:this.organizationId,sessionId},orderBy:{number:"desc"}});}
+ /** Candidate IDs only. Publication requires a fresh, authorized native readiness read. */
+ releaseCandidates(ownerId:string,createdBy:string,convertedAt:Date,selection:{id?:string;after?:string}){
+  return this.tx.propertyOnboardingRevision.findMany({
+   where:{organizationId:this.organizationId,step:"ACTIVATE",mode:"BACKGROUND",ownerId,createdBy,
+    session:{createdBy,createdAt:{gte:convertedAt}},property:{status:"ACTIVE",archivedAt:null},next:{none:{}},
+    ...(selection.id?{id:selection.id}:selection.after?{id:{gt:selection.after}}:{})},
+   select:{id:true,sessionId:true,propertyId:true,previousId:true,sourceFingerprint:true,createdAt:true},
+   orderBy:{id:"asc"},take:2
+  });
+ }
  configurationStepHeads(sessionId:string,number:number){return this.tx.$queryRaw<Array<{id:string;previousId:string|null;step:string;number:number;ownerId:string;propertyId:string|null;mode:string;createdBy:string;createdAt:Date;sourceFingerprint:string;sourceSnapshot:Prisma.JsonValue;payloadSha256:string;rowVersion:string;tuple:string}>>(Prisma.sql`SELECT DISTINCT ON(step) id,previous_id AS "previousId",step,number,owner_id AS "ownerId",property_id AS "propertyId",mode,created_by AS "createdBy",created_at AS "createdAt",source_fingerprint AS "sourceFingerprint",source_snapshot AS "sourceSnapshot",payload_sha256 AS "payloadSha256",xmin::text AS "rowVersion",ctid::text AS tuple FROM property_onboarding_revision WHERE organization_id=${this.organizationId}::uuid AND session_id=${sessionId}::uuid AND number<=${number} ORDER BY step,number DESC`);}
  byId(id:string){return this.tx.propertyOnboardingRevision.findFirst({where:{organizationId:this.organizationId,id}});}
  byNonce(commandKey:string){return this.tx.propertyOnboardingRevision.findFirst({where:{organizationId:this.organizationId,commandKey}});}

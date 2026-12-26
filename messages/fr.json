@@ -7141,6 +7141,7 @@
       "confirmTitle": "Confirmer l’activation de la propriété",
       "confirmGuidance": "Lancez les opérations approuvées. La propriété sera active après vérification de tous les résultats requis.",
       "preparation": "L’activation risque de s’interrompre",
+      "propertySetup": "Complétez ces éléments du bien avant l’approbation, puis vérifiez à nouveau la configuration.",
       "workflowSetup": "Avant d’approuver, vérifiez chaque processus. Il doit avoir un nom, un état actif ou inactif, un déclencheur et des actions compatibles, ainsi qu’une règle de nouvelle tentative. Après modification, vérifiez à nouveau la configuration.",
       "ownerPackageSetup": "Impossible de vérifier les règles du dossier propriétaire. Vérifiez les droits d’accès, les règles du dossier et le contenu approuvé pour ce contrat.",
       "confirm": "Lancer l’activation",
