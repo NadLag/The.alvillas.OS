@@ -18,3 +18,11 @@ src/platform/offline/worker-code.generated.json
 src/modules/guest-hub/ui/guest-view-code.generated.json
 src/modules/guest-hub/ui/guest-view-file.generated.json
 src/modules/guest-hub/ui/guest-options.*.generated.json
+
+# Operational material must stay outside the checkout.
+.private/
+*.age
+*.p12
+*.pfx
+*.key
+*.dpapi

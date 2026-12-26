@@ -1,0 +1,73 @@
+{
+	admin off
+	persist_config off
+	https_port 8443
+	auto_https disable_redirects
+	servers {
+		protocols h1 h2
+	}
+	log {
+		output discard
+	}
+}
+
+(common) {
+	tls {
+		issuer acme {
+			disable_http_challenge
+		}
+	}
+	header {
+		-Server
+		Strict-Transport-Security "max-age=86400"
+		Referrer-Policy "no-referrer"
+		X-Content-Type-Options nosniff
+	}
+}
+
+https://{$JOBS_FQDN} {
+	import common
+	@event {
+		method POST
+		path_regexp event ^/e/[0-9a-f]{64}$
+	}
+	@sync {
+		method POST
+		path /fn/register
+		expression `"{$SYNC_WINDOW:closed}" == "open"`
+		header Authorization "Bearer {$SYNC_BEARER:disabled}"
+	}
+	handle @sync {
+		request_body {
+			max_size 2MB
+		}
+		reverse_proxy worker:8288
+	}
+	handle @event {
+		request_body {
+			max_size 1MB
+		}
+		reverse_proxy worker:8288
+	}
+	respond 404
+}
+
+https://{$SIGN_FQDN} {
+	import common
+	@api {
+		method GET POST
+		path /api/v2/envelope/*
+		header Authorization *
+	}
+	@attended remote_ip {$OPERATOR_CIDR}
+	handle @api {
+		request_body {
+			max_size 32MB
+		}
+		reverse_proxy signing:3000
+	}
+	handle @attended {
+		reverse_proxy signing:3000
+	}
+	respond 404
+}

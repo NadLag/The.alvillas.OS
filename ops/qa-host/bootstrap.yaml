@@ -1,0 +1,14 @@
+services:
+  signup:
+    extends:
+      file: compose.yaml
+      service: signing
+    restart: "no"
+    environment:
+      NEXT_PUBLIC_DISABLE_SIGNUP: "false"
+    command: ["sh", "-ec", "exec timeout 600 node build/server/main.js"]
+    networks:
+      documents:
+        aliases: [signing]
+      inbox: {}
+      sign_db: {}

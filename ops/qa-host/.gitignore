@@ -1,0 +1,16 @@
+# Only source files belong here. Keep all operational inputs outside the checkout.
+*
+!.gitignore
+!Caddyfile
+!account.sh
+!bootstrap.yaml
+!compose.yaml
+!footprint.py
+!host.sh
+!init-db.sh
+!issuer.sh
+!order-admin.sh
+!register.yaml
+!services.sh
+!snapshot.sh
+!test_stack.py
