@@ -8097,7 +8097,8 @@ describe("PostgreSQL baseline", () => {
           expect(history[1].after).toMatchObject({ state: "ASSIGNED", assignedToUserAccountId: f.ctx.actorId });
           for (const row of history) {
             expect(row).toMatchObject({ organizationId: f.organization.id, propertyScopeId: f.property.id,
-              actorId: f.ctx.actorId, requestId: f.deps.requestId, reason: expect.any(String) });
+              actorId: f.ctx.actorId, requestId: f.deps.requestId });
+            expect(row.reason).toMatch(/\S/u);
           }
         }
       });
