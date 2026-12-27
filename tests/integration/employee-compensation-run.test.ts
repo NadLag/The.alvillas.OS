@@ -456,6 +456,20 @@ describe("persisted completed-work compensation runs on real PostgreSQL",()=>{
     for(let index=0;index<12;index++){const person=await withTenant(db,f.org,tx=>tx.person.create({data:{organizationId:f.org,displayName:`Actual beneficiary ${index}`}})),contract=await assignTeamRole({...f.claimActor,personId:f.person.id},{personId:person.id,roleId:f.role.id,scopeType:"property",scopeId:f.property.id,userAccountId:null,validFrom:"2020-01-01",validTo:null,assignedToMe:false,reason:"Actual person-only beneficiary contract for paged claims"},{db});
       await saveTeamCompensation({...f.claimActor,personId:f.person.id},{assignmentId:contract.id,expectedVersion:0,mode:"PER_JOB",amount:"500.25",currency:"MAD",effectiveFrom:"2020-01-01",reason:"Actual original paged beneficiary contractual amount"},{db});const taskId=await fixtures.completeTask({...f,ctx:{...f.claimActor,personId:f.person.id}},"PROXY",person);jobs.push({taskId,assignmentId:contract.id,confirmedAssignment:true});}
     const run=await createEmployeeCompensationRun(f.claimActor,{...f.input,idempotencyKey:randomUUID(),jobs},{db}),source=await submitEmployeeCompensation(f.claimActor,{...f.claimInput,runId:run.id,idempotencyKey:randomUUID(),reason:"Retain twelve actual beneficiaries for paginated review",costs:run.lines.map(line=>({runLineId:line.id,category:"staff",costCenter:null,note:"Actual paged beneficiary work cost"}))},{db}),first=await getEmployeeCompensationClaimWorkspace(f.claimActor,{id:source.id},{db});
+    const snapshot = await withTenant(db, f.org, async tx => {
+      const repository = new EmployeeCompensationClaimRepository(tx, f.org);
+      const saved = await repository.find(source.id);
+      if (!saved) throw Error("Missing submitted beneficiary costs");
+      const byKey = await repository.byKey(saved.idempotencyKey);
+      expect(JSON.stringify(byKey)).toBe(JSON.stringify(saved));
+      return saved;
+    });
+    for (const group of [snapshot.run.lines, snapshot.claims, snapshot.costs]) {
+      const ids = group.map(row => row.id);
+      expect(ids).toHaveLength(12);
+      expect(ids).toEqual([...ids].sort());
+    }
+    expect(snapshot.costs.every(cost => cost.runLineId === cost.runLine.id && cost.claimId === cost.claim.id)).toBe(true);
     expect(first.claimCount).toBe(12);expect(first.source.total.amount).toBe("6003.00");expect(first.claims).toHaveLength(10);expect(first.next).toBeTruthy();expect(first.claims.every(claim=>claim.amount.amount==="500.25"&&claim.costCount===1&&claim.canOpen)).toBe(true);
     const next=await getEmployeeCompensationClaimWorkspace(f.claimActor,{id:source.id,after:first.next!},{db});expect(next.claims).toHaveLength(2);expect(next.next).toBeNull();expect(new Set([...first.claims,...next.claims].map(claim=>claim.id)).size).toBe(12);
   });
