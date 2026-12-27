@@ -3,9 +3,20 @@ import {sourceTuple as tuple} from "./source-tuple";
 import type { TenantTransaction } from "@/platform/db/tenant";
 import { employeeCompensationRunLineFields } from "./employee-compensation-run-repository";
 
-const include={run:{include:{lines:{select:employeeCompensationRunLineFields},cancellation:true}},
-  costs:{orderBy:{id:"asc" as const},include:{claim:true,property:{select:{cityId:true,regionId:true}}}},claims:true,withdrawal:true,
-  approval:{include:{financialStages:{orderBy:{position:"asc" as const}}}}} satisfies Prisma.EmployeeCompensationSubmissionInclude;
+const include = {
+  // The disclosure check compares two complete reads. Use the same total order for every collection.
+  run: { include: {
+    lines: { orderBy: { id: "asc" }, select: employeeCompensationRunLineFields },
+    cancellation: true
+  } },
+  costs: {
+    orderBy: { id: "asc" },
+    include: { claim: true, property: { select: { cityId: true, regionId: true } } }
+  },
+  claims: { orderBy: { id: "asc" } },
+  withdrawal: true,
+  approval: { include: { financialStages: { orderBy: { position: "asc" } } } }
+} satisfies Prisma.EmployeeCompensationSubmissionInclude;
 type StoredSubmission=Prisma.EmployeeCompensationSubmissionGetPayload<{include:typeof include}>;
 export type EmployeeSubmissionRecord=Omit<StoredSubmission,"costs">&{costs:Array<StoredSubmission["costs"][number]&{runLine:StoredSubmission["run"]["lines"][number]}>};
 
