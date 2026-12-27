@@ -266,7 +266,9 @@ export async function createManualReservationInTransaction(ctx: ReservationActor
     const fullTasks = new Map((await operations.scoped(results.filter(result => result.created).map(result => result.task.id)))
       .map(task => [task.id, task]));
     let batch: Awaited<ReturnType<typeof prepareAssignmentBatch>> | undefined;
-    const taskAudits: AuditEvent[] = [];
+    // Record the original task states before scheduling can emit assignment audits.
+    await writeAuditEvents(tx, results.filter(result => result.created)
+      .map(result => taskCreateAuditEvent(ctx, meta, result.task, reservation.propertyId)));
     const tasks: OperationTaskSummary[] = [];
     for (const result of results) {
       tasks.push(result.task);
@@ -280,7 +282,6 @@ export async function createManualReservationInTransaction(ctx: ReservationActor
             state: after.state, assignedToPersonId: after.assignedToPersonId,
             assignedToUserAccountId: after.assignedToUserAccountId };
         }
-        taskAudits.push(taskCreateAuditEvent(ctx, meta, result.task, reservation.propertyId));
         if (result.task.assignedToUserAccountId) await publishNotification(tx, ctx.organizationId, {
           kind: "task_assigned", recipientId: result.task.assignedToUserAccountId, targetId: result.task.id
         }, `notification:task:${result.task.id}:assigned`);
@@ -288,7 +289,6 @@ export async function createManualReservationInTransaction(ctx: ReservationActor
     }
 
     if (batch) await finishAssignmentBatch(batch);
-    await writeAuditEvents(tx, taskAudits);
     await repository.refreshConflicts(reservation.propertyId, ctx.actorId);
     return {
       reservation: {
