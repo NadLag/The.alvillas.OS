@@ -164,6 +164,7 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
     if (before.status === "IMPORTED" && status === "CONFIRMED") {
       if (!authorize(ctx.authContext, "create", { type: "task", organizationId: ctx.organizationId, propertyId: before.propertyId })) throw new ReservationAuthorizationError();
       const generated = await repository.generateConfirmationTasks(before.id, ctx.actorId, ctx.personId);
+      for (const task of generated) await audit(tx, ctx, metadata, "task.create", before.propertyId, task.id, null, task, "Confirmed imported reservation");
       for (const created of generated) {
         const operations = new OperationRepository(tx, ctx.organizationId), full = (await operations.task(created.id))!;
         if (authorize(ctx.authContext, "assign", taskResource(full))) {
@@ -171,10 +172,10 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
           await assignTaskInTransaction(operations, ctx, full, null, policy.types[full.type]?.start_minute??policy.shift_start_minute, metadata, "Configured reservation task assignment");
         }
       }
-      for (const task of generated) await audit(tx, ctx, metadata, "task.create", before.propertyId, task.id, null, task, "Confirmed imported reservation");
     }
     await new OperationRepository(tx, ctx.organizationId).lock('crew-schedule');
     const taskChanges = await repository.reconcileTasks(before.id, ctx.actorId, input.reason);
+    for (const change of taskChanges) await audit(tx, ctx, metadata, "task.reservation_adjusted", before.propertyId, change.id, change.before, change.after, change.reason);
     for(const change of taskChanges){
       const operations=new OperationRepository(tx,ctx.organizationId),task=await operations.task(change.id);if(!task||['COMPLETED','CANCELLED','SKIPPED'].includes(task.state))continue;
       const resource=taskResource(task);if(!authorize(ctx.authContext,'edit',resource))throw new ReservationAuthorizationError();
@@ -183,7 +184,6 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
       if(authorize(ctx.authContext,'assign',resource))await assignTaskInTransaction(operations,ctx,task,same?.personId??null,minute,metadata,input.reason);
       else {await operations.context(ctx.actorId,metadata.requestId,input.reason);await operations.update(task.id,{scheduledStart:candidates.start,scheduledEnd:candidates.end,...(task.assignedToPersonId&&!same?{state:'BLOCKED'}:{})});}
     }
-    for (const change of taskChanges) await audit(tx, ctx, metadata, "task.reservation_adjusted", before.propertyId, change.id, change.before, change.after, change.reason);
     if (["CANCELLED", "NO_SHOW"].includes(status) || input.quote || input.operation === "EARLY_CHECKOUT") await repository.exception(before.propertyId, before.id, "FINANCIAL_REVIEW", `financial-change:${before.id}:${after.version}`, { operation: input.operation, version: after.version, sourceOnly: fromFeed }, ctx.actorId);
   }
   await repository.appendRevision({ reservationId: before.id, version: after.version, operation: input.operation, before, after, reason: input.reason, idempotencyKey: input.idempotencyKey, actorId: ctx.actorId });

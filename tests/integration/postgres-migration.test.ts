@@ -8056,9 +8056,9 @@ describe("PostgreSQL baseline", () => {
 
     expect(transaction.reference).toBe("TX-0001");
   });
-  async function reservationManagementFixture() {
+  async function reservationManagementFixture(assignTasks = false) {
     const organization = await prisma.organization.create({ data: { name: `Reservation acceptance ${randomUUID()}` } });
-    const ctx = await activeReservationActor(organization.id, new Set(["property:view", "property:edit", "reservation:view", "reservation:create", "reservation:edit", "reservation:configure", "task:view", "task:create", "task:edit", "guest:view", "guest:create", "guest:edit", "financial_transaction:view", "financial_transaction:create", "financial_transaction:void", "financial_transaction:reconcile"]));
+    const ctx = await activeReservationActor(organization.id, new Set([...(assignTasks ? ["task:assign"] : []), "property:view", "property:edit", "reservation:view", "reservation:create", "reservation:edit", "reservation:configure", "task:view", "task:create", "task:edit", "guest:view", "guest:create", "guest:edit", "financial_transaction:view", "financial_transaction:create", "financial_transaction:void", "financial_transaction:reconcile"]));
     const setup = await withTenant(prisma, organization.id, async tx => {
       const owner = await tx.owner.create({ data: { organizationId: organization.id, displayName: "Reservation financial owner" } });
       const property = await tx.property.create({ data: { organizationId: organization.id, name: "Reservation acceptance villa", addressLine1: "Marrakech", city: "Marrakech", propertyType: "Villa", bedrooms: 2, bathrooms: 2, maxGuests: 4, amenities: [], photoUrls: [],
@@ -8078,6 +8078,52 @@ describe("PostgreSQL baseline", () => {
     const event = "UID:stable-ota\r\nDTSTART;VALUE=DATE:20290410\r\nDTEND;VALUE=DATE:20290414\r\nSUMMARY:Reserved";
     return { organization, ctx, ...setup, deps, manual, feed, ical, event };
   }
+
+  it("F-QA-01 audits task generation and date adjustments before scheduling for direct and imported stays", async () => {
+    const f = await reservationManagementFixture(true);
+    const assertHistory = async (reservationId: string, actions: string[]) => {
+      await withTenant(prisma, f.organization.id, async tx => {
+        const tasks = await tx.operationTask.findMany({ where: { reservationId, propertyId: f.property.id } });
+        expect(tasks).toHaveLength(2);
+        const events = await tx.auditLog.findMany({
+          where: { resourceId: { in: tasks.map(task => task.id) }, resourceType: "task" },
+          orderBy: [{ occurredAt: "asc" }, { id: "asc" }]
+        });
+        for (const task of tasks) {
+          const history = events.filter(row => row.resourceId === task.id);
+          expect(history.map(row => row.action)).toEqual(actions);
+          expect(history[0].after).toMatchObject({ state: "PLANNED", assignedToUserAccountId: null });
+          expect(history[1].before).toMatchObject({ state: "PLANNED", assignedToUserAccountId: null });
+          expect(history[1].after).toMatchObject({ state: "ASSIGNED", assignedToUserAccountId: f.ctx.actorId });
+          for (const row of history) {
+            expect(row).toMatchObject({ organizationId: f.organization.id, propertyScopeId: f.property.id,
+              actorId: f.ctx.actorId, requestId: f.deps.requestId });
+            expect(row.reason).toMatch(/\S/u);
+          }
+        }
+      });
+    };
+    const created = ["task.create", "task.assigned"];
+    const idempotencyKey = randomUUID();
+    const direct = await f.manual({ idempotencyKey });
+    expect((await f.manual({ idempotencyKey })).idempotent).toBe(true);
+    await assertHistory(direct.reservation.id, created);
+    await changeReservation(f.ctx, {
+      reservationId: direct.reservation.id, expectedVersion: 1, operation: "MODIFY",
+      checkIn: "2029-04-17", checkOut: "2029-04-21", reason: "Reschedule the entire stay", idempotencyKey: randomUUID()
+    }, f.deps);
+    await assertHistory(direct.reservation.id, [...created, "task.reservation_adjusted", "task.assigned"]);
+
+    const externalId = randomUUID();
+    await importReservationCsv(f.ctx, { propertyId: f.property.id, source: "BOOKING", idempotencyKey: randomUUID(),
+      csv: "external_id,check_in,check_out,status\n" + externalId + ",2029-05-10,2029-05-15,imported" }, f.deps);
+    const draft = await withTenant(prisma, f.organization.id, tx => tx.reservation.findFirstOrThrow({
+      where: { externalId, propertyId: f.property.id, status: "IMPORTED" }
+    }));
+    await changeReservation(f.ctx, { reservationId: draft.id, expectedVersion: draft.version, operation: "TRANSITION",
+      status: "CONFIRMED", reason: "Confirm the imported stay", idempotencyKey: randomUUID() }, f.deps);
+    await assertHistory(draft.id, created);
+  });
 
   it("attributes an Airbnb receipt and commission to the original confirmed owner after an agreement change", async () => {
     const f = await reservationManagementFixture(), organizationId = f.organization.id;

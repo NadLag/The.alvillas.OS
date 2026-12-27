@@ -131,6 +131,42 @@ export async function verifyAcquiredBookingServices(db: PrismaClient, ctx: Accou
       expect(task.checklistItems.every(item => item.completedAt && item.completedByPersonId === assignment.personId)).toBe(true);
       expect(task.events.filter(event => (event.after as { state?: string }).state === "ASSIGNED")).toHaveLength(1);
       expect(await tx.guestHubServiceOrderRequest.count({ where: { orderId: receipt.orderId } })).toBe(1);
+      const request = await tx.guestHubServiceOrderRequest.findFirstOrThrow({
+        where: { organizationId, id: receipt.id, orderId: recorded.id, commandKey: order.idempotencyKey },
+        select: { eventId: true, link: { select: { reservationId: true, propertyId: true } } }
+      });
+      expect(request.link).toEqual({ reservationId, propertyId: property.id });
+      const history = await tx.serviceOrderEvent.findMany({
+        where: { organizationId, orderId: recorded.id }, orderBy: { version: "asc" },
+        select: { id: true, version: true, fromState: true, toState: true, createdBy: true, createdAt: true, requestId: true, reason: true }
+      });
+      expect(history.map(event => [event.version, event.fromState, event.toState])).toEqual([
+        [1, null, "REQUESTED"], [2, "REQUESTED", "CONFIRMED"], [3, "CONFIRMED", "FULFILLED"]
+      ]);
+      expect(history[0].id).toBe(request.eventId);
+      const audits = await tx.auditLog.findMany({
+        where: { organizationId, propertyScopeId: property.id, OR: [
+          { resourceType: "service_order", resourceId: recorded.id, action: "service.order.changed" },
+          { resourceType: "task", resourceId: task.id, action: { in: ["task.create", "task.assigned", "task.complete"] } }
+        ] },
+        select: { action: true, actorId: true, requestId: true, occurredAt: true, after: true },
+        orderBy: [{ occurredAt: "asc" }, { id: "asc" }]
+      });
+      // Reasons belong to the private event. The shared audit identifies it without copying the text.
+      const changes = audits.filter(row => row.action === "service.order.changed");
+      expect(changes).toHaveLength(history.length);
+      for (const [index, event] of history.entries()) {
+        expect(event.reason.trim().length).toBeGreaterThan(0);
+        expect(changes[index]).toMatchObject({
+          actorId: event.createdBy, requestId: event.requestId, occurredAt: event.createdAt,
+          after: { orderId: recorded.id, eventId: event.id, version: event.version, state: event.toState }
+        });
+      }
+      const work = audits.filter(row => row.action.startsWith("task."));
+      expect(work.map(row => row.action)).toEqual(["task.create", "task.assigned", "task.complete"]);
+      expect(work[0].requestId).toBe(history[1].requestId);
+      expect(work[2].actorId).toBe(worker.id);
+      expect(work[2].occurredAt.getTime()).toBeLessThanOrEqual(history[2].createdAt.getTime());
       expect(await tx.airbnbSettlement.findUniqueOrThrow({ where: { id: settlementId } })).toEqual(source.settlement);
     });
   }
