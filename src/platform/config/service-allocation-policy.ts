@@ -28,3 +28,22 @@ export const serviceAllocationPolicySchema=z.object({source:z.literal("COMPLETED
  if(new Set(value.services.map(s=>s.service_key)).size!==value.services.length)ctx.addIssue({code:"custom",message:"Service allocation identities must be unique"});
 });
 export type ServiceAllocationRecipe=z.infer<typeof serviceAllocationRecipeSchema>;
+
+// An exception is prospective authorization for one already recognized cost.
+// It never edits the recipe selected at completion or an owner's agreement.
+export const ownerChefExceptionKey = "finance.owner_chef_exception";
+const id = z.uuid().transform(value => value.toLowerCase());
+const positive = z.string().regex(/^(?:0|[1-9]\d{0,15})\.\d{2}$/u).refine(value => value !== "0.00");
+export const ownerChefDecisionSchema = z.strictObject({
+  treatment: z.literal("OWNER_COST_WITHOUT_REIMBURSEMENT"),
+  approvalSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+  reservationId: id, collectionId: id, orderId: id, completionEventId: id,
+  ownerId: id, personId: id, costId: id, transactionId: id,
+  allocationRuleId: id, taxRuleId: id, componentKey: configSlugSchema,
+  currency: z.string().regex(/^[A-Z]{3}$/u), gross: positive, provider: positive,
+  owner: positive, tax: positive, company: positive
+});
+export const ownerChefExceptionSchema = z.strictObject({
+  id, version: z.number().int().positive(), decision: ownerChefDecisionSchema
+});
+export type OwnerChefException = z.infer<typeof ownerChefExceptionSchema>;

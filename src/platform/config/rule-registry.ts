@@ -41,7 +41,7 @@ import { documentRetentionPolicyKey, documentRetentionPolicySchema } from "@/mod
 import { guestPrivacyPolicyKey, guestPrivacyPolicySchema } from "@/modules/reservations/domain/guest-privacy";
 import {serviceTaxAssessmentConfigSchema} from "./service-tax-policy";
 import {accountantExportPolicyKey,accountantExportPolicySchema} from "@/modules/finance/domain/accountant-export-policy";
-import {serviceAllocationPolicyKey,serviceAllocationPolicySchema} from "./service-allocation-policy";
+import {ownerChefDecisionSchema,ownerChefExceptionKey,serviceAllocationPolicyKey,serviceAllocationPolicySchema} from "./service-allocation-policy";
 import {guestDepositPolicyKey,guestDepositPolicySchema} from "./guest-deposit-policy";
 import {bankStatementPolicyKey,bankStatementPolicySchema} from "./bank-statement-policy";
 import {companyExpensePolicyKey,companyExpensePolicySchema,recurringCompanyExpensePolicyKey,recurringCompanyExpensePolicySchema} from "@/modules/finance/domain/company-expense";
@@ -352,6 +352,7 @@ export const configRuleSchemas = {
   [recurringExpensePolicyKey]:recurringExpensePolicySchema,
   [companyExpensePolicyKey]:companyExpensePolicySchema,
   [recurringCompanyExpensePolicyKey]:recurringCompanyExpensePolicySchema,
+  [ownerChefExceptionKey]:ownerChefDecisionSchema,
   [serviceAllocationPolicyKey]:serviceAllocationPolicySchema,
   [guestDepositPolicyKey]:guestDepositPolicySchema,
   [paymentMethodPolicyKey]:paymentMethodPolicySchema,

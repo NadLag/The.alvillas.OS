@@ -6,6 +6,11 @@ export type ServiceProviderKind="SUPPLIER_INVOICE_LINE"|"EMPLOYEE_COST";
 /** Append-only admission and provider references; original payables and collected money remain canonical. */
 export class ServiceAllocationRepository{
  constructor(readonly tx:TenantTransaction,readonly organizationId:string){}
+ async ownerChefException(collectionId:string,completionId:string,costId:string){
+  const [row]=await this.tx.$queryRaw<Array<{decision:Prisma.JsonValue}>>`SELECT
+   app_service_owner_chef_exception(${this.organizationId}::uuid,${collectionId}::uuid,${completionId}::uuid,${costId}::uuid) AS decision`;
+  return row?.decision;
+ }
  runner():TenantTransactionRunner{return{$transaction:async work=>work(this.tx)};}
  async lockCollection(collectionId:string){await this.tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId+':service-allocation-source:'+collectionId},0))::text`);}
  async lockRequest(nonce:string){await this.tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${this.organizationId+':service-allocation-command:'+nonce},0))::text`);}
