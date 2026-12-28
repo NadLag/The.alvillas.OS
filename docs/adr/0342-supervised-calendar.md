@@ -1,0 +1,9 @@
+# 0342. Synchronize a single reviewed calendar on protected Preview
+
+F-QA-01 requires hosted calendar evidence on the original reservation. The normal recovery timer can also drain historical outbox rows. ADR 0339 prohibits that operation during supervised acceptance.
+
+In event-only Preview the SDK registers `preview-feed-occurrence` in place of the disabled tenant dispatcher. The other consumers and the absence of timers stay unchanged. Production and normal scheduled recovery keep their existing registrations. Require the private worker binding, signed SDK execution, the exact deployment and a new connection audit within the release window. A reconnect may reuse the original encrypted channel, feed and entry.
+
+One occurrence consumes the connection under the villa lock. The native feed lease and claim audit commit together. A second event cannot reuse the connection after success, failure or a lost acknowledgement. The worker has no automatic retries. Compare the endpoint and full calendar digests, the latest connection, active account, original creator, current permissions, property time zone, booking version, source and external identity. Only one non-cancelled reservation is eligible. The ordinary feed service applies the change under the property lock and retains the normal scheduling, conflict and audit behavior. No outbox row is selected for dispatch.
+
+The private operator retains the provider event and run IDs with the connection audit, exact deployment and calendar evidence. A catalog count alone cannot identify the worker. Require a separate registration approval and check the function ID and trigger at the provider before use. Reconcile any uncertain result against the claim, sync run and linked audits before reconnecting. Disconnect the channel and keep schedules disabled after the exercise. On rollback, restore the prior protected registration with no timers and retain every receipt.

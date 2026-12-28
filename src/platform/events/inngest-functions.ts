@@ -10,7 +10,8 @@ import {onboardingActivationRequested} from "@/modules/onboarding/domain/onboard
 import {onboardingActivationContinuationRequested} from "@/modules/onboarding/domain/onboarding-activation-job";
 import {tickDocumentExpiryReminders} from "@/modules/documents/application/document-expiry-reminders";
 import {tickRecurringPayoutDrafts} from "@/modules/finance/application/recurring-payout-draft-service";
-import { scheduleReservationSyncs } from "@/modules/reservations/application/reservation-management-service";
+import { parsePreviewFeedOccurrence, previewFeedEvent } from "@/modules/reservations/domain/preview-feed";
+import { scheduleReservationSyncs, syncPreviewFeedOccurrence } from "@/modules/reservations/application/reservation-management-service";
 import { cleanupFieldUploadParts } from "@/modules/reservations/application/field-upload-cleanup";
 import {tickRecurringPayouts} from "@/modules/finance/application/recurring-payout-service";
 import { Inngest, NonRetriableError } from "inngest";
@@ -139,6 +140,27 @@ export const dispatchOutbox = inngest.createFunction({
 }, async ({ event, step }) => {
   const id = await step.run("validate-dispatch-reference", () => dispatchRequestOrganization(event.data));
   return { organizations: 1, ...await step.run(`dispatch-${id}`, () => dispatchOrganization(id)) };
+});
+
+// Event-only Preview has no tenant dispatcher. The only replacement accepts
+// an identified connection, never an outbox wake-up, URL or calendar payload.
+export const previewFeedSync = inngest.createFunction({
+  id: "preview-feed-occurrence", name: "Synchronize one reviewed Preview calendar",
+  concurrency: { limit: 1 }, retries: 0, triggers: [{ event: previewFeedEvent }]
+}, async ({ event, step }) => {
+  if (inngestRuntime() !== "hosted" || !eventOnlyPreview() || !hostedInngestTarget(process.env)?.baseUrl) {
+    throw new NonRetriableError("preview_feed_unavailable");
+  }
+  return step.run("sync-reviewed-calendar", async () => {
+    try {
+      const occurrence = parsePreviewFeedOccurrence(event.data, process.env);
+      const result = await syncPreviewFeedOccurrence(occurrence);
+      if (result.status !== "SUCCESS") throw new Error("preview_feed_unavailable");
+      return { ...result, connectionAuditId: occurrence.connectionAuditId };
+    } catch {
+      throw new NonRetriableError("preview_feed_unavailable");
+    }
+  });
 });
 
 export const outboxRecovery = dispatchCadence ? inngest.createFunction({
@@ -417,4 +439,4 @@ export const advanceNativeOnboarding=inngest.createFunction({id:"native-onboardi
 export const reconcileInventoryMinimums=inngest.createFunction({id:"native-inventory-minimum-reconciliation",name:"ALVILLAS OS original inventory minimum reconciliation",triggers:[{event:inventoryReorderConfigurationRequested}],concurrency:{limit:1},retries:3},async({event,step})=>{
  const source=outboxDispatchInput.safeParse(event.data);if(!source.success)throw new NonRetriableError("inventory_reorder_reference_invalid");return step.run("reconcile-original-configured-inventory",()=>consumeInventoryReorderConfiguration(source.data.organizationId,source.data.outboxEventId));
 });
-export const inngestFunctions = [dispatchOutbox,...consumeAutomations,consumeInventoryMinimums,...(outboxRecovery ? [outboxRecovery] : []),...(schedulesEnabled ? [scheduledBusinessWork] : []),recognizeSupplierInvoices,failSupplierInvoiceRecognitions,generateDocuments,failDocumentGenerations,prepareSignatures,distributeSignatures,admitGuestAgreementSignatures,observeSignatureWebhooks,recoverSignatureIdentities,archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums];
+export const inngestFunctions = [eventOnlyPreview() ? previewFeedSync : dispatchOutbox,...consumeAutomations,consumeInventoryMinimums,...(outboxRecovery ? [outboxRecovery] : []),...(schedulesEnabled ? [scheduledBusinessWork] : []),recognizeSupplierInvoices,failSupplierInvoiceRecognitions,generateDocuments,failDocumentGenerations,prepareSignatures,distributeSignatures,admitGuestAgreementSignatures,observeSignatureWebhooks,recoverSignatureIdentities,archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums];

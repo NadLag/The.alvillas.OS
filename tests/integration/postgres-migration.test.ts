@@ -1,6 +1,6 @@
 import { provisionIntegrationRole } from "./support/database-role";
 import {financialRuleSourceChecks} from "@/platform/config/financial-rule-authority";
-import { connectReservationFeed, syncReservationFeed, importReservationCsv, changeReservation, getReservationDetail, getReservationWorkspace, reviewMissingFeedEntry, createCalendarBlock, releaseCalendarBlock, mergeReservationGuests, scheduleReservationSyncs } from "@/modules/reservations/application/reservation-management-service";
+import { connectReservationFeed, syncReservationFeed, syncPreviewFeedOccurrence, importReservationCsv, changeReservation, getReservationDetail, getReservationWorkspace, reviewMissingFeedEntry, createCalendarBlock, releaseCalendarBlock, mergeReservationGuests, scheduleReservationSyncs } from "@/modules/reservations/application/reservation-management-service";
 import type { FeedTransport } from "@/modules/reservations/infrastructure/ical-transport";
 import { AuditAuthorizationError, AuditExportRateLimitError, listAuditHistory, exportAuditHistoryCsv } from "@/modules/audit/application/audit-service";
 import { auditExportRateLimitKey } from "@/platform/rate-limit/export-policy";
@@ -19,7 +19,7 @@ import { scheduleDigests, deliverDigest, digestSettings, recordDigestReceipt } f
 import { saveDigestPreferences } from "@/platform/notifications/notification-service";
 import { updateAccountEmail } from "@/modules/identity/application/identity-service";
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdirSync } from "node:fs";
 import { PrismaClient,type Prisma } from "@prisma/client";
 import Decimal from "decimal.js";
@@ -8534,6 +8534,73 @@ describe("PostgreSQL baseline", () => {
     });
     expect(await withTenant(prisma, control.organization.id, tx => tx.feedSyncRun.count({ where: { feedId: foreign.id } }))).toBe(0);
     expect(transport).not.toHaveBeenCalled();
+  });
+
+  it("F-QA-01 applies one reviewed feed occurrence to the original stay and rejects cross-scope, altered and replayed work", async () => {
+    const f = await reservationManagementFixture(true);
+    const organizationId = f.organization.id, propertyId = f.property.id;
+    const original = await f.manual({ source: "AIRBNB", externalId: "stable-ota" });
+    const other = await f.manual({ checkIn: "2029-04-15", checkOut: "2029-04-19" });
+    const content = f.ical(["UID:stable-ota\r\nDTSTART;TZID=Africa/Casablanca:20290411T001000\r\nDTEND;TZID=Africa/Casablanca:20290416T103000\r\nSUMMARY:Reserved"]);
+    const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+    const connect = async () => {
+      const feed = await f.feed();
+      const connection = await withTenant(prisma, organizationId, tx => tx.auditLog.findFirstOrThrow({
+        where: { resourceId: feed.id, action: "reservation.feed.connected" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }]
+      }));
+      return { organizationId, propertyId, reservationId: original.reservation.id, reservationVersion: 1,
+        connectionAuditId: connection.id, feedId: feed.id, deploymentId: "dpl_reviewed",
+        releaseAt: new Date(connection.createdAt.getTime() - 60_000),
+        endpointSha256: digest("https://www.airbnb.com/calendar/ical/acceptance.ics?private=never-log"),
+        contentSha256: digest(content) };
+    };
+    const input = await connect();
+    const transport = vi.fn(() => Promise.resolve({ status: 200, content, etag: null, lastModified: null }));
+    const run = (ref: typeof input) => syncPreviewFeedOccurrence(ref, { ...f.deps, transport });
+    for (const invalid of [
+      { organizationId: randomUUID() }, { propertyId: f.otherProperty.id }, { reservationId: other.reservation.id },
+      { reservationVersion: 2 }, { feedId: randomUUID() }, { connectionAuditId: randomUUID() },
+      { releaseAt: new Date(Date.now() + 60_000) }, { endpointSha256: digest("other") }
+    ]) await expect(run({ ...input, ...invalid })).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
+    await expect(run({ ...input, contentSha256: digest("different") })).resolves.toMatchObject({ status: "FAILED" });
+    await expect(run(input)).resolves.toMatchObject({ status: "BUSY" });
+    expect(transport).toHaveBeenCalledTimes(1);
+    const wrong = await connect();
+    const different = content.replace("stable-ota", "different-stay");
+    await expect(syncPreviewFeedOccurrence({ ...wrong, contentSha256: digest(different) }, {
+      ...f.deps, transport: () => Promise.resolve({ status: 200, content: different, etag: null, lastModified: null })
+    })).resolves.toMatchObject({ status: "FAILED" });
+    const ref = await connect();
+    const concurrent = await Promise.all([run(ref), run(ref)]);
+    expect(concurrent.map(x => x.status).sort()).toEqual(["BUSY", "SUCCESS"]);
+    expect(concurrent.find(x => x.status === "SUCCESS")).toMatchObject({ imported: 0, modified: 1, suspected: 0 });
+    await expect(run(ref)).resolves.toMatchObject({ status: "BUSY" });
+    expect(transport).toHaveBeenCalledTimes(2);
+    await withTenant(prisma, organizationId, async tx => {
+      const reservationId = ref.reservationId;
+      expect(await tx.reservation.count()).toBe(2);
+      expect(await tx.reservationFeedEntry.findMany({ where: { feedId: ref.feedId } })).toMatchObject([{ reservationId }]);
+      const stored = await tx.reservation.findUniqueOrThrow({ where: { id: reservationId } });
+      expect(stored.version).toBe(2);
+      const tasks = await tx.operationTask.findMany({ where: { reservationId }, orderBy: { dueDate: "asc" } });
+      expect(tasks.map(t => t.dueDate.toISOString().slice(0, 10))).toEqual(["2029-04-11", "2029-04-16"]);
+      expect(await tx.reservationConflict.count({ where: { propertyId, status: "OPEN" } })).toBe(1);
+      const audits = await tx.auditLog.findMany({ where: { resourceId: ref.feedId, requestId: "scheduled-feed:" + ref.connectionAuditId },
+        orderBy: [{ occurredAt: "asc" }, { id: "asc" }] });
+      expect(audits.map(a => a.action)).toEqual(["reservation.feed.occurrence_claimed", "reservation.feed.synced"]);
+      expect(audits[0].after).toMatchObject({ reservationId, connectionAuditId: ref.connectionAuditId, deploymentId: ref.deploymentId });
+      expect(audits.every(a => a.actorId === f.ctx.actorId && a.propertyScopeId === propertyId && a.reason?.trim())).toBe(true);
+      expect(JSON.stringify(audits)).not.toContain("never-log");
+    });
+    const stale = await connect();
+    const fresh = await connect();
+    await expect(run({ ...stale, reservationVersion: 2 })).rejects.toThrow();
+    await withTenant(prisma, organizationId, tx => tx.roleAssignment.updateMany({
+      where: { organizationId, userAccountId: f.ctx.actorId }, data: { validTo: new Date() }
+    }));
+    await expect(run({ ...fresh, reservationVersion: 2 })).rejects.toThrow();
+    expect(transport).toHaveBeenCalledTimes(2);
   });
 
   it("F-RES scheduled synchronization reuses canonical feeds, enforces current permissions and reports revocation", async () => {
