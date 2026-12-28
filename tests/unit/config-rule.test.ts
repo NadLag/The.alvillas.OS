@@ -38,6 +38,27 @@ function rule(input: Omit<Partial<ConfigRuleRecord>, "effectiveFrom"> & {
 }
 
 describe("config rule registry", () => {
+  it("requires a complete, balanced, non-reimbursable Owner chef decision with no implicit authority", () => {
+    const id = () => crypto.randomUUID();
+    const decision = {
+      treatment: "OWNER_COST_WITHOUT_REIMBURSEMENT", approvalSha256: "1".repeat(64),
+      reservationId: id(), collectionId: id(), orderId: id(), completionEventId: id(),
+      ownerId: id(), personId: id(), costId: id(), transactionId: id(),
+      allocationRuleId: id(), taxRuleId: id(), componentKey: "chef",
+      currency: "MAD", gross: "240.00", provider: "30.00", owner: "51.75", tax: "3.00", company: "155.25"
+    };
+    const parse = (value: unknown) => parseConfigRuleValue("finance.owner_chef_exception", value);
+    expect(parse(decision)).toEqual(decision);
+    for (const key of Object.keys(decision)) {
+      expect(() => parse({...decision, [key]: undefined})).toThrow();
+    }
+    for (const override of [
+      { treatment: "REVENUE_WITH_EXISTING_COMPANY_COST" }, { reimburse: true }, { ownerId: "any" },
+      { approvalSha256: "" }, { provider: 30 }, { provider: "30.001" }, { gross: "240.01" },
+      { company: "185.25" }, { tax: "0.00" }, { currency: "mad" }
+    ]) expect(() => parse({...decision,...override})).toThrow();
+  });
+
   it("validates the full configurable business-rule catalog without embedding business values", () => {
     expect(Object.keys(configRuleSchemas).sort()).toEqual([
       "agreement.notice",
@@ -71,6 +92,7 @@ describe("config rule registry", () => {
       "finance.ledger_integrity",
       "finance.onboarding_package_content",
       "finance.ota_fee",
+      "finance.owner_chef_exception",
       "finance.payment_methods",
       "finance.payout_schedule",
       "finance.receivable_aging",

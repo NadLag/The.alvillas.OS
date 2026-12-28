@@ -28,7 +28,7 @@ export async function changeServiceProviderBinding(ctx:FinanceActorContext,raw:u
   const source=await inspectServiceAllocationCollection(ctx,{collectionId:input.collectionId,completionEventId:input.completionEventId},tx),collection=source.collection;
   const target={type:"service_allocation",organizationId:ctx.organizationId,propertyId:collection.propertyId,city:collection.property.cityId,region:collection.property.regionId,dataClass:"financial"as const,amount:source.amount.toJSON().amount,occurredAt:source.task.completedAt!};
   const recheckAuthority=async()=>recheckFinanceAuthorization(ctx,tx,await finance.clock(),serviceAllocationAuthorityChecks(target,"edit"),new ServiceAllocationAccessError());await recheckAuthority();
-  const native=input.operation==="ATTACH"?await inspectServiceProviderCost(ctx,input.sourceKind,input.costId,tx):null;
+  const native=input.operation==="ATTACH"?await inspectServiceProviderCost(ctx,input.sourceKind,input.costId,tx,source):null;
   if(native&&(native.amount.currency!==collection.currency||native.propertyId&&native.propertyId!==collection.propertyId||native.reservationId&&native.reservationId!==collection.reservationId))throw new ServiceAllocationSourceChangedError();
   await repository.lockProvider(input.sourceKind,input.costId);await repository.lockCollection(collection.id);
   const previous=await repository.latestBinding(input.sourceKind,input.costId),existingRoot=await repository.sourceForCollection(collection.id);

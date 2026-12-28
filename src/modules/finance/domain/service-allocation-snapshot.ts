@@ -6,7 +6,7 @@ import {allocateServiceProceeds,ServiceAllocationConfigurationError} from "./ser
 import {assessConfiguredServiceTaxes,type ServiceTaxPolicySource} from "./service-tax-assessment";
 import {allocateGrossRevenueByOwnerShare} from "./reservation-revenue";
 import type {ServiceProviderCost} from "./service-allocation-postings";
-import {assertServiceProviderCosts} from "./service-allocation-postings";
+import {assertServiceProviderCosts,ownerChefJournalParts} from "./service-allocation-postings";
 
 import {identity,sourceSchema,serviceAllocationOwnerSchema,serviceAllocationSnapshotSchema} from "./service-allocation-snapshot-schema";
 export {serviceAllocationOwnerSchema,serviceAllocationSnapshotSchema} from "./service-allocation-snapshot-schema";
@@ -20,10 +20,15 @@ export function readServiceAllocationSnapshot(raw:unknown){
   let expected:Money;if(tax.method==="FIXED"){if(!('amount'in tax.configuredValue))denied();expected=Money.of(tax.configuredValue.amount,gross.currency);}else{if(!('rateBps'in tax.configuredValue))denied();expected=gross.multiplyRatio(BigInt(tax.configuredValue.rateBps),10000n);}if(!expected.equals(tax.amount)||tax.amount.amount.decimalPlaces()>snapshot.source.currencyMinorUnit)denied();
  }
  assertServiceProviderCosts(parts,providerCosts);const owners=parts.some(part=>part.beneficiary==="OWNER"&&part.amount.amount.gt(0))?snapshot.owners:[];if(owners.length!==snapshot.owners.length||new Set(owners.map(owner=>owner.ownerId)).size!==owners.length)denied();if(owners.length)allocateGrossRevenueByOwnerShare(gross,owners);else if(parts.some(part=>part.beneficiary==="OWNER"&&part.amount.amount.gt(0)))denied();
+ if(snapshot.ownerCostException){
+  const approval=snapshot.ownerCostException.decision;
+  if(approval.taxRuleId!==snapshot.rules.tax.id||approval.personId!==snapshot.source.performedByPersonId)denied();
+  ownerChefJournalParts(snapshot.ownerCostException,{...snapshot.source,policyRuleId:snapshot.rules.allocation.id},gross,parts,owners,providerCosts);
+ }
  return{snapshot,gross,parts,providerCosts,owners};
 }
 type PolicySource=ServiceTaxPolicySource;
-type Input={source:z.input<typeof sourceSchema>;gross:Money;allocationRule:PolicySource;taxRule:PolicySource;serviceKey:string;owners:readonly z.input<typeof serviceAllocationOwnerSchema>[];providerCosts:readonly ServiceProviderCost[]};
+type Input={ownerCostException?:z.infer<typeof serviceAllocationSnapshotSchema>["ownerCostException"];source:z.input<typeof sourceSchema>;gross:Money;allocationRule:PolicySource;taxRule:PolicySource;serviceKey:string;owners:readonly z.input<typeof serviceAllocationOwnerSchema>[];providerCosts:readonly ServiceProviderCost[]};
 
 /** Retain only the selected recipe and tax decisions, never another service's prices or private tax catalog. */
 export function buildServiceAllocationSnapshot(input:Input){
@@ -44,6 +49,7 @@ export function buildServiceAllocationSnapshot(input:Input){
   if((part.beneficiary==="PERSON"?cost.sourceKind!=="EMPLOYEE_COST":cost.sourceKind!=="SUPPLIER_INVOICE_LINE")||!(cost.amount instanceof Money)||!cost.amount.equals(part.amount))denied();
   return{componentKey:part.key,bindingId:identity.parse(cost.bindingId),sourceKind:cost.sourceKind,costId:identity.parse(cost.costId),transactionId:identity.parse(cost.transactionId),partyId:identity.parse(cost.partyId),amount:cost.amount.toJSON()};
  });
- const snapshot={schemaVersion:1,source:{...source,amount:input.gross.toJSON()},rules:{allocation:{id:input.allocationRule.id.toLowerCase(),version:input.allocationRule.version,source:policy.source,ruleSelection:policy.rule_selection,ownershipBasis:policy.ownership_basis},tax:{id:input.taxRule.id.toLowerCase(),version:input.taxRule.version}},recipe,parts:parts.map(part=>({...part,amount:part.amount.toJSON()})),taxes:taxes.map(tax=>({...tax,amount:tax.amount.toJSON()})),owners,providerCosts};
+ const snapshot={...input.ownerCostException?{ownerCostException:input.ownerCostException}:{},schemaVersion:1,source:{...source,amount:input.gross.toJSON()},rules:{allocation:{id:input.allocationRule.id.toLowerCase(),version:input.allocationRule.version,source:policy.source,ruleSelection:policy.rule_selection,ownershipBasis:policy.ownership_basis},tax:{id:input.taxRule.id.toLowerCase(),version:input.taxRule.version}},recipe,parts:parts.map(part=>({...part,amount:part.amount.toJSON()})),taxes:taxes.map(tax=>({...tax,amount:tax.amount.toJSON()})),owners,providerCosts};
+ if(input.ownerCostException)readServiceAllocationSnapshot(snapshot);
  return{snapshot,fingerprint:commandFingerprint(snapshot)};
 }

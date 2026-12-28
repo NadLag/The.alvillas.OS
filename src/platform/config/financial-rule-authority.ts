@@ -11,7 +11,7 @@ import {recurringExpensePolicyKey} from "@/modules/finance/domain/recurring-expe
 import {recurringCompanyExpensePolicyKey} from "@/modules/finance/domain/company-expense";
 import { recurringPayoutDraftPolicyKey } from "@/modules/finance/domain/recurring-payout-draft";
 import { recurringPayoutPolicyKey } from "@/modules/finance/domain/recurring-payout";
-import {serviceAllocationPolicyKey} from "./service-allocation-policy";
+import {ownerChefExceptionKey,serviceAllocationPolicyKey} from "./service-allocation-policy";
 import {guestDepositPolicyKey} from "./guest-deposit-policy";
 import {accountantExportPolicyKey} from "@/modules/finance/domain/accountant-export-policy";
 import {propertyFinanceFinancialSources} from "@/platform/authz/property-finance-resource";
@@ -38,6 +38,7 @@ const sourceGroups:Readonly<Record<string,readonly string[]>>={
  [recurringCompanyExpensePolicyKey]:["company_expense","financial_transaction","staff_compensation"],
  [recurringPayoutDraftPolicyKey]:["owner_statement","financial_transaction"],
  [recurringPayoutPolicyKey]:["owner_statement","financial_transaction"],
+ [ownerChefExceptionKey]:["cash_collection","financial_transaction","owner_statement","company_ledger","service_order","employee_payable","staff_compensation"],
  [serviceAllocationPolicyKey]:["cash_collection","financial_transaction","owner_statement","company_ledger","supplier_invoice","employee_payable","staff_compensation"],
  [guestDepositPolicyKey]:["financial_transaction"],
  [paymentMethodPolicyKey]:["financial_transaction","cash_collection","bank_statement"],
@@ -72,6 +73,6 @@ export function financialRuleKeysIn(value:unknown):string[]{
   if (key === "key" && typeof child === "string" && protectedFinancialRuleKey(child)) found.add(child);
   if (key.startsWith("/rules/")) { const ruleKey=key.split("/")[2]; if (protectedFinancialRuleKey(ruleKey)) found.add(ruleKey); }
   for(const protectedKey of Object.keys(sourceGroups))if(key===protectedKey||key.startsWith('/rules/'+protectedKey+'/')||key==='key'&&child===protectedKey)found.add(protectedKey);
-  if(key==='source'&&child==='PROPERTY_EXPENSE_DRAFT')found.add(recurringExpensePolicyKey);if(key==='source'&&child==='COMPANY_EXPENSE_PLAN')found.add(recurringCompanyExpensePolicyKey);if(key==='source'&&child==='COMPLETED_SERVICE_COLLECTION')found.add(serviceAllocationPolicyKey);visit(child);
+  if(key==='source'&&child==='PROPERTY_EXPENSE_DRAFT')found.add(recurringExpensePolicyKey);if(key==='source'&&child==='COMPANY_EXPENSE_PLAN')found.add(recurringCompanyExpensePolicyKey);if(key==='treatment'&&child==='OWNER_COST_WITHOUT_REIMBURSEMENT')found.add(ownerChefExceptionKey);if(key==='source'&&child==='COMPLETED_SERVICE_COLLECTION')found.add(serviceAllocationPolicyKey);visit(child);
  }}visit(value);return[...found].sort();
 }

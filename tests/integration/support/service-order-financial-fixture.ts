@@ -1,3 +1,4 @@
+import {createManualReservation} from "@/modules/reservations/application/reservation-service";
 import type {TransferRequest} from "@/platform/config/transfer-order-policy";
 import {randomUUID} from "node:crypto";
 import type {PrismaClient} from "@prisma/client";
@@ -19,16 +20,34 @@ import type {ChefMenuDefinition} from "@/platform/config/chef-menu-policy";
 import type {NativeGuestHubFixtureIdentity} from "./guest-hub-fixture";
 
 /** Reuse actual native cost producers; every fictional rule is explicit in this fixture. */
-export async function nativeServiceOrderFinancialFixture(admin:PrismaClient,db:PrismaClient,kind:"SUPPLIER"|"EMPLOYEE",identity?:NativeGuestHubFixtureIdentity,chefMenu?:ChefMenuDefinition,transfer?:TransferRequest){
- return fulfillNativeFixtureServiceOrder(await nativeServiceOrderFixture(admin,db,identity),admin,db,kind,{chefMenu,transfer});
+export async function nativeServiceOrderFinancialFixture(admin:PrismaClient,db:PrismaClient,kind:"SUPPLIER"|"EMPLOYEE",identity?:NativeGuestHubFixtureIdentity,chefMenu?:ChefMenuDefinition,transfer?:TransferRequest,confirmOwnership=false){
+ const f=await nativeServiceOrderFixture(admin,db,identity);
+ if(!confirmOwnership)return fulfillNativeFixtureServiceOrder(f,admin,db,kind,{chefMenu,transfer});
+ await withTenant(db,f.organizationId,async tx=>{
+  const owner=await tx.owner.create({data:{organizationId:f.organizationId,displayName:"Original confirmed chef service owner"}});
+  await tx.propertyOwner.create({data:{organizationId:f.organizationId,propertyId:f.property.id,ownerId:owner.id,shareBps:10000}});
+  const config=new ConfigRuleRepository(tx,f.organizationId);
+  const base={scopeType:"property" as const,scopeId:f.property.id,createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),reason:"Freeze the Owner expense terms before booking"};
+  await config.createVersion({...base,key:"finance.expense_treatment",value:{default_treatment:"OWNER_PAID"}});
+  await config.createVersion({...base,key:"finance.approval_thresholds",value:{thresholds:[]}});
+  await config.createVersion({key:"finance.commission",scopeType:"property",
+   scopeId:f.property.id,createdBy:f.account.id,effectiveFrom:new Date("2020-01-01"),
+   value:{rate_bps:0,basis:"GROSS_ACCOMMODATION",accrual_event:"ON_RECEIPT"},reason:"Retain the original booking owner"});
+ });
+ const serviceDate="2031-05-07";
+ const booking=await createManualReservation(f.ctx,{propertyId:f.property.id,source:"DIRECT",guestName:"Fictional confirmed chef guest",
+  guestPreferredLocale:"fr",checkIn:serviceDate,checkOut:"2031-05-10",adultCount:1,childCount:0,idempotencyKey:randomUUID()},f.deps);
+ const reservation=await withTenant(db,f.organizationId,tx=>tx.reservation.findUniqueOrThrow({where:{id:booking.reservation.id}}));
+ return fulfillNativeFixtureServiceOrder({...f,reservation,request:{...f.request,reservationId:reservation.id,serviceDate,lastServiceDate:serviceDate}},
+  admin,db,kind,{chefMenu,transfer,confirmOwnership});
 }
 
-export async function fulfillNativeFixtureServiceOrder<F extends Awaited<ReturnType<typeof nativeServiceOrderFixture>>>(f:F,admin:PrismaClient,db:PrismaClient,kind:"SUPPLIER"|"EMPLOYEE",options:{chefMenu?:ChefMenuDefinition;transfer?:TransferRequest;existing?:{orderId:string;gross:string;chefPersonId?:string}}={}){
+export async function fulfillNativeFixtureServiceOrder<F extends Awaited<ReturnType<typeof nativeServiceOrderFixture>>>(f:F,admin:PrismaClient,db:PrismaClient,kind:"SUPPLIER"|"EMPLOYEE",options:{confirmOwnership?:boolean;chefMenu?:ChefMenuDefinition;transfer?:TransferRequest;existing?:{orderId:string;gross:string;chefPersonId?:string}}={}){
  const {chefMenu,transfer,existing}=options;
  const role=await withTenant(db,f.organizationId,async tx=>{
   const keys=["service_allocation:view","service_allocation:create","service_allocation:edit","service_allocation:pay","service_allocation:void","owner:view","team_member:view","cash_collection:create","financial_transaction:create","financial_transaction:pay","financial_transaction:void"],permissions=await tx.permission.findMany({where:{organizationId:f.organizationId,key:{in:keys}}});if(permissions.length!==keys.length)throw Error("Actual native financial permissions required");
   const role=await tx.role.create({data:{organizationId:f.organizationId,key:"native_order_finance_"+randomUUID(),name:"Explicit actual native order financial grants"}});await tx.rolePermission.createMany({data:permissions.map(permission=>({organizationId:f.organizationId,roleId:role.id,permissionId:permission.id}))});await tx.roleAssignment.create({data:{organizationId:f.organizationId,roleId:role.id,userAccountId:f.account.id,personId:f.person.id,scopeType:"organization",validFrom:new Date("2020-01-01")}});
-  if(!existing){const owner=await tx.owner.create({data:{organizationId:f.organizationId,displayName:"Actual original native service order owner"}});await tx.propertyOwner.create({data:{organizationId:f.organizationId,propertyId:f.property.id,ownerId:owner.id,shareBps:10000}});}
+  if(!existing&&!options.confirmOwnership){const owner=await tx.owner.create({data:{organizationId:f.organizationId,displayName:"Actual original native service order owner"}});await tx.propertyOwner.create({data:{organizationId:f.organizationId,propertyId:f.property.id,ownerId:owner.id,shareBps:10000}});}
   const config=new ConfigRuleRepository(tx,f.organizationId);
   const current=existing?await config.resolve({key:"finance.accounting_periods",scopes:[{scopeType:"organization",scopeId:null}],asOf:new Date()}):null;
   if(!current)await config.createVersion({key:"finance.accounting_periods",scopeType:"organization",effectiveFrom:new Date("2020-01-01"),createdBy:f.account.id,value:{timezone:"UTC",allow_early_close:false,max_reopen_seconds:60},reason:"Explicit fictional native order accounting calendar"});return role;

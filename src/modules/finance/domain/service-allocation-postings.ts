@@ -2,7 +2,7 @@ import {z} from "zod";
 import {Money} from "@/platform/money/money";
 import {allocateGrossRevenueByOwnerShare,assertFinancePostingsBalanced,type FinancePostingDraft,type PropertyOwnerShare} from "./reservation-revenue";
 import {ServiceAllocationConfigurationError,type ServiceAllocationPart} from "./service-allocation";
-import type {ServiceAllocationRecipe} from "@/platform/config/service-allocation-policy";
+import {ownerChefExceptionSchema,type OwnerChefException,type ServiceAllocationRecipe} from "@/platform/config/service-allocation-policy";
 
 export type ServiceProviderCost={componentKey:string;bindingId:string;sourceKind:"SUPPLIER_INVOICE_LINE"|"EMPLOYEE_COST";costId:string;transactionId:string;partyId:string;amount:Money};
 type Source={organizationId:string;propertyId:string;reservationId:string|null;collectionId:string;taskId:string;completionEventId:string;policyRuleId:string;serviceKey:string;serviceSourceId:string;admissionId:string};
@@ -15,8 +15,35 @@ export function assertServiceProviderCosts(parts:readonly ServiceAllocationPart[
  const providerParts=parts.filter(part=>(part.beneficiary==="SUPPLIER"||part.beneficiary==="PERSON")&&part.amount.amount.gt(0));if(providerParts.length!==costs.size)denied();
  for(const part of providerParts){const cost=costs.get(part.key)??denied();if((part.beneficiary==="PERSON"?cost.sourceKind!=="EMPLOYEE_COST":cost.sourceKind!=="SUPPLIER_INVOICE_LINE")||!(cost.amount instanceof Money)||!cost.amount.equals(part.amount))denied();for(const id of[cost.bindingId,cost.costId,cost.transactionId,cost.partyId])identity.parse(id);}
 }
+/** Keep gross provider recovery inside the owner's aggregate credit. The
+ * independent employee journal already debited this owner and established
+ * the payable. The original recipe and private cost breakdown stay intact. */
+export function ownerChefJournalParts(
+  exception: OwnerChefException,
+  source: {reservationId:string|null;collectionId:string;completionEventId:string;policyRuleId:string},
+  gross: Money, parts: readonly ServiceAllocationPart[], owners: readonly PropertyOwnerShare[],
+  costs: readonly ServiceProviderCost[]
+): ServiceAllocationPart[] {
+  const {decision:d} = ownerChefExceptionSchema.parse(exception);
+  const cost = costs[0];
+  const component = (kind: ServiceAllocationPart["beneficiary"]) => parts.find(part => part.beneficiary === kind);
+  const owner = component("OWNER"), chef = component("PERSON"), company = component("COMPANY"), tax = component("TAX");
+  const matches = (actual:Money, expected:string) => actual.equals(Money.of(expected,d.currency));
+  if (d.reservationId !== source.reservationId || d.collectionId !== source.collectionId ||
+      d.completionEventId !== source.completionEventId || d.allocationRuleId !== source.policyRuleId ||
+      !matches(gross,d.gross) || owners.length !== 1 || owners[0].ownerId !== d.ownerId || owners[0].shareBps !== 10000 ||
+      costs.length !== 1 || cost.sourceKind !== "EMPLOYEE_COST" || cost.transactionId !== d.transactionId ||
+      cost.costId !== d.costId || cost.partyId !== d.personId || cost.componentKey !== d.componentKey ||
+      !matches(cost.amount,d.provider) || parts.length !== 4 || !owner || !chef || !company || !tax ||
+      chef.key !== d.componentKey || !matches(chef.amount,d.provider) || !matches(owner.amount,d.owner) ||
+      !matches(company.amount,d.company) || !matches(tax.amount,d.tax)) {
+    throw new ServiceAllocationConfigurationError("Owner cost exception does not match its original chef collection");
+  }
+  return [{...owner,amount:owner.amount.add(chef.amount)},tax,company];
+}
+
 /** Native provider recognition already credits the canonical payable. Revenue allocation must not credit that obligation twice. */
-export function serviceAllocationPostings(input:{source:Source;accounts:Accounts;gross:Money;parts:readonly ServiceAllocationPart[];owners:readonly PropertyOwnerShare[];providerCosts:readonly ServiceProviderCost[];providerTreatment:ServiceAllocationRecipe["provider_treatment"]}):FinancePostingDraft[]{
+export function serviceAllocationPostings(input:{source:Source;accounts:Accounts;gross:Money;parts:readonly ServiceAllocationPart[];owners:readonly PropertyOwnerShare[];providerCosts:readonly ServiceProviderCost[];ownerCostException?:OwnerChefException;providerTreatment:ServiceAllocationRecipe["provider_treatment"]}):FinancePostingDraft[]{
  const source=sourceSchema.parse(input.source),{accounts,gross,parts}=input;for(const id of Object.values(accounts))identity.parse(id);
  const denied=():never=>{throw new ServiceAllocationConfigurationError("Service allocation does not match its original financial sources");};
  if(input.providerTreatment!=="REVENUE_WITH_EXISTING_COMPANY_COST")denied();
@@ -25,7 +52,8 @@ export function serviceAllocationPostings(input:{source:Source;accounts:Accounts
  const dimensions={organization_id:source.organizationId,property_id:source.propertyId,...source.reservationId?{reservation_id:source.reservationId}:{},cash_collection_id:source.collectionId,task_id:source.taskId,completion_event_id:source.completionEventId,service_key:source.serviceKey,service_allocation_policy_id:source.policyRuleId,service_source_id:source.serviceSourceId,service_admission_id:source.admissionId,source:'SERVICE_ALLOCATION'};
  const postings:FinancePostingDraft[]=[{ledgerAccountId:accounts.unallocated,side:'DEBIT',amount:gross,bucket:'SERVICE_ALLOCATION',dimensions}];
  let companyRevenue=Money.zero(gross.currency);
- for(const part of parts){if(part.amount.equals(Money.zero(gross.currency)))continue;const detail={...dimensions,service_component:part.key};
+ const journalParts=input.ownerCostException===undefined ? parts : ownerChefJournalParts(input.ownerCostException,source,gross,parts,input.owners,input.providerCosts);
+ for(const part of journalParts){if(part.amount.equals(Money.zero(gross.currency)))continue;const detail={...dimensions,service_component:part.key};
   if(part.beneficiary==='OWNER'){
    if(!input.owners.length||new Set(input.owners.map(o=>o.ownerId.toLowerCase())).size!==input.owners.length)denied();for(const owner of input.owners)identity.parse(owner.ownerId);
    for(const owner of allocateGrossRevenueByOwnerShare(part.amount,[...input.owners].sort((a,b)=>a.ownerId.toLowerCase().localeCompare(b.ownerId.toLowerCase())))){if(!owner.grossAmount.equals(Money.zero(gross.currency)))postings.push({ledgerAccountId:accounts.ownerPayable,side:'CREDIT',amount:owner.grossAmount,bucket:'OWNER_SERVICES',dimensions:{...detail,owner_id:owner.ownerId.toLowerCase()}});}
