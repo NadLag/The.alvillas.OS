@@ -727,6 +727,18 @@ export class ReservationRepository {
   }
   feed(id: string) { return this.tx.reservationFeed.findFirst({ where: { organizationId: this.organizationId, id, archivedAt: null }, include: { channel: { select: { syncEndpointEncrypted: true, status: true, importEnabled: true, syncMode: true } } } }); }
 
+  latestFeedConnection(feedId: string) {
+    return this.tx.auditLog.findFirst({
+      where: { organizationId: this.organizationId, resourceType: "reservation", resourceId: feedId,
+        action: { in: ["reservation.feed.connected", "reservation.feed.updated", "reservation.feed.synced", "reservation.feed.failed"] } },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      select: { id: true, action: true, actorId: true, propertyScopeId: true, occurredAt: true, createdAt: true }
+    });
+  }
+  claimedFeedOccurrence(feedId: string, requestId: string) {
+    return this.tx.auditLog.findFirst({ where: { organizationId: this.organizationId, resourceType: "reservation",
+      resourceId: feedId, action: "reservation.feed.occurrence_claimed", requestId }, select: { id: true } });
+  }
   async claimFeed(id: string, now: Date, dueThrough?: Date) {
     const token = crypto.randomUUID();
     const result = await this.tx.reservationFeed.updateMany({ where: {

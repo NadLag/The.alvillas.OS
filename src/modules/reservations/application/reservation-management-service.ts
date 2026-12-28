@@ -1,3 +1,4 @@
+import { matchesCalendarDigest, type PreviewFeedOccurrence } from "../domain/preview-feed";
 import { propertyMinute } from "../domain/operation-task";
 import type { Prisma } from "@prisma/client";
 import { OperationRepository } from "../infrastructure/operation-repository";
@@ -291,25 +292,96 @@ export async function importReservationCsv(ctx: ReservationActorContext, input: 
   }, { timeout: 120000 });
 }
 
-export async function syncReservationFeed(ctx: ReservationActorContext, feedId: string, deps: Deps & { dueThrough?: Date } = {}) {
+// A signed occurrence may use one newly connected source. Recheck the same
+// authority and immutable connection after network I/O before applying anything.
+async function verifyFeedOccurrence(tx: TenantTransaction, ctx: ReservationActorContext,
+  occurrence: PreviewFeedOccurrence, feed: NonNullable<Awaited<ReturnType<ReservationRepository["feed"]>>>) {
+  const repository = new ReservationRepository(tx, ctx.organizationId);
+  const { organizationId, propertyId, reservationId, reservationVersion, connectionAuditId } = occurrence;
+  if (ctx.organizationId !== organizationId || feed.id !== occurrence.feedId || feed.propertyId !== propertyId ||
+      feed.createdBy !== ctx.actorId || !feed.enabled || feed.channel.status !== "ACTIVE" || !feed.channel.importEnabled ||
+      feed.channel.syncMode !== "ICAL" || !feed.channel.syncEndpointEncrypted ||
+      !matchesCalendarDigest(decryptSecret(feed.channel.syncEndpointEncrypted), occurrence.endpointSha256)) {
+    throw new ReservationAuthorizationError();
+  }
+  const connection = await repository.latestFeedConnection(feed.id);
+  if (!connection || connection.action !== "reservation.feed.connected" || connection.id !== connectionAuditId || connection.actorId !== ctx.actorId ||
+      connection.propertyScopeId !== propertyId || connection.createdAt < occurrence.releaseAt ||
+      connection.occurredAt < occurrence.releaseAt || feed.nextSyncAt < occurrence.releaseAt) {
+    throw new ReservationAuthorizationError();
+  }
+  const stay = await repository.reservation(reservationId);
+  if (!stay || stay.propertyId !== propertyId || stay.source !== feed.source || !stay.externalId ||
+      stay.status !== "CONFIRMED" || stay.version !== reservationVersion) throw new ReservationConflictError();
+  const actorAccount = await repository.feedCreator(ctx.actorId);
+  if (actorAccount?.status !== "ACTIVE" || actorAccount.personId !== ctx.personId) throw new ReservationAuthorizationError();
+  const current = { ...ctx, authContext: await authContextForAccountInTransaction(tx, organizationId, ctx.actorId) };
+  for (const actor of [ctx, current]) {
+    for (const action of ["configure", "create", "edit"] as const) {
+      allowed(actor, action, propertyId, undefined, undefined, stay.property);
+    }
+    allowed(actor, "view", propertyId, reservationId, stay.status, stay.property);
+    allowed(actor, "edit", propertyId, reservationId, stay.status, stay.property);
+  }
+  return stay;
+}
+
+export async function syncPreviewFeedOccurrence(occurrence: PreviewFeedOccurrence, deps: Deps = {}) {
+  const { organizationId, feedId, connectionAuditId } = occurrence;
+  const db = database(deps);
+  const ctx = await withTenant(db, organizationId, async tx => {
+    const repository = new ReservationRepository(tx, organizationId);
+    const feed = await repository.feed(feedId);
+    if (!feed?.createdBy || feed.propertyId !== occurrence.propertyId) throw new ReservationAuthorizationError();
+    const account = await repository.feedCreator(feed.createdBy);
+    if (!account || account.status !== "ACTIVE") throw new ReservationAuthorizationError();
+    return { organizationId, actorId: feed.createdBy, personId: account.personId,
+      authContext: await authContextForAccountInTransaction(tx, organizationId, feed.createdBy) };
+  });
+  const now = deps.now ?? new Date();
+  return syncReservationFeed(ctx, feedId, { ...deps, now, dueThrough: now, occurrence,
+    requestId: "scheduled-feed:" + connectionAuditId });
+}
+
+export async function syncReservationFeed(ctx: ReservationActorContext, feedId: string,
+  deps: Deps & { dueThrough?: Date; occurrence?: PreviewFeedOccurrence } = {}) {
   allowed(ctx, "configure"); z.uuid().parse(feedId);
   const db = database(deps), now = deps.now ?? new Date(), metadata = await meta(deps);
   const claim = await withTenant(db, ctx.organizationId, async tx => {
-    const repository = new ReservationRepository(tx, ctx.organizationId), feed = await repository.feed(feedId);
+    const repository = new ReservationRepository(tx, ctx.organizationId);
+    if (deps.occurrence) await repository.lockProperty(deps.occurrence.propertyId);
+    const feed = await repository.feed(feedId);
     if (!feed) throw new ReservationNotFoundError();
     const property = await repository.property(feed.propertyId);
     if (!property) throw new ReservationNotFoundError();
     allowed(ctx, "configure", feed.propertyId, undefined, undefined, property); allowed(ctx, "create", feed.propertyId, undefined, undefined, property); allowed(ctx, "edit", feed.propertyId, undefined, undefined, property);
     if (feed.channel.status !== "ACTIVE" || !feed.channel.importEnabled || feed.channel.syncMode !== "ICAL" || !feed.channel.syncEndpointEncrypted) return null;
+    if (deps.occurrence) {
+      if (await repository.claimedFeedOccurrence(feed.id, metadata.requestId)) return null;
+      await verifyFeedOccurrence(tx, ctx, deps.occurrence, feed);
+    }
     const policy = await repository.feedPolicy(feed.propertyId, now), token = await repository.claimFeed(feed.id, now, deps.dueThrough);
+    if (token && deps.occurrence) {
+      const { releaseAt, ...receipt } = deps.occurrence;
+      await audit(tx, ctx, metadata, "reservation.feed.occurrence_claimed", feed.propertyId, feed.id,
+        null, { ...receipt, releaseAt: releaseAt.toISOString(), dueAt: feed.nextSyncAt.toISOString() },
+        "Claim the reviewed calendar connection for one scheduled synchronization");
+    }
     return token ? { feed, token, property, policy } : null;
   });
   if (!claim) return { status: "BUSY", imported: 0, modified: 0, suspected: 0 };
   const counts = { imported: 0, modified: 0, suspected: 0 };
   let safeError = "feed_transport_failed";
   try {
-    const response = await (deps.transport ?? fetchIcalFeed)(decryptSecret(claim.feed.channel.syncEndpointEncrypted!), { etag: claim.feed.etag, lastModified: claim.feed.lastModified });
+    // The digest binds a full response. A cache validator alone cannot establish these bytes.
+    const conditional = deps.occurrence ? { etag: null, lastModified: null } :
+      { etag: claim.feed.etag, lastModified: claim.feed.lastModified };
+    const response = await (deps.transport ?? fetchIcalFeed)(decryptSecret(claim.feed.channel.syncEndpointEncrypted!), conditional);
     if (![200, 304].includes(response.status)) { safeError = `feed_http_${response.status}`; throw new Error(safeError); }
+    if (deps.occurrence && (response.status !== 200 || !matchesCalendarDigest(response.content, deps.occurrence.contentSha256))) {
+      safeError = "feed_review_mismatch";
+      throw new ReservationConflictError();
+    }
     let entries: NormalizedReservation[] = [];
     if (response.status === 200) {
       try { entries = new ICalAdapter().normalize({ content: response.content, source: claim.feed.source as NormalizedReservation["source"], timezone: claim.property.timezone }); }
@@ -322,6 +394,17 @@ export async function syncReservationFeed(ctx: ReservationActorContext, feedId: 
       const current = await repository.feed(feedId);
       if (!current || current.leaseToken !== claim.token || !current.enabled || current.archivedAt) throw new ReservationConflictError("feed_lease_changed");
       const cached = await repository.feedEntries(feedId), seen = new Set<string>();
+      if (deps.occurrence) {
+        const stay = await verifyFeedOccurrence(tx, ctx, deps.occurrence, current);
+        const entry = entries[0];
+        if (entries.length !== 1 || entry.kind !== "reservation" || entry.cancelled ||
+            entry.externalId !== stay.externalId || stay.property.timezone !== claim.property.timezone ||
+            cached.some(row => row.suppressed || row.blockId || row.reservationId !== stay.id ||
+              row.externalKey !== externalKey(entry) ||
+              (row.sequence !== null && (entry.sequence === null || row.sequence > entry.sequence)))) {
+          throw new ReservationConflictError();
+        }
+      }
       if (response.status === 200) {
         for (const entry of entries) {
           const key = externalKey(entry), prior = cached.find(row => row.externalKey === key), contentHash = normalizedHash(entry);
@@ -341,7 +424,7 @@ export async function syncReservationFeed(ctx: ReservationActorContext, feedId: 
               await repository.updateBlock(block.id, { checkIn: dateToUtc(entry.checkIn), checkOut: dateToUtc(entry.checkOut), status: entry.cancelled ? "CANCELLED" : "ACTIVE" });
               counts.modified++;
             } else {
-              const result = await ingestEntry(tx, ctx, claim.feed.propertyId, entry, `feed:${feedId}:${key}:${contentHash}`, metadata, prior?.reservationId);
+              const result = await ingestEntry(tx, ctx, claim.feed.propertyId, entry, `feed:${feedId}:${key}:${contentHash}`, metadata, deps.occurrence?.reservationId ?? prior?.reservationId);
               reservationId = result.reservationId; blockId = result.blockId; counts.imported += Number(result.created); counts.modified += Number(result.modified);
             }
           }
