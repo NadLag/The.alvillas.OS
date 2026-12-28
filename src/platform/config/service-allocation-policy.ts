@@ -1,3 +1,4 @@
+import {Money} from "@/platform/money/money";
 import {z} from "zod";
 import {configSlugSchema} from "./identifiers";
 
@@ -42,7 +43,13 @@ export const ownerChefDecisionSchema = z.strictObject({
   allocationRuleId: id, taxRuleId: id, componentKey: configSlugSchema,
   currency: z.string().regex(/^[A-Z]{3}$/u), gross: positive, provider: positive,
   owner: positive, tax: positive, company: positive
-});
+}).refine(decision => {
+  const { currency, gross, provider, owner, tax, company } = decision;
+  const components = [provider, owner, tax, company];
+  if (!/^[A-Z]{3}$/u.test(currency) || ![gross, ...components].every(value => positive.safeParse(value).success)) return false;
+  const total = components.reduce((sum, value) => sum.add(Money.of(value,currency)), Money.zero(currency));
+  return total.equals(Money.of(gross,currency));
+}, { message: "Chef credits must equal the original gross collection" });
 export const ownerChefExceptionSchema = z.strictObject({
   id, version: z.number().int().positive(), decision: ownerChefDecisionSchema
 });
