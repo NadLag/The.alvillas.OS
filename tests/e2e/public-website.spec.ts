@@ -6,6 +6,16 @@ import ar from "../../messages/ar.json" with { type: "json" };
 
 const catalogs = { en, fr, ar };
 
+function luminance(rgb: string) {
+  const channels = /^rgb\((\d+), (\d+), (\d+)\)$/u.exec(rgb);
+  if (!channels) throw new Error("Expected an opaque language link color");
+  const [red, green, blue] = channels.slice(1).map(value => {
+    const component = Number(value) / 255;
+    return component <= 0.04045 ? component / 12.92 : ((component + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
 test("the public website offers localized navigation, assessment and sign-in at mobile width", async ({ page, request }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   for (const [locale, { Website: t }] of Object.entries(catalogs)) {
@@ -26,6 +36,22 @@ test("the public website offers localized navigation, assessment and sign-in at 
     await expect(main).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(main.locator(":focus")).toHaveCount(1);
+    const languages = main.getByTestId("locale-switch");
+    await expect(languages.getByRole("link")).toHaveCount(3);
+    await expect(languages.getByRole("link").first()).toBeFocused();
+    await expect(languages.getByRole("link").first()).toHaveCSS("outline-style", "solid");
+    await expect(languages.locator('[aria-current="page"]')).toHaveAttribute("lang", locale);
+    // Axe can mark identical colors as incomplete and group links with the same palette.
+    const palette = await languages.getByRole("link").evaluateAll(links => links.map(link => {
+      const { color, backgroundColor } = getComputedStyle(link);
+      return { language: link.getAttribute("lang"), color, backgroundColor };
+    }));
+    for (const link of palette) {
+      const text = luminance(link.color);
+      const background = luminance(link.backgroundColor);
+      const contrast = (Math.max(text, background) + 0.05) / (Math.min(text, background) + 0.05);
+      expect(contrast, `${locale} page, ${link.language} link`).toBeGreaterThanOrEqual(4.5);
+    }
   }
   const t = ar.Website;
   expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);

@@ -172,8 +172,13 @@
 .legalArticle h2 { font-size: var(--font-size-xl); margin-block: var(--space-6) var(--space-3); }
 .legalArticle p { margin-block: var(--space-4); }
 .navigation .assessmentNav { color: var(--accent-active); }
-.hero :global(.locale-switch a) { color: var(--color-white); border-color: rgb(255 255 255 / 38%); }
+.hero :global(.locale-switch a) {
+  background: var(--color-ink-950);
+  color: var(--color-white);
+  border-color: rgb(255 255 255 / 38%);
+}
 .hero :global(.locale-switch a[aria-current="page"]) { background: var(--color-white); color: var(--color-ink-950); }
+.hero :global(.locale-switch a:focus-visible) { outline: 2px solid var(--color-white); outline-offset: 3px; }
 .detailList h2 { font-size: var(--font-size-xl); }
 .detailList {
   display: grid;
