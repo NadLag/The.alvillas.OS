@@ -151,6 +151,8 @@ function fieldTaskToSummary(task: FieldTaskWithRelations): FieldTaskSummary {
 
 export type ServiceOrderReservationHead={id:string;organizationId:string;propertyId:string;version:number;status:string;source:string;checkIn:Date;checkOut:Date;adultCount:number;childCount:number;archivedAt:Date|null;createdAt:Date;xmin:string;tuple:string};
 
+type ReservationTaskContext = { actorId: string; requestId: string; reason: string };
+
 export class ReservationRepository {
   constructor(
     private readonly tx: TenantTransaction,
@@ -399,18 +401,18 @@ export class ReservationRepository {
   async ensureTask(
     reservation: ReservationSummary,
     template: ReservationTaskTemplate,
-    actor: { userAccountId: string; personId: string }
+    context: ReservationTaskContext
   ): Promise<{ task: OperationTaskSummary; created: boolean }> {
-    return (await this.ensureTasks(reservation, [template], actor))[0];
+    return (await this.ensureTasks(reservation, [template], context))[0];
   }
 
   async ensureTasks(
     reservation: ReservationSummary,
     templates: ReservationTaskTemplate[],
-    actor: { userAccountId: string; personId: string }
+    context: ReservationTaskContext
   ): Promise<Array<{ task: OperationTaskSummary; created: boolean }>> {
     if (!templates.length) return [];
-    await new OperationRepository(this.tx, this.organizationId).context(actor.userAccountId, crypto.randomUUID(), "Reservation workflow generation");
+    await new OperationRepository(this.tx, this.organizationId).context(context.actorId, context.requestId, context.reason);
     const keys = templates.map(template => `${reservation.id}:${template.key}`);
     const existing = await this.tx.operationTask.findMany({
       where: { organizationId: this.organizationId, idempotencyKey: { in: keys } },
@@ -430,7 +432,7 @@ export class ReservationRepository {
         titleTranslations: taskTitleJson(template),
         checklistTemplateKey: template.checklistTemplateKey,
         idempotencyKey: `${reservation.id}:${template.key}`,
-        createdBy: actor.userAccountId
+        createdBy: context.actorId
       }))
     });
     const byKey = new Map(templates.map(template => [`${reservation.id}:${template.key}`, template]));
@@ -677,8 +679,8 @@ export class ReservationRepository {
     return this.tx.reservation.findMany({ where: { organizationId: this.organizationId, propertyId, archivedAt: null,
       checkIn: dateToUtc(entry.checkIn), checkOut: dateToUtc(entry.checkOut), status: { notIn: ["CANCELLED", "NO_SHOW"] } }, take: 30 });
   }
-  async reconcileTasks(reservationId: string, actorId: string, reason: string) {
-    await new OperationRepository(this.tx, this.organizationId).context(actorId, crypto.randomUUID(), reason);
+  async reconcileTasks(reservationId: string, { actorId, requestId, reason }: ReservationTaskContext) {
+    await new OperationRepository(this.tx, this.organizationId).context(actorId, requestId, reason);
     const changes: Array<{ id: string; before: { state: string; dueDate: Date }; after: { state: string; dueDate: Date }; reason: string }> = [];
     const reservation = await this.reservation(reservationId);
     if (!reservation) throw new Error("reservation_missing");
@@ -707,15 +709,16 @@ export class ReservationRepository {
     }
     return changes;
   }
-  async generateConfirmationTasks(reservationId: string, actorId: string, personId: string) {
+  async generateConfirmationTasks(reservationId: string, context: ReservationTaskContext) {
+    const { actorId } = context;
     const reservation = await this.reservation(reservationId);
     if (!reservation) throw new Error("reservation_missing");
     const config = await this.resolveTaskConfig({ propertyId: reservation.propertyId, asOf: reservation.confirmedAt ?? reservation.createdAt });
     if (!config) throw new Error("reservation_task_configuration_missing");
     for (const rule of [config.rule, ...(config.supportingRules ?? [])]) await this.snapshotTaskConfigRule({ reservationId, propertyId: reservation.propertyId, rule, resolvedAt: reservation.confirmedAt ?? reservation.createdAt, createdBy: actorId });
     const summary: ReservationSummary = { ...reservation, propertyName: reservation.property.name, source: reservation.source as ReservationSummary["source"], conflictCount: 0 };
-      return (await this.ensureTasks(summary, config.config.tasks, { userAccountId: actorId, personId }))
-        .filter(result => result.created).map(result => result.task);
+    return (await this.ensureTasks(summary, config.config.tasks, context))
+      .filter(result => result.created).map(result => result.task);
   }
   async feedPolicy(propertyId: string, asOf: Date) {
     const rule = await new ConfigRuleRepository(this.tx, this.organizationId).resolve({ key: reservationSyncPolicyKey, asOf, scopes: [{ scopeType: "property", scopeId: propertyId }, { scopeType: "organization", scopeId: null }] });

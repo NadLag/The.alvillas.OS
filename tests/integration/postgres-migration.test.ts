@@ -8092,6 +8092,18 @@ describe("PostgreSQL baseline", () => {
         for (const task of tasks) {
           const history = events.filter(row => row.resourceId === task.id);
           expect(history.map(row => row.action)).toEqual(actions);
+          const versions = await tx.operationTaskEvent.findMany({
+            where: { organizationId: f.organization.id, taskId: task.id },
+            orderBy: { version: "asc" }
+          });
+          expect(versions).toHaveLength(history.length);
+          for (const [index, row] of history.entries()) {
+            expect(versions[index]).toMatchObject({
+              version: index + 1, actorId: row.actorId, requestId: row.requestId, reason: row.reason,
+              after: { id: task.id, reservation_id: reservationId, property_id: f.property.id }
+            });
+            if (index) expect(versions[index].before).toEqual(versions[index - 1].after);
+          }
           expect(history[0].after).toMatchObject({ state: "PLANNED", assignedToUserAccountId: null });
           expect(history[1].before).toMatchObject({ state: "PLANNED", assignedToUserAccountId: null });
           expect(history[1].after).toMatchObject({ state: "ASSIGNED", assignedToUserAccountId: f.ctx.actorId });

@@ -164,8 +164,9 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
   if (status !== "IMPORTED") {
     if (before.status === "IMPORTED" && status === "CONFIRMED") {
       if (!authorize(ctx.authContext, "create", { type: "task", organizationId: ctx.organizationId, propertyId: before.propertyId })) throw new ReservationAuthorizationError();
-      const generated = await repository.generateConfirmationTasks(before.id, ctx.actorId, ctx.personId);
-      for (const task of generated) await audit(tx, ctx, metadata, "task.create", before.propertyId, task.id, null, task, "Confirmed imported reservation");
+      const reason = "Confirmed imported reservation";
+      const generated = await repository.generateConfirmationTasks(before.id, { actorId: ctx.actorId, requestId: metadata.requestId, reason });
+      for (const task of generated) await audit(tx, ctx, metadata, "task.create", before.propertyId, task.id, null, task, reason);
       for (const created of generated) {
         const operations = new OperationRepository(tx, ctx.organizationId), full = (await operations.task(created.id))!;
         if (authorize(ctx.authContext, "assign", taskResource(full))) {
@@ -175,7 +176,7 @@ async function appendChange(tx: TenantTransaction, ctx: ReservationActorContext,
       }
     }
     await new OperationRepository(tx, ctx.organizationId).lock('crew-schedule');
-    const taskChanges = await repository.reconcileTasks(before.id, ctx.actorId, input.reason);
+    const taskChanges = await repository.reconcileTasks(before.id, { actorId: ctx.actorId, requestId: metadata.requestId, reason: input.reason });
     for (const change of taskChanges) await audit(tx, ctx, metadata, "task.reservation_adjusted", before.propertyId, change.id, change.before, change.after, change.reason);
     for(const change of taskChanges){
       const operations=new OperationRepository(tx,ctx.organizationId),task=await operations.task(change.id);if(!task||['COMPLETED','CANCELLED','SKIPPED'].includes(task.state))continue;

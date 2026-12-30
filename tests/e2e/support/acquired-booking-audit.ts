@@ -25,7 +25,13 @@ export async function verifyAcquiredBookingAudit(db: PrismaClient, reader: Accou
       expect(matching).toMatchObject({ resourceType: expect.any(String), occurredAt: expect.any(Date), requestId: expect.any(String), after: expect.any(Object) });
       return matching;
     };
-    expect(event("crm.lead_captured", conversion.leadId).actorId).toBeNull();
+    const lead = await tx.lead.findFirstOrThrow({ where: { organizationId, id: conversion.leadId } });
+    expect(lead.channel).toBe("WEBSITE");
+    expect(events.filter(row => row.action === "crm.lead_captured" && row.resourceId === lead.id)).toHaveLength(1);
+    expect(event("crm.lead_captured", lead.id)).toMatchObject({
+      actorId: null, requestId: lead.requestId, occurredAt: lead.createdAt,
+      after: { channel: "WEBSITE", leadId: lead.id, principalId: lead.createdBy, commandHash: lead.commandHash, payloadSha256: lead.payloadSha256 }
+    });
     expect(event("crm.lead_converted", conversion.leadId).actorId).toBe(conversion.createdBy);
     expect(crm.length).toBeGreaterThan(1);
     for (const revision of crm) {

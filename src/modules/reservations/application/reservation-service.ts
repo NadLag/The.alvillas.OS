@@ -127,6 +127,8 @@ async function auditReservationCreate(
   });
 }
 
+const reservationTaskReason = "S3 reservation workflow generation";
+
 function taskCreateAuditEvent(
   ctx: ReservationActorContext,
   meta: ReservationAuditMeta,
@@ -142,7 +144,7 @@ function taskCreateAuditEvent(
     ipAddress: meta.ipAddress,
     propertyScopeId: propertyId,
     after: task,
-    reason: "S3 reservation workflow generation",
+    reason: reservationTaskReason,
     requestId: meta.requestId,
     occurredAt: new Date()
   };
@@ -260,7 +262,7 @@ export async function createManualReservationInTransaction(ctx: ReservationActor
     }
 
     const results = await repository.ensureTasks(reservation, taskConfig.config.tasks, {
-      userAccountId: ctx.actorId, personId: ctx.personId
+      actorId: ctx.actorId, requestId: meta.requestId, reason: reservationTaskReason
     });
     const operations = new OperationRepository(tx, ctx.organizationId);
     const fullTasks = new Map((await operations.scoped(results.filter(result => result.created).map(result => result.task.id)))
