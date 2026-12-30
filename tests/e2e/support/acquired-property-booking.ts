@@ -110,7 +110,34 @@ export async function verifyAcquiredPropertyBooking(db: PrismaClient, input: {
     const snapshots = await tx.reservationFinancialSnapshot.findMany({ where: { reservationId: stay.id }, orderBy: { id: "asc" } });
     expect(tasks.length).toBeGreaterThan(0);
     expect(snapshots).toHaveLength(1);
-    return { stay, tasks, snapshots };
+    const taskIds = tasks.map(task => task.id);
+    const creations = await tx.auditLog.findMany({
+      where: { organizationId, OR: [
+        { action: "reservation.create", resourceId: stay.id },
+        { action: "task.create", resourceId: { in: taskIds } }
+      ] }, orderBy: { id: "asc" }
+    });
+    const versions = await tx.operationTaskEvent.findMany({
+      where: { organizationId, taskId: { in: taskIds }, version: 1 }, orderBy: { id: "asc" }
+    });
+    expect(creations).toHaveLength(tasks.length + 1);
+    expect(versions).toHaveLength(tasks.length);
+    const bookingAudit = creations.find(row => row.resourceId === stay.id)!;
+    expect(bookingAudit).toMatchObject({ actorId: operator.actorId, propertyScopeId: input.propertyId });
+    for (const task of tasks) {
+      const audit = creations.find(row => row.resourceId === task.id)!;
+      expect(audit).toMatchObject({
+        actorId: bookingAudit.actorId, requestId: bookingAudit.requestId, propertyScopeId: input.propertyId,
+        before: null, after: { id: task.id, state: "PLANNED", reservationReference: stay.reference }
+      });
+      expect(audit.reason).toMatch(/\S/u);
+      expect(audit.occurredAt.getTime()).toBeGreaterThanOrEqual(bookingAudit.occurredAt.getTime());
+      expect(versions.find(version => version.taskId === task.id)).toMatchObject({
+        kind: "CREATED", actorId: audit.actorId, requestId: audit.requestId, reason: audit.reason,
+        before: null, after: { id: task.id, reservation_id: stay.id, property_id: input.propertyId }
+      });
+    }
+    return { stay, tasks, snapshots, creations, versions };
   });
   expect(await sync()).toEqual({ status: "SUCCESS", imported: 1, modified: 0, suspected: 0 });
   const initial = await booking();
@@ -204,6 +231,9 @@ export async function verifyAcquiredPropertyBooking(db: PrismaClient, input: {
   await verifyReports(receipt.id);
   const auditReader = await makeReader("Synthetic restricted audit reader");
   await grantFixtureRole(["audit_log:view"], "organization", auditReader);
-  await verifyAcquiredBookingAudit(db, await caller(auditReader), { ...input, expenseId, payoutId, settlementId: receipt.id });
+  await verifyAcquiredBookingAudit(db, await caller(auditReader), {
+    ...input, expenseId, payoutId, reservationId: initial.stay.id, settlementId: receipt.id,
+    coordinatorId: coordinator.id, approverId: originalOwner.id
+  });
   return { reservationId: initial.stay.id, propertyId: input.propertyId, payoutId };
 }

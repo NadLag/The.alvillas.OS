@@ -1836,7 +1836,7 @@ model OperationTaskEvent {
   reason         String?
   before         Json?
   after          Json
-  occurredAt     DateTime      @default(now()) @map("occurred_at") @db.Timestamptz(6)
+  occurredAt     DateTime      @default(dbgenerated("clock_timestamp()")) @map("occurred_at") @db.Timestamptz(6)
   organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "operation_task_event_org_fk")
   task           OperationTask @relation(fields: [organizationId, taskId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "operation_task_event_task_fk")
 

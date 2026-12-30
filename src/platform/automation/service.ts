@@ -381,14 +381,13 @@ async function perform(
     producedIds = [task.id];
   } else if (action.type === "generate_workflow") {
     const operation = new OperationRepository(repo.tx, repo.organizationId);
-    await operation.context(actor.actorId, requestId, "Automation: " + key);
+    const reason = "Automation: " + key;
     const tasks = await new ReservationRepository(
       repo.tx,
       repo.organizationId,
     ).generateConfirmationTasks(
       id(ctx, "reservation.id"),
-      actor.actorId,
-      actor.personId,
+      { actorId: actor.actorId, requestId, reason },
     );
     for (const task of tasks) {
       const full = (await operation.task(task.id))!;
@@ -399,7 +398,7 @@ async function perform(
         "task.create",
         full,
         null,
-        "Automation: " + key,
+        reason,
       );
     }
     producedIds = tasks.map((t) => t.id);

@@ -555,8 +555,7 @@ describe("automation engine on real PostgreSQL", () => {
       });
       await new ReservationRepository(tx, f.org).reconcileTasks(
         f.reservation.id,
-        f.account.id,
-        "Change the stay dates",
+        { actorId: f.account.id, requestId: randomUUID(), reason: "Change the stay dates" },
       );
     });
     expect(
@@ -575,8 +574,7 @@ describe("automation engine on real PostgreSQL", () => {
       });
       await new ReservationRepository(tx, f.org).reconcileTasks(
         f.reservation.id,
-        f.account.id,
-        "Cancel the reservation safely",
+        { actorId: f.account.id, requestId: randomUUID(), reason: "Cancel the reservation safely" },
       );
     });
     expect(
@@ -756,6 +754,20 @@ describe("automation engine on real PostgreSQL", () => {
     );
     expect(tasks).toHaveLength(11);
     expect(new Set(tasks.map((t) => t.idempotencyKey)).size).toBe(11);
+    const ids = tasks.map(task => task.id);
+    const proof = await withTenant(db, f.org, async tx => ({
+      versions: await tx.operationTaskEvent.findMany({ where: { taskId: { in: ids }, version: 1 } }),
+      audits: await tx.auditLog.findMany({ where: { resourceId: { in: ids }, action: "task.create" } })
+    }));
+    expect(proof.versions).toHaveLength(ids.length);
+    expect(proof.audits).toHaveLength(ids.length);
+    for (const id of ids) {
+      const audit = proof.audits.find(row => row.resourceId === id)!;
+      expect(audit.requestId).toMatch(/\S/u);
+      expect(proof.versions.find(row => row.taskId === id)).toMatchObject({
+        actorId: audit.actorId, requestId: audit.requestId, reason: audit.reason
+      });
+    }
     expect(tasks.find(task => task.idempotencyKey.endsWith(":checkout"))).toMatchObject({ type: "CHECKOUT_CLEANING",
       titleTranslations: { en: "Keep the configured checkout cleaning" } });
     expect(tasks.find(task => task.idempotencyKey.endsWith(":standard.checkout"))).toMatchObject({ type: "CUSTOM" });

@@ -8092,6 +8092,31 @@ describe("PostgreSQL baseline", () => {
         for (const task of tasks) {
           const history = events.filter(row => row.resourceId === task.id);
           expect(history.map(row => row.action)).toEqual(actions);
+          const versions = await tx.operationTaskEvent.findMany({
+            where: { organizationId: f.organization.id, taskId: task.id },
+            orderBy: { version: "asc" }
+          });
+          expect(versions).toHaveLength(history.length);
+          expect(versions[0].occurredAt.getTime()).toBeGreaterThanOrEqual(task.createdAt.getTime());
+          for (const [index, row] of history.entries()) {
+            expect(versions[index]).toMatchObject({
+              version: index + 1, actorId: row.actorId, requestId: row.requestId, reason: row.reason,
+              after: { id: task.id, reservation_id: reservationId, property_id: f.property.id }
+            });
+            if (index) {
+              expect(versions[index].before).toEqual(versions[index - 1].after);
+              expect(versions[index].occurredAt.getTime()).toBeGreaterThanOrEqual(versions[index - 1].occurredAt.getTime());
+            }
+          }
+          // Compare in PostgreSQL so millisecond rounding cannot hide a transaction-start timestamp.
+          const [clock] = await tx.$queryRaw<Array<{ afterCreation: boolean; ordered: boolean }>>`
+            SELECT bool_and(occurred_at >= (after->>'created_at')::timestamptz) AS "afterCreation",
+                   bool_and(occurred_at > prior) AS ordered
+            FROM (SELECT occurred_at, after, lag(occurred_at) OVER (ORDER BY version) AS prior
+                  FROM operation_task_event
+                  WHERE organization_id = ${f.organization.id}::uuid AND task_id = ${task.id}::uuid) h
+          `;
+          expect(clock).toEqual({ afterCreation: true, ordered: true });
           expect(history[0].after).toMatchObject({ state: "PLANNED", assignedToUserAccountId: null });
           expect(history[1].before).toMatchObject({ state: "PLANNED", assignedToUserAccountId: null });
           expect(history[1].after).toMatchObject({ state: "ASSIGNED", assignedToUserAccountId: f.ctx.actorId });
