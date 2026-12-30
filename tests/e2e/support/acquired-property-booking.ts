@@ -231,6 +231,9 @@ export async function verifyAcquiredPropertyBooking(db: PrismaClient, input: {
   await verifyReports(receipt.id);
   const auditReader = await makeReader("Synthetic restricted audit reader");
   await grantFixtureRole(["audit_log:view"], "organization", auditReader);
-  await verifyAcquiredBookingAudit(db, await caller(auditReader), { ...input, expenseId, payoutId, settlementId: receipt.id });
+  await verifyAcquiredBookingAudit(db, await caller(auditReader), {
+    ...input, expenseId, payoutId, reservationId: initial.stay.id, settlementId: receipt.id,
+    coordinatorId: coordinator.id, approverId: originalOwner.id
+  });
   return { reservationId: initial.stay.id, propertyId: input.propertyId, payoutId };
 }
