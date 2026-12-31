@@ -417,6 +417,15 @@ export class IdentityRepository {
     };
   }
 
+  activeSessionDevice(input: { sessionId: string; userAccountId: string; sessionVersion: number; personId: string }, now: Date) {
+    return this.tx.authSession.findFirst({
+      where: { ...this.activeSession(input, now), userAccount: {
+        organizationId: this.organizationId, status: "ACTIVE", personId: input.personId, sessionVersion: input.sessionVersion
+      } },
+      select: { deviceId: true }
+    });
+  }
+
   async signOutSession(input: { sessionId: string; userAccountId: string; sessionVersion: number }, now: Date) {
     const result = await this.tx.authSession.updateMany({
       where: this.activeSession(input, now),

@@ -45,6 +45,65 @@ describe("actual private native CRM acquisition capture",()=>{
     expect(JSON.stringify({receipt:result,audit:native.audit,event:native.event})).not.toContain(input.fields.email);
     expect(await readLead(f.ctx,{leadId:result.id},deps())).toMatchObject({id:result.id,fields:input.fields});expect(await counts(f)).toEqual({leads:1,captures:1,events:1});
   });
+  it("isolates Preview issuance, capture and recovery to the active MFA policy author and records the original decision", async () => {
+    const f = await fixture({website_notice:nativeWebsiteAssessmentNotice()}), org = f.organizationId;
+    const publicDeps = websiteDeps(org), preview = {db,env:{...publicDeps.env,VERCEL_ENV:"preview"}};
+    const identity = {organizationId:org,userAccountId:f.account.id};
+    const session = () => withTenant(admin,org,tx=>tx.authSession.create({data:{
+      ...identity,deviceId:randomUUID(),sessionVersion:f.account.sessionVersion,expiresAt:new Date(Date.now()+600000)
+    }}));
+    const current = await session();
+    const operator = {...identity,personId:f.person.id,sessionId:current.id};
+    const valid = {...preview,previewOperator:operator};
+    expect(await getWebsiteAssessmentForm("fr",valid)).toBeNull();
+    await withTenant(admin,org,async tx=>{
+      await tx.userAccount.update({where:{id:f.account.id},data:{mfaRequired:true}});
+      await tx.authCredential.create({data:{...identity,type:"TOTP",secretEncrypted:randomUUID()}});
+    });
+    const form=await getWebsiteAssessmentForm("fr",valid);
+    if (!form) throw new Error("Current Preview operator must receive the public assessment");
+    const input=nativeWebsiteAssessmentInput(form);
+    for (const previewOperator of [null,{...operator,personId:randomUUID()},{...operator,sessionId:randomUUID()},
+      {...operator,userAccountId:randomUUID()},{...operator,organizationId:randomUUID()}]) {
+      const denied={...preview,previewOperator};
+      expect(await getWebsiteAssessmentForm("fr",denied)).toBeNull();
+      await expect(captureWebsiteLead(org,input,denied)).rejects.toThrow("lead_unavailable");
+    }
+    expect(await withTenant(db,org,tx=>tx.rateLimitBucket.count())).toBe(0);
+    await new Promise(resolve=>setTimeout(resolve,1000));
+    const other=await session();
+    await expect(captureWebsiteLead(org,input,{...preview,previewOperator:{...operator,sessionId:other.id}})).rejects.toThrow("lead_validation");
+    await expect(captureWebsiteLead(org,input,publicDeps)).rejects.toThrow("lead_validation");
+    expect(await counts(f)).toEqual({leads:0,captures:0,events:0});
+    const requestId=randomUUID(), lead=await captureWebsiteLead(org,input,{...valid,requestId});
+    const audit=await withTenant(db,org,tx=>tx.auditLog.findFirstOrThrow({where:{resourceId:lead.id,action:"crm.lead_captured"}}));
+    expect(audit).toMatchObject({actorId:null,organizationId:org,requestId,deviceId:current.deviceId,before:null,
+      reason:"Property assessment requested through the verified website form", occurredAt:new Date(lead.createdAt),
+      after:{principalId:f.account.id,leadId:lead.id,channel:"WEBSITE",policyId:f.rule.id,assessment:{
+        locale:"fr",initialStage:"NEW",policyVersion:f.rule.version,noticeSha256:form.noticeSha256,
+        formIssuedAt:new Date(form.issuedAt*1000).toISOString(),authorization:"ORGANIZATION_LEAD_CREATE_AND_CONFIGURE",access:"PREVIEW_POLICY_AUTHOR"
+      }}});
+    for (const value of [current.id,form.signature,form.idempotencyKey,input.fields.email!]) expect(JSON.stringify(audit)).not.toContain(value);
+    const secondForm=await getWebsiteAssessmentForm("en",valid);
+    if (!secondForm) throw new Error("The operator is still active");
+    await new Promise(resolve=>setTimeout(resolve,1000));
+    const write=auditWriter.writeAuditEvent;
+    let revoked=false;
+    const spy=vi.spyOn(auditWriter,"writeAuditEvent").mockImplementation(async (tx,event)=>{
+      await write(tx,event);
+      if(event.action==="crm.lead_captured"){
+        await withTenant(admin,org,t=>t.authSession.update({where:{id:current.id},data:{revokedAt:new Date()}}));
+        revoked=true;
+      }
+    });
+    try {
+      await expect(captureWebsiteLead(org,nativeWebsiteAssessmentInput(secondForm),valid)).rejects.toThrow("lead_unavailable");
+    } finally { spy.mockRestore(); }
+    expect(revoked).toBe(true);
+    expect(await getWebsiteAssessmentForm("fr",valid)).toBeNull();
+    await expect(captureWebsiteLead(org,input,valid)).rejects.toThrow("lead_unavailable");
+    expect(await counts(f)).toEqual({leads:1,captures:1,events:1});
+  });
   it("denies a new public intake while the organization has no published assessment form",async()=>{
     const f=await fixture(),website=websiteDeps(f.organizationId);
     expect(await getWebsiteAssessmentForm("en",website)).toBeNull();
