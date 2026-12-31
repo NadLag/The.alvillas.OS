@@ -89,6 +89,19 @@ export async function submitPublicAssessment(page: Page, db: PrismaClient, local
   expect((await post(page,"/api/crm/leads/read",{leadId:row.id})).status).toBe(401);
   expect(await post(page,"/api/public/assessment-requests",{...input,organizationId:foreignLeadFixtureOrganizationId})).toMatchObject({status:400,body:{error:"validation"}});
   const audits=await withTenant(db,publicLeadFixtureOrganizationId,tx=>tx.auditLog.findMany({where:{resourceId:row.id,action:"crm.lead_captured"}}));expect(audits).toHaveLength(1);expect(audits[0].actorId).toBeNull();expect(JSON.stringify({first,audits})).not.toContain(input.fields.email);
+  const proof = input.websiteForm;
+  if (!proof || !input.websiteAcknowledgement) throw new Error("Original website proof and notice required");
+  expect(audits[0]).toMatchObject({
+    requestId: row.requestId, occurredAt: row.createdAt, before: null, deviceId: null,
+    reason: "Property assessment requested through the verified website form",
+    after: { leadId: row.id, principalId: row.createdBy, channel: "WEBSITE", sourceKey: input.sourceKey,
+      policyId: row.policyId, payloadSha256: row.payloadSha256, commandHash: row.commandHash,
+      assessment: { formIssuedAt: new Date(proof.issuedAt * 1000).toISOString(), locale, initialStage: "NEW",
+        authorization: "ORGANIZATION_LEAD_CREATE_AND_CONFIGURE", access: "PUBLIC",
+        noticeSha256: input.websiteAcknowledgement.noticeSha256, policyVersion: row.policyVersion } }
+  });
+  expect(row.createdAt.getTime()).toBeGreaterThan(proof.issuedAt * 1000);
+  expect(JSON.stringify(audits)).not.toContain(proof.signature);
   const foreignLeadCount = await withTenant(db, foreignLeadFixtureOrganizationId, tx => tx.lead.count({
     where: { organizationId: foreignLeadFixtureOrganizationId, commandKey: input.idempotencyKey },
   }));

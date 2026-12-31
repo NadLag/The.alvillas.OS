@@ -14,6 +14,14 @@ import {LeadAnalyticsRangeError} from "../domain/lead-analytics";
 
 const headers={"Cache-Control":"private, no-store",Vary:"Cookie, Origin"};
 const failure=(error:string,status:number)=>NextResponse.json({error},{status,headers});
+// Production intake remains anonymous. Only the server can supply a Preview operator.
+export async function websitePreviewOperator() {
+  if (process.env.VERCEL_ENV !== "preview") return null;
+  const user = (await auth())?.user;
+  if (!user?.id || !user.organizationId || !user.personId || !user.sessionId ||
+      user.sessionRevoked !== false || user.securitySetupRequired !== false) return null;
+  return { organizationId: user.organizationId, userAccountId: user.id, personId: user.personId, sessionId: user.sessionId };
+}
 async function boundary(request:NextRequest,work:(input:unknown,requestId:string)=>Promise<unknown>,options:{publicIntake:boolean;organizationId?:string;feature?:"F-CRM-01"|"F-CRM-02"|"F-CRM-03"|"F-CRM-04"|"F-CRM-07"|"F-CRM-08"}){
   const requestId=crypto.randomUUID();
   try{

@@ -10,7 +10,7 @@ const mocks=vi.hoisted(()=>({auth:vi.fn(),actor:vi.fn(),telemetry:vi.fn()}));
 vi.mock("@/platform/auth/session",()=>({auth:mocks.auth}));
 vi.mock("@/platform/authz/session-context",()=>({accountActorContextFromSession:mocks.actor}));
 vi.mock("@/platform/observability/sentry",()=>({captureException:mocks.telemetry}));
-import {leadHttp,websiteLeadHttp} from "@/modules/crm/ui/lead-http";
+import {leadHttp,websiteLeadHttp,websitePreviewOperator} from "@/modules/crm/ui/lead-http";
 
 const organizationId=randomUUID(),actorId=randomUUID(),actor={organizationId,actorId,authContext:{organizationId,userAccountId:actorId,permissions:new Set(["lead:create","lead:view"]),scopes:[{organizationId,scopeType:"organization" as const}]}},origin="http://localhost:3000";
 const input=()=>({idempotencyKey:randomUUID(),channel:"MANUAL",sourceKey:"assessment",locale:"fr",fields:{ownerContact:"Private claimant",email:"private-claim@example.test"}});
@@ -19,6 +19,23 @@ const rejectedHeaders:Record<string,string>[]=[{Origin:"https://foreign.example.
 beforeEach(()=>{vi.clearAllMocks();mocks.auth.mockResolvedValue({user:{id:actorId}});mocks.actor.mockResolvedValue(actor);mocks.telemetry.mockResolvedValue(undefined);});
 
 describe("private native lead HTTP boundaries",()=>{
+  it("requires a complete server session only on Preview and passes no contact data", async () => {
+    try {
+      vi.stubEnv("VERCEL_ENV","production");
+      expect(await websitePreviewOperator()).toBeNull();
+      expect(mocks.auth).not.toHaveBeenCalled();
+      vi.stubEnv("VERCEL_ENV","preview");
+      const user={organizationId,id:actorId,personId:randomUUID(),sessionId:randomUUID(),sessionRevoked:false,
+        securitySetupRequired:false,email:"private@example.test"};
+      for(const changes of [{id:""},{organizationId:""},{personId:""},{sessionId:""},{sessionRevoked:true},
+        {securitySetupRequired:true},{sessionRevoked:undefined},{securitySetupRequired:undefined}]){
+        mocks.auth.mockResolvedValueOnce({user:{...user,...changes}});
+        expect(await websitePreviewOperator()).toBeNull();
+      }
+      mocks.auth.mockResolvedValueOnce({user});
+      expect(await websitePreviewOperator()).toEqual({organizationId,userAccountId:actorId,personId:user.personId,sessionId:user.sessionId});
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("returns an identifying-free private work conflict through the same session and origin boundary",async()=>{const response=await leadHttp(request(),()=>Promise.reject(new LeadWorkConflictError()),"F-CRM-04");expect(response.status).toBe(409);expect(await response.json()).toEqual({error:"conflict"});expect(response.headers.get("cache-control")).toBe("private, no-store");expect(response.headers.get("vary")).toBe("Cookie, Origin");expect(mocks.telemetry).not.toHaveBeenCalled();});
   it("returns a private conflict when the reviewed profile has changed",async()=>{
     const response=await leadHttp(request(),()=>Promise.reject(new LeadProfileConflictError()),"F-CRM-03");expect(response.status).toBe(409);expect(await response.json()).toEqual({error:"conflict"});expect(response.headers.get("cache-control")).toBe("private, no-store");expect(response.headers.get("vary")).toBe("Cookie, Origin");expect(mocks.telemetry).not.toHaveBeenCalled();
