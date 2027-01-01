@@ -51,6 +51,7 @@ import { ApprovalAccessError,ApprovalConflictError } from "@/platform/approvals/
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { requestEmployeeCompensationSubmission,executeEmployeeCompensationSubmissionReference,getEmployeeCompensationSubmissionRequest,failEmployeeCompensationSubmissionReference,employeeCompensationSubmissionRequested } from "@/modules/finance/application/employee-compensation-submission-requests";
 import { provisionIntegrationRole } from "./support/database-role";
+import { transactionQueryMeter } from "./support/transaction-query-meter";
 import { employeeCompensationFixtures } from "./support/employee-compensation";
 import { getEmployeeCompensationRunDetail } from "@/modules/finance/application/employee-compensation-run-detail";
 import { listEmployeeCompensationRuns } from "@/modules/finance/application/employee-compensation-run-list";
@@ -1352,11 +1353,14 @@ it("retains actual emergency employee owner notices as separate authorized slice
   it("persists actual completed work across 500 properties with constant source query count and paginated reads",async()=>{
     const{f,contract,properties,jobs}=nativeSources;
     const scoped=new URL(url!);scoped.username="alvillas_ops_tests";scoped.password="alvillas_ops_tests";
-    const measured=new PrismaClient({datasourceUrl:scoped.toString(),log:[{emit:"event",level:"query"}]});let queryCount=0;measured.$on("query",()=>{queryCount++;});
+    const measured=new PrismaClient({datasourceUrl:scoped.toString(),log:[{emit:"event",level:"query"}]});
+    const sample=transactionQueryMeter(listener=>measured.$on("query",listener));
     try{
-      const measure=async(selected:typeof jobs)=>{await withTenant(measured,f.org,tx=>tx.$queryRaw`SELECT 1`);queryCount=0;const start=performance.now();
-        const result=await createEmployeeCompensationRun(f.ctx,{...f.input,idempotencyKey:randomUUID(),jobs:selected},{db:measured});
-        await withTenant(measured,f.org,tx=>tx.$queryRaw`SELECT 1`);return{result,queries:queryCount,durationMs:performance.now()-start};};
+      await measured.$connect();
+      // Wait for the native COMMIT log before starting the next measurement.
+      const measure=(selected:typeof jobs)=>sample(()=>createEmployeeCompensationRun(
+        f.ctx,{...f.input,idempotencyKey:randomUUID(),jobs:selected},{db:measured}
+      ));
       const one=await measure([{taskId:f.taskId,assignmentId:contract.id,confirmedAssignment:true}]),many=await measure(jobs);
       expect(one.result.total.amount).toBe("500.25");expect(many.result.total.amount).toBe("250125.00");expect(many.result.lineCount).toBe(500);
       expect(many.queries).toBe(one.queries);
@@ -1373,11 +1377,11 @@ it("retains actual emergency employee owner notices as separate authorized slice
         await rules.createVersion({key:"finance.approval_thresholds",scopeType:"organization",effectiveFrom:new Date("2020-01-01"),value:{thresholds:[]},reason:"Explicit portfolio completed-work review policy"});
       });
       const portfolio=await withTenant(db,f.org,tx=>new EmployeeCompensationRunRepository(tx,f.org).find(many.result.id));expect(portfolio).toBeTruthy();
-      queryCount=0;const costStarted=performance.now();
-      const costs=await withTenant(measured,f.org,tx=>prepareEmployeeCompensationClaimPolicy(costActor.ctx,{runId:many.result.id,costOn:f.input.fromOn,emergency:false,
-        costs:portfolio!.lines.map(line=>({runLineId:line.id,category:"staff",costCenter:null,note:"Review actual completed work across the property portfolio"}))},tx),{timeout:120000});
+      const policy=await sample(()=>withTenant(measured,f.org,tx=>prepareEmployeeCompensationClaimPolicy(costActor.ctx,{runId:many.result.id,costOn:f.input.fromOn,emergency:false,
+        costs:portfolio!.lines.map(line=>({runLineId:line.id,category:"staff",costCenter:null,note:"Review actual completed work across the property portfolio"}))},tx),{timeout:120000}));
+      const costs=policy.result;
       expect(costs.total.amount).toBe("250125.00");expect(costs.costs).toHaveLength(500);
-      const costMeasurement={actualCompletedProperties:500,actualSourceCosts:costs.costs.length,queries:queryCount,durationMs:Math.round(performance.now()-costStarted),noFinancialMovements:true};
+      const costMeasurement={actualCompletedProperties:500,actualSourceCosts:costs.costs.length,queries:policy.queries,connectionProbes:policy.connectionProbes,durationMs:Math.round(policy.elapsedMs),noFinancialMovements:true};
       if(process.env.AUT_RECORD_RUN_CAPACITY==="1")writeFileSync(".tmp/employee-claim-policy-capacity-500.json",JSON.stringify(costMeasurement,null,2),{flag:"wx"});
       console.info(JSON.stringify(costMeasurement));
       const command={runId:many.result.id,costOn:f.input.fromOn,emergency:false,idempotencyKey:randomUUID(),reason:"Submit the complete actual portfolio work through durable execution",
@@ -1393,7 +1397,9 @@ it("retains actual emergency employee owner notices as separate authorized slice
       if(process.env.AUT_RECORD_EMPLOYEE_CLAIM_CAPACITY==="1")writeFileSync(".tmp/employee-submission-capacity-500.json",JSON.stringify(durableMeasurement,null,2),{flag:"wx"});
       console.info(JSON.stringify(durableMeasurement));
       expect(await facts(f.org)).toMatchObject({runs:2,lines:501,createdAudits:2,outbox:2,journals:0,postings:0});
-      const measurement={actualCompletedProperties:500,sourceQueriesOne:one.queries,sourceQueries500:many.queries,singleMs:Math.round(one.durationMs),portfolioMs:Math.round(many.durationMs),noFinancialMovements:true};
+      const measurement={actualCompletedProperties:500,sourceQueriesOne:one.queries,sourceQueries500:many.queries,
+        connectionProbesOne:one.connectionProbes,connectionProbes500:many.connectionProbes,
+        singleMs:Math.round(one.elapsedMs),portfolioMs:Math.round(many.elapsedMs),noFinancialMovements:true};
       if(process.env.AUT_RECORD_RUN_CAPACITY==="1"){mkdirSync(".tmp",{recursive:true});writeFileSync(".tmp/employee-run-capacity-500.json",JSON.stringify(measurement,null,2),{flag:"wx"});}
       console.info(JSON.stringify(measurement));
     }finally{await measured.$disconnect();}
