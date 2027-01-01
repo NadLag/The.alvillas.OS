@@ -53,7 +53,7 @@ export async function readNativeSignatureHistory(actor: DocumentActorContext, ra
   const ctx = documentActorContext(actor), input = nativeSignatureHistoryInput.parse(raw), filter = commandFingerprint({ operation: "NATIVE_SIGNATURE_HISTORY", signatureId: input.signatureId }), before = readDocumentCursor(ctx, filter, input.cursor);
   return withTenant(deps.db, ctx.organizationId, async tx => {
     const current = await retainedContext(ctx, tx, input.signatureId, deps), rows = await current.repository.signatureEvents(current.row.id, before); if (!rows) throw new DocumentAccessError();
-    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "documents.signature.history_read", resourceType: "signature", resourceId: current.row.id,
+    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "documents.signature.history_read", reason: "Retrieve the signature history for the authorized document version.", resourceType: "signature", resourceId: current.row.id,
       after: { signatureId: current.row.id, versionId: current.row.documentVersionId, count: Math.min(rows.length, 50) }, requestId: deps.requestId ?? randomUUID(), occurredAt: current.current.archive.now });
     const providerRepository = new SignaturePreparationRepository(tx, ctx.organizationId), attempt = await providerRepository.preparationAttempt(current.row.id); let preparation = null;
     if (attempt) { const intent = await providerRepository.preparation(attempt.intentId); if (!intent || intent.signatureId !== current.row.id) throw new DocumentConflictError(); const original = originalSignaturePreparation(intent), evidence = attempt.evidence.find(row => row.kind === "PREPARED");

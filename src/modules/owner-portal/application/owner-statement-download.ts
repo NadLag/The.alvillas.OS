@@ -45,7 +45,7 @@ export async function downloadOwnerStatement(
     await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.actorId,
       action: "owner_statement.downloaded", resourceType: "owner_statement", resourceId: propertyId, propertyScopeId: propertyId,
       after: { ownerId: statement.ownerId, filename, locale, format, bytes: bytes.byteLength, sha256: createHash("sha256").update(bytes).digest("hex") },
-      requestId: deps.requestId ?? randomUUID(), occurredAt: new Date() });
+      requestId: deps.requestId ?? randomUUID() });
     if ((await repository.findOwnerPropertyAccess(actor.actorId, propertyId, true))?.ownerId !== statement.ownerId) throw new OwnerPortalNotFoundError();
   });
   return { bytes, filename };

@@ -92,6 +92,7 @@ async function referenced(tx: TenantTransaction, reference: z.infer<typeof refer
 }
 /** Both database phases finish before provider I/O; capture evidence commits independently of financial admission. */
 export async function executeExternalPaymentCaptureReference(raw: unknown, deps: Deps = {}) {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const reference = referenceSchema.parse(raw), db = deps.db ?? prisma;
   const admitted = await withTenant(db, reference.organizationId, async tx => {
     const { request, repository } = await referenced(tx, reference), saved = original(request);
@@ -99,7 +100,7 @@ export async function executeExternalPaymentCaptureReference(raw: unknown, deps:
     if (!request.attempt) {
       await prepare(actor(request), saved, tx); const attempt = await repository.attempt(request.id);
       await writeAuditEvent(tx, { organizationId: reference.organizationId, actorId: null, action: "finance.external_payment.capture_started", resourceType: "financial_transaction", resourceId: request.id,
-        after: { intentId: request.id, attemptId: attempt.id }, reason: "Retained the authorized original provider attempt before external I/O", requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: attempt.startedAt });
+        after: { intentId: request.id, attemptId: attempt.id }, reason: "Retained the authorized original provider attempt before external I/O", requestId, occurredAt: attempt.startedAt });
       await prepare(actor(request), saved, tx); await repository.flushGuards();
     }
     return { complete: null, saved, requestId: request.id };
@@ -117,11 +118,11 @@ export async function executeExternalPaymentCaptureReference(raw: unknown, deps:
     if (request.capture) { if (request.capture.paymentId !== capturedId || request.capture.capturedAt?.toISOString() !== capturedAt) throw new ExternalPaymentIntentError(); return view(request, true); }
     const evidence = { schemaVersion: 1 as const, provider: "paypal" as const, orderId: saved.input.orderId, paymentId: capturedId, amount: { amount: saved.capture.amount, currency: saved.capture.currency } }, capture = await repository.capture(request.id, evidence, capturedAt, verified.settlement);
     await writeAuditEvent(tx, { organizationId: reference.organizationId, actorId: null, action: "finance.external_payment.captured", resourceType: "financial_transaction", resourceId: request.id,
-      after: { intentId: request.id, captureId: capture.id, evidence }, reason: "Verified the original provider capture without financial admission", requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
+      after: { intentId: request.id, captureId: capture.id, evidence }, reason: "Verified the original provider capture without financial admission", requestId, occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
     await writeAuditEvent(tx, { organizationId: reference.organizationId, actorId: null, action: "finance.external_payment.capture_time_retained", resourceType: "financial_transaction", resourceId: request.id,
-      after: { intentId: request.id, captureId: capture.id, capturedAt }, reason: "Retained the original provider capture time independently of reconciliation time", requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
+      after: { intentId: request.id, captureId: capture.id, capturedAt }, reason: "Retained the original provider capture time independently of reconciliation time", requestId, occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
     if (verified.settlement) await writeAuditEvent(tx, { organizationId: reference.organizationId, actorId: null, action: "finance.external_payment.settlement_retained", resourceType: "financial_transaction", resourceId: request.id,
-      after: { intentId: request.id, captureId: capture.id, settlement: verified.settlement }, reason: "Retained actual gross, deductions and net merchant funds without guessing settlement", requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
+      after: { intentId: request.id, captureId: capture.id, settlement: verified.settlement }, reason: "Retained actual gross, deductions and net merchant funds without guessing settlement", requestId, occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
     await repository.flushGuards(); return view({ ...request, capture }, false);
   });
 }

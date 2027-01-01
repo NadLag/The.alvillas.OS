@@ -116,8 +116,7 @@ export async function updateOrganizationSettings(
       before,
       after,
       reason: "Organization settings updated",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return after;

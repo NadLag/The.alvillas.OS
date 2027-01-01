@@ -31,6 +31,20 @@ describe("actual immutable lead pipeline admissions",()=>{
   it("advances the first native stages while preserving the original capture and exact financial history",async()=>{
     const f=await fixture(),before=await original(f);for(const toStage of["CONTACTED","QUALIFIED","PROPERTY_ASSESSMENT"]as const)expect((await admitLeadStage(f.ctx,await command(f,toStage),deps())).toStage).toBe(toStage);
     const result=await history(f);expect(result.stage).toBe("PROPERTY_ASSESSMENT");expect(result.stageHistory.map(row=>row.number)).toEqual([3,2,1]);expect(await readLead(f.ctx,{leadId:f.lead.id},deps())).toMatchObject({initialStage:"NEW",stage:"PROPERTY_ASSESSMENT",fields:f.input.fields});expect(await original(f)).toEqual(before);await financial.assertPreserved(crmOrganizations);expect(await counts(f)).toEqual({stages:3,audits:3,events:3});
+    const reads = await withTenant(db, f.organizationId, tx => tx.auditLog.findMany({
+      where: { resourceId: f.lead.id, action: { in: ["crm.lead_read", "crm.lead_stage_history_read", "crm.lead_stage_reviewed"] } },
+      orderBy: { recordingOrder: "asc" }
+    }));
+    expect(reads.map(row => row.action)).toEqual([
+      ...Array.from({ length: 3 }, () => ["crm.lead_stage_history_read","crm.lead_stage_reviewed"]).flat(),
+      "crm.lead_stage_history_read","crm.lead_read"
+    ]);
+    for (const row of reads) {
+      expect(row.reason).toMatch(/\S/u);
+      expect(row.actorId).toBe(f.ctx.actorId);
+      expect(row.before).toBeNull();
+      expect(row.after).toMatchObject({ leadId: f.lead.id });
+    }
   });
   it("appends an explicit backward correction and never overwrites an original stage or reason",async()=>{
     const f=await fixture();await admitLeadStage(f.ctx,await command(f),deps());await admitLeadStage(f.ctx,await command(f,"QUALIFIED"),deps());const before=await withTenant(db,f.organizationId,tx=>tx.$queryRaw`SELECT id::text,xmin::text,md5(to_jsonb(t)::text) AS body FROM lead_stage_revision t ORDER BY number`);await admitLeadStage(f.ctx,{...await command(f,"NEW"),reason:"Explicit reviewed acquisition correction"},deps());const rows=await history(f);expect(rows.stage).toBe("NEW");expect(rows.stageHistory[0].reason).toBe("Explicit reviewed acquisition correction");expect(await withTenant(db,f.organizationId,tx=>tx.$queryRaw`SELECT id::text,xmin::text,md5(to_jsonb(t)::text) AS body FROM lead_stage_revision t WHERE number<3 ORDER BY number`)).toEqual(before);

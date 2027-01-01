@@ -25,7 +25,7 @@ type Deps={db?:TenantTransactionRunner;requestId?:string};
 
 /** A final financial approval permits posting; the posting command still requires its own grants. */
 export async function postExpense(ctx:FinanceActorContext,raw:unknown,deps:Deps={}){
-  const input=postInputSchema.parse(raw);
+  const input=postInputSchema.parse(raw),requestId=deps.requestId??crypto.randomUUID();
   if(ctx.organizationId!==ctx.authContext.organizationId||ctx.actorId!==ctx.authContext.userAccountId)throw new ExpenseAccessError();
   return withTenant(deps.db??prisma,ctx.organizationId,async tx=>{
     const expenses=new ExpenseRepository(tx,ctx.organizationId),hint=await expenses.find(input.id);
@@ -96,7 +96,7 @@ export async function postExpense(ctx:FinanceActorContext,raw:unknown,deps:Deps=
     if(original){
       if(original.state!=="POSTED"||original.version!==row.correctsExpenseVersion)throw new ExpenseConflictError();
       const reversed=await voidExpense(ctx,{id:original.id,expectedVersion:row.correctsExpenseVersion,reason:input.reason},
-        {db:{$transaction:work=>work(tx)},requestId:deps.requestId});
+        {db:{$transaction:work=>work(tx)},requestId});
       correctionReversal=reversed.reversalTransactionId;
     }
     const amount=Money.of(row.amount.toString(),row.currency),money=(value:z.infer<typeof moneySchema>)=>Money.of(value.amount,value.currency);
@@ -119,21 +119,23 @@ export async function postExpense(ctx:FinanceActorContext,raw:unknown,deps:Deps=
     const adjustment=sourcePeriod?await new AccountingPeriodAdjustmentRepository(tx,ctx.organizationId).create({expenseId:row.id,transactionId:journal.id,
       periodId:sourcePeriod.id,periodEventId:sourcePeriod.events[0].id,sourceOccurredAt,createdBy:ctx.actorId,reason:input.reason}):null;
     if((await expenses.transition(row.id,row.version,"APPROVED","POSTED",ctx.actorId,journal.id)).count!==1)throw new ExpenseConflictError();
+    // Preserve the journal effective date. The posting audit follows any original reversal.
+    const recordedAt=await finance.clock();
     await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"expense.posted",resourceType:"expense",resourceId:row.id,propertyScopeId:row.propertyId,
       before:{state:row.state,version:row.version},after:{state:"POSTED",version:row.version+1,transactionId:journal.id,submissionId:row.submission.id,amount:amount.toJSON(),
         postingDateMode:input.currentPeriod?"CURRENT_OPEN_PERIOD":"SOURCE_DATE",...(adjustment?{accountingPeriodAdjustmentId:adjustment.id}:{})},
-      reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:clock.now});
+      reason:input.reason,requestId,occurredAt:recordedAt});
     if(adjustment&&sourcePeriod)await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"finance.period.adjustment_posted",
       resourceType:"financial_transaction",resourceId:journal.id,propertyScopeId:row.propertyId,
       after:{adjustmentId:adjustment.id,expenseId:row.id,transactionId:journal.id,sourcePeriodId:sourcePeriod.id,sourcePeriodEventId:sourcePeriod.events[0].id,
         sourceOccurredAt:sourceOccurredAt.toISOString(),postedAt:postingTarget.occurredAt.toISOString(),sourceSubmissionId:row.submission.id},
-      reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:clock.now});
+      reason:input.reason,requestId,occurredAt:recordedAt});
     if(original&&correctionReversal)await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"finance.expense.correction_posted",
       resourceType:"financial_transaction",resourceId:journal.id,propertyScopeId:row.propertyId,
       after:{originalExpenseId:original.id,originalExpenseVersion:row.correctsExpenseVersion,originalTransactionId:original.transactionId,
         reversalTransactionId:correctionReversal,correctionExpenseId:row.id,transactionId:journal.id,submissionId:row.submission.id,
         originalAmount:Money.of(original.amount.toString(),original.currency).toJSON(),correctedAmount:amount.toJSON()},
-      reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:clock.now});
+      reason:input.reason,requestId,occurredAt:recordedAt});
     return{id:row.id,version:row.version+1,transactionId:journal.id,idempotent:false,...(adjustment?{accountingPeriodAdjustmentId:adjustment.id}:{})};
   });
 }

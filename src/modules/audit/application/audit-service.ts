@@ -621,8 +621,7 @@ export async function exportAuditHistoryCsv(
         rowCount: rows.length
       },
       reason: "Audit history export",
-      requestId,
-      occurredAt: new Date()
+      requestId
     });
 
     return auditHistoryCsv(await presentCurrentAuditRows(ctx,tx,repository,rows,"export"));

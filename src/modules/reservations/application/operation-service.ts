@@ -159,7 +159,6 @@ export async function operationAudit(
     after: task,
     reason,
     ...meta,
-    occurredAt: new Date(),
   };
   if (batch) batch.push(record);
   else await writeAuditEvent(repo.tx, record);

@@ -39,7 +39,7 @@ export async function savePushSubscription(actor: NotificationActor, input: unkn
     if (!await new NotificationRepository(tx, actor.organizationId).activeRecipient(actor.accountId, true)) throw new NotificationAccessError();
     const saved = await new PushRepository(tx, actor.organizationId).save(actor.accountId, sessionId, subscription, config.publicKey);
     if (saved.changed) await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.accountId, action: "notification.push.subscribe", resourceType: "notification", resourceId: saved.id,
-      before: null, after: { enabled: true }, reason: null, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: new Date() });
+      before: null, after: { enabled: true }, reason: null, requestId: deps.requestId ?? crypto.randomUUID() });
     return { id: saved.id };
   });
 }
@@ -50,7 +50,7 @@ export async function revokePushSubscription(actor: NotificationActor, input: un
     const result = await new PushRepository(tx, actor.organizationId).revoke(actor.accountId, parsed.id, parsed.reason,
       parsed.id === null ? z.string().uuid().parse(actor.sessionId) : undefined);
     if (result.count) await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.accountId, action: "notification.push.revoke", resourceType: "notification", resourceId: parsed.id ?? actor.accountId,
-      before: null, after: { revoked: result.count }, reason: parsed.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: new Date() });
+      before: null, after: { revoked: result.count }, reason: parsed.reason, requestId: deps.requestId ?? crypto.randomUUID() });
   });
 }
 export async function pushRecord(actor: NotificationActor, id: string, operation: "display" | "displayed" | "open", deps: Deps = {}) {

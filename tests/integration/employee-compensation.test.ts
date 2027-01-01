@@ -237,8 +237,15 @@ describe("canonical employee compensation sources on real PostgreSQL", () => {
     await expect(previewEmployeeCompletedWork(f.ctx, { taskId: f.taskId, assignmentId: f.contract.id, confirmedAssignment: true }, { db })).rejects.toBeInstanceOf(EmployeeCompensationSourceUnavailableError);
   });
   it("uses recorded completion time instead of the planned due date for the caller's time limit", async () => {
-    const f = await completedFixture("SELF");
-    const limited = await reader({ org: f.org, person: f.staff, account: f.staffAccount }, { conditions: { timeWindow: { startsAt: "2027-01-01", endsAt: "2027-12-31" } } });
+    const [plan] = await db.$queryRaw<{ day: string }[]>`SELECT (current_date + 7)::text AS day`;
+    const f = await completedFixture("SELF", false, undefined, plan.day);
+    const task = await withTenant(db, f.org, tx => tx.operationTask.findUniqueOrThrow({
+      where: { id: f.taskId }, select: { dueDate: true, completedAt: true }
+    }));
+    const timeWindow = { startsAt: plan.day + "T00:00:00Z", endsAt: plan.day + "T23:59:59.999Z" };
+    expect(task.dueDate).toEqual(new Date(timeWindow.startsAt));
+    expect(task.completedAt?.getTime()).toBeLessThan(Date.parse(timeWindow.startsAt));
+    const limited = await reader({ org: f.org, person: f.staff, account: f.staffAccount }, { conditions: { timeWindow } });
     await expect(previewEmployeeCompletedWork(limited.ctx, { taskId: f.taskId, assignmentId: f.contract.id, confirmedAssignment: true }, { db })).rejects.toBeInstanceOf(EmployeeCompensationAccessError);
     const foreign = await fixture();
     await expect(previewEmployeeCompletedWork(foreign.ctx, { taskId: f.taskId, assignmentId: f.contract.id, confirmedAssignment: true }, { db })).rejects.toBeInstanceOf(EmployeeCompensationAccessError);

@@ -5,8 +5,16 @@ import { listAuditHistory } from "@/modules/audit/application/audit-service";
 import type { AccountActorContext } from "@/platform/authz/session-context";
 import { withTenant } from "@/platform/db/tenant";
 
-function chronological(first: AuditLog, second: AuditLog) {
+export function chronological(first: AuditLog, second: AuditLog) {
   const label = `${first.action} before ${second.action}`;
+  if (!first.recordingOrder || !second.recordingOrder) throw Error("Missing native recording position");
+  expect(first.organizationId, label).toBe(second.organizationId);
+  for (const row of [first, second]) {
+    expect(row.recordingTransaction, label).toMatch(/^\d+$/u);
+    expect(row.requestId, label).toMatch(/\S/u);
+    expect(row.statementAt, label).toBeInstanceOf(Date);
+  }
+  expect(first.recordingOrder.lt(second.recordingOrder), label).toBe(true);
   expect(second.occurredAt.getTime(), label).toBeGreaterThanOrEqual(first.occurredAt.getTime());
   expect(second.createdAt.getTime(), label).toBeGreaterThanOrEqual(first.createdAt.getTime());
 }
@@ -43,6 +51,27 @@ export async function verifyBookingHistory(db: PrismaClient, organizationId: str
     const events = await tx.auditLog.findMany({ where: { organizationId, resourceId: { in: [
       conversion.leadId, activation.sessionId, input.reservationId, input.expenseId, input.payoutId, input.settlementId, ...taskIds
     ] } } });
+    for (const row of events) {
+      expect(row.recordingTransaction).toMatch(/^\d+$/u);
+      expect(row.statementAt).toBeInstanceOf(Date);
+      expect(row.recordingOrder).not.toBeNull();
+      expect(row.requestId.trim().length).toBeGreaterThan(0);
+    }
+    // Bind document checks to the original decision, including the post-write recheck.
+    const decisions = events.filter(row => ["crm.lead_stage_reviewed","crm.lead_stage_recorded",
+      "crm.lead_conversion_reviewed","crm.lead_converted"].includes(row.action));
+    const reads = await tx.auditLog.findMany({ where: { organizationId,
+      action: { in: ["documents.history_read","documents.signature.history_read"] },
+      requestId: { in: decisions.map(row => row.requestId) } } });
+    for (const decision of decisions) {
+      const evidence = reads.filter(row => row.requestId === decision.requestId &&
+        row.recordingTransaction === decision.recordingTransaction);
+      for (const read of evidence) {
+        if (!read.recordingOrder || !decision.recordingOrder) throw Error("Missing decision provenance");
+        if (read.recordingOrder.lt(decision.recordingOrder)) chronological(read, decision);
+        else chronological(decision, read);
+      }
+    }
     const event = (action: string, resourceId: string) => {
       const rows = events.filter(row => row.action === action && row.resourceId === resourceId);
       expect(rows, action).toHaveLength(1);

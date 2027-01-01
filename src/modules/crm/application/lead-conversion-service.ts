@@ -84,12 +84,15 @@ async function recovered(actor:AccountActorContext,tx:TenantTransaction,row:Lead
  await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_recovered",resourceType:"lead",resourceId:row.leadId,after:{leadId:row.leadId,conversionId:row.id,ownerId:row.ownerId,commandHash:row.commandHash},requestId:deps.requestId??randomUUID(),occurredAt:base.now});await readFence(actor,tx,row,base);return receipt(row,true);
 }
 export async function reviewLeadConversion(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
+ deps={...deps,requestId:deps.requestId??randomUUID()};
  const input=canonicalLeadConversionDraft(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
-  const base=await reviewed(actor,tx,input,deps);await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_reviewed",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,mode:input.target.mode,sourceFingerprint:base.sourceFingerprint,reviewFingerprint:base.reviewFingerprint,policyId:base.configured.rule.id},requestId:deps.requestId??randomUUID(),occurredAt:base.now});const fresh=await reviewed(actor,tx,input,deps);if(fresh.reviewFingerprint!==base.reviewFingerprint)throw new LeadConversionConflictError();
+  const base=await reviewed(actor,tx,input,deps);
+  await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_reviewed", reason: "Check the signed acquisition and ownership evidence before conversion.", resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,mode:input.target.mode,sourceFingerprint:base.sourceFingerprint,reviewFingerprint:base.reviewFingerprint,policyId:base.configured.rule.id},requestId:deps.requestId??randomUUID(),occurredAt:await new LeadRepository(tx,actor.organizationId).clock()});const fresh=await reviewed(actor,tx,input,deps);if(fresh.reviewFingerprint!==base.reviewFingerprint)throw new LeadConversionConflictError();
   return{...input,reviewFingerprint:base.reviewFingerprint,owner:present({...actor.authContext,visibleDataClasses:new Set(["personal"]as const)},input.target.mode==="CREATE"?"create":"view",{...ownerResource(actor.organizationId,input.target.mode==="LINK"?{id:input.target.ownerId,createdAt:base.ownerCreatedAt}:undefined),data:base.owner},{},base.now)};
  });
 }
 export async function admitLeadConversion(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
+ deps={...deps,requestId:deps.requestId??randomUUID()};
  const input=canonicalLeadConversionCommand(raw),draft=canonicalLeadConversionDraft({leadId:input.leadId,profileRevisionId:input.profileRevisionId,signedStageId:input.signedStageId,target:input.target});
  const budget=await withTenant(deps.db,actor.organizationId,async tx=>{
   const existing=await new LeadConversionRepository(tx,actor.organizationId).byNonce(input.idempotencyKey);if(existing){if(existing.createdBy!==actor.actorId||existing.leadId!==input.leadId)throw new LeadAccessError();return null;}
@@ -119,17 +122,17 @@ export async function recoverLeadConversion(actor:AccountActorContext,raw:unknow
  const input=recoverSchema.parse(raw);return withTenant(deps.db,actor.organizationId,async tx=>{const repository=new LeadConversionRepository(tx,actor.organizationId);await repository.lockCommand(input.idempotencyKey);const row=await repository.byNonce(input.idempotencyKey);return row?{recorded:true,conversion:await recovered(actor,tx,row,deps)}:{recorded:false,conversion:null};});
 }
 export async function readLeadConversion(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
- const input=readSchema.parse(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
+ const input=readSchema.parse(raw),requestId=deps.requestId??randomUUID();return withTenant(deps.db,actor.organizationId,async tx=>{
   const repository=new LeadConversionRepository(tx,actor.organizationId),base=await leadContext(actor,tx,input.leadId),row=await repository.byLead(input.leadId);
   if(!row){
-   await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_read",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,conversionId:null,ownerId:null},requestId:deps.requestId??randomUUID(),occurredAt:base.now});
+   await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_read",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,conversionId:null,ownerId:null},requestId,occurredAt:await new LeadRepository(tx,actor.organizationId).clock()});
    // Conversion leaves the signed stage intact. Check its source under the admission lock before returning absence.
    await repository.lockLead(input.leadId);
    const fresh=await leadContext(actor,tx,input.leadId);
    if(fresh.stage?.id!==base.stage?.id||fresh.profile?.id!==base.profile?.id||(fresh.assignment?.id??null)!==(base.assignment?.id??null)||await repository.byLead(input.leadId))throw new LeadConversionConflictError();
    return{conversion:null};
   }
-  await ownerRead(actor,tx,row.ownerId);const value=retained(row,deps.env);await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_read",resourceType:"lead",resourceId:row.leadId,after:{leadId:row.leadId,conversionId:row.id,ownerId:row.ownerId},requestId:deps.requestId??randomUUID(),occurredAt:base.now});const fresh=await readFence(actor,tx,row,base),reason=present({...actor.authContext,visibleDataClasses:new Set(["operational"]as const)},"view",{...fresh.resource,data:{reason:value.command.reason}},{reason:{dataClass:"personal",requiredPermission:"lead:view",mask:"omit"}},fresh.now).reason;
+  await ownerRead(actor,tx,row.ownerId);const value=retained(row,deps.env);await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_read",resourceType:"lead",resourceId:row.leadId,after:{leadId:row.leadId,conversionId:row.id,ownerId:row.ownerId},requestId,occurredAt:await new LeadRepository(tx,actor.organizationId).clock()});const fresh=await readFence(actor,tx,row,base),reason=present({...actor.authContext,visibleDataClasses:new Set(["operational"]as const)},"view",{...fresh.resource,data:{reason:value.command.reason}},{reason:{dataClass:"personal",requiredPermission:"lead:view",mask:"omit"}},fresh.now).reason;
   return{conversion:receipt(row,false),originalOwner:present({...actor.authContext,visibleDataClasses:new Set(["personal"]as const)},"view",{...ownerResource(actor.organizationId,fresh.owner),data:value.originalOwner},{},fresh.now),reason};
  });
 }

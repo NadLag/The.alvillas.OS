@@ -94,6 +94,7 @@ async function store(bytes: Uint8Array, key: string, deps: Deps) {
   } catch { throw new BankStatementStorageError(); }
 }
 export async function importBankStatement(context: FinanceActorContext, raw: unknown, bytes: Uint8Array, deps: Deps = {}) {
+  const requestId = deps.requestId ?? randomUUID();
   const ctx = capture(context), input = bankStatementImportInput.parse(raw), commandHash = commandFingerprint({ operation: "BANK_STATEMENT_IMPORT", input });
   const admitted = await withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const repository = new BankStatementRepository(tx, ctx.organizationId), locks = new FinancialTransferRepository(tx, ctx.organizationId);
@@ -108,7 +109,7 @@ export async function importBankStatement(context: FinanceActorContext, raw: unk
       fileSha256: input.fileSha256, fileSize: input.fileSize, format: input.format, encoding: prepared.policy.value.encoding, policySnapshot: json({ ...prepared.policy, input }),
       bankIdentityHash: bankStatementBankIdentity(prepared.binding), storageKey: `${ctx.organizationId}/finance/bank-statements/${id}/${input.fileSha256}`, reason });
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.bank_statement.admitted", resourceType: "bank_statement", resourceId: row.id,
-      after: { admissionId: row.id, idempotencyKey, commandHash, fileSha256: row.fileSha256, fileSize: row.fileSize, ledgerAccountId: row.ledgerAccountId, bankIdentityHash: row.bankIdentityHash }, reason, requestId: deps.requestId ?? randomUUID(), occurredAt: await new FinanceRepository(tx, ctx.organizationId).clock() });
+      after: { admissionId: row.id, idempotencyKey, commandHash, fileSha256: row.fileSha256, fileSize: row.fileSize, ledgerAccountId: row.ledgerAccountId, bankIdentityHash: row.bankIdentityHash }, reason, requestId, occurredAt: await new FinanceRepository(tx, ctx.organizationId).clock() });
     await repository.flush(); await authority(ctx, tx, row.ledgerAccountId, true);
     return { ...row, import: null };
   });
@@ -129,7 +130,7 @@ export async function importBankStatement(context: FinanceActorContext, raw: unk
     if (prepared.fingerprint !== reviewFingerprint || commandFingerprint(prepared.policy) !== commandFingerprint({ id: retained.id, version: retained.version, value: retained.value })) throw new BankStatementConflictError();
     const imported = await repository.complete(original, prepared.parsed, prepared.binding.currency, prepared.normalizedHash);
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.bank_statement.imported", resourceType: "bank_statement", resourceId: imported.id,
-      after: { importId: imported.id, admissionId: original.id, fileSha256: original.fileSha256, normalizedHash: imported.normalizedHash, rowCount: imported.rowCount, statement: imported.statement }, reason: original.reason, requestId: deps.requestId ?? randomUUID(), occurredAt: await new FinanceRepository(tx, ctx.organizationId).clock() });
+      after: { importId: imported.id, admissionId: original.id, fileSha256: original.fileSha256, normalizedHash: imported.normalizedHash, rowCount: imported.rowCount, statement: imported.statement }, reason: original.reason, requestId, occurredAt: await new FinanceRepository(tx, ctx.organizationId).clock() });
     await repository.flush(); await authority(ctx, tx, original.ledgerAccountId, true);
     return visible(ctx, original.ledgerAccountId, { state: "IMPORTED", accountId: original.ledgerAccountId, admissionId: original.id, importId: imported.id, rowCount: imported.rowCount, newRows: imported.newRows, reusedRows: imported.reusedRows });
   });

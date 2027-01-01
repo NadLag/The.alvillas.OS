@@ -563,8 +563,7 @@ export async function importAirbnbSettlementCsv(
           reconciliation: { provider: "OTA", sourceType: airbnbSettlementSourceType, sourceId: settlement.id, ...reconciliation }
         }),
         reason: "S7 Airbnb settlement CSV import",
-        requestId: meta.requestId,
-        occurredAt: new Date()
+        requestId: meta.requestId
       });
 
       await recheckPosting(await repository.clock());

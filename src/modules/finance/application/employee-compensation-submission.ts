@@ -85,6 +85,7 @@ export async function withdrawEmployeeCompensation(ctx:FinanceActorContext,raw:u
 
 /** Submission freezes actual work costs for configured review; it makes no ledger movement. */
 export async function submitEmployeeCompensation(ctx:FinanceActorContext,raw:unknown,deps:Deps={}){
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const input=employeeCompensationSubmissionInput.parse(raw),fingerprint=employeeCompensationSubmissionFingerprint(ctx.actorId,input);
   return withTenant(deps.db??prisma,ctx.organizationId,async tx=>{
     const repository=new EmployeeCompensationClaimRepository(tx,ctx.organizationId),runs=new EmployeeCompensationRunRepository(tx,ctx.organizationId),finance=new FinanceRepository(tx,ctx.organizationId);
@@ -117,11 +118,11 @@ export async function submitEmployeeCompensation(ctx:FinanceActorContext,raw:unk
       if(!await new NotificationRepository(tx,ctx.organizationId).financialApprovalAudiencesAvailable(approval.financialStages.map(stage=>({routing:notificationRoutingSchema.parse(stage.routingSnapshot),resource:approvalResource(approval,stage.ownerId,stage),recipients:stage.recipients.map(recipient=>recipient.userAccountId)}))))throw new ExpensePolicyUnavailableError("Configured employee cost review requires its current authorized audience");
     }
     await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"finance.employee_compensation.submitted",resourceType:"employee_compensation_submission",resourceId:source.id,
-      after:{submissionId:source.id,runId:run.id,claimCount:claims.length,costCount:plan.costs.length,total:plan.total},reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:await finance.clock()});
+      after:{submissionId:source.id,runId:run.id,claimCount:claims.length,costCount:plan.costs.length,total:plan.total},reason:input.reason,requestId,occurredAt:await finance.clock()});
     let noticeCount=0;const notifications=new NotificationRepository(tx,ctx.organizationId),emergencyNotices=plan.costs.flatMap(planned=>{if(!planned.postHocNotices.length)return[];const cost=byLine.get(planned.runLineId);if(!cost)throw new EmployeeCompensationRunConflictError();return[{costId:cost.id,notices:planned.postHocNotices}];});
     if(emergencyNotices.length)try{noticeCount=(await notifications.publishEmployeeCostEmergencyNotices(source.id,emergencyNotices)).count;}catch(error){if(error instanceof NotificationAudienceUnavailableError)throw new ExpensePolicyUnavailableError("Required employee owner notice is unavailable");throw error;}
     if(noticeCount)await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"finance.employee_compensation.emergency_owner_notified",resourceType:"employee_compensation_submission",resourceId:source.id,
-      after:{submissionId:source.id,noticeCount,ownerApprovalBypassed:true},reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:await finance.clock()});
+      after:{submissionId:source.id,noticeCount,ownerApprovalBypassed:true},reason:input.reason,requestId,occurredAt:await finance.clock()});
     await repository.event(source.id,"EmployeeCompensationSubmitted");await plan.recheck();await repository.flushGuards();await plan.recheck();
     if(emergencyNotices.length)try{await notifications.recheckEmployeeCostEmergencyNotices(source.id,emergencyNotices);}catch(error){if(error instanceof NotificationAudienceUnavailableError)throw new ExpensePolicyUnavailableError("Required employee owner notice audience changed");throw error;}
     const saved=await repository.find(source.id);if(!saved)throw new EmployeeCompensationRunConflictError();await recheckEmployeeSubmission(ctx,saved,tx,"edit");return receipt(saved,false);

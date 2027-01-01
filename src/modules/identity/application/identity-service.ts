@@ -692,8 +692,7 @@ export async function createPersonProfile(
           preferredLocale: person.preferredLocale
         },
         reason: "Person profile created",
-        requestId: meta.requestId,
-        occurredAt: new Date()
+        requestId: meta.requestId
       });
 
       return { id: person.id };
@@ -744,8 +743,7 @@ export async function updatePersonProfile(
           preferredLocale: update.after.preferredLocale
         },
         reason: "Person profile updated",
-        requestId: meta.requestId,
-        occurredAt: new Date()
+        requestId: meta.requestId
       });
 
       return { id: update.after.id };
@@ -772,7 +770,7 @@ export async function updateAccountEmail(ctx: IdentityActorContext, input: Updat
       const update = await new IdentityRepository(tx, ctx.organizationId).updateAccountEmail(parsed);
       if (update.changed) await writeAuditEvent(tx, {
         organizationId: ctx.organizationId, actorId: ctx.actorId, action: "identity.account.email.update", resourceType: "identity", resourceId: update.after.id,
-        ipAddress: meta.ipAddress, before: { email: update.before.email }, after: { email: update.after.email }, reason: parsed.reason, requestId: meta.requestId, occurredAt: new Date()
+        ipAddress: meta.ipAddress, before: { email: update.before.email }, after: { email: update.after.email }, reason: parsed.reason, requestId: meta.requestId
       });
       return { id: update.after.id };
     } catch (error) {
@@ -814,8 +812,7 @@ export async function updateOwnPreferredLocale(
         preferredLocale: update.after
       },
       reason: "User language preference updated",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
     await publishNotification(tx, ctx.organizationId, {
       kind: "language_updated", recipientId: ctx.actorId, targetId: ctx.actorId
@@ -852,8 +849,7 @@ export async function createCustomRole(
           permissionKeys: role.permissionKeys
         },
         reason: "Custom role created",
-        requestId: meta.requestId,
-        occurredAt: new Date()
+        requestId: meta.requestId
       });
 
       return { id: role.id };
@@ -896,8 +892,7 @@ export async function updateCustomRole(
           permissionKeys: role.permissionKeys
         },
         reason: "Custom role updated",
-        requestId: meta.requestId,
-        occurredAt: new Date()
+        requestId: meta.requestId
       });
 
       return { id: role.id };
@@ -970,8 +965,7 @@ export async function assignRoleToAccount(
             compensationRef: input.compensationRef ?? null
           },
           reason: "Scoped role assignment created",
-          requestId: meta.requestId,
-          occurredAt: new Date()
+          requestId: meta.requestId
         });
       }
 
@@ -1160,8 +1154,7 @@ export async function createInvitation(
         expiresAt
       },
       reason: "Identity invitation created",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return {
@@ -1176,6 +1169,7 @@ export async function activateInvitation(
   input: ActivationInput,
   deps: IdentityServiceDeps = {}
 ): Promise<{ userAccountId: string; ownerPortal?: true }> {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const parsed = activationInputSchema.parse(input);
   const organizationId = bootstrapOrganizationId;
   const rateLimit = await withTenant(db(deps), organizationId, (tx) => consumeRateLimit(tx, organizationId, {
@@ -1279,7 +1273,7 @@ export async function activateInvitation(
         after: { ownerId: ownerScope, representativeId, assignmentId: assignment.id, userAccountId: account.id,
           invitationId: invitation.id },
         reason: "Activated the scoped owner portal invitation",
-        requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: new Date()
+        requestId
       });
     }
 
@@ -1305,8 +1299,7 @@ export async function activateInvitation(
         phone: parsed.phone
       },
       reason: "Invitation accepted",
-      requestId: deps.requestId ?? crypto.randomUUID(),
-      occurredAt: new Date()
+      requestId
     });
 
     return { userAccountId: account.id, ...(portalRole ? { ownerPortal: true as const } : {}) };
@@ -1366,8 +1359,7 @@ export async function suspendAccount(
         sessionVersion: account.sessionVersion
       },
       reason: "Account suspended",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
   });
 }
@@ -1420,8 +1412,7 @@ export async function reactivateAccount(
         sessionVersion: account.sessionVersion
       },
       reason: "Account reactivated",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
   });
 }
@@ -1677,8 +1668,7 @@ export async function issueRecoveryCode(
         expiresAt: credential.expiresAt?.toISOString() ?? null
       },
       reason: "Recovery code issued",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
   });
 
@@ -1780,8 +1770,7 @@ export async function recoverPassword(input: RecoveryInput, deps: IdentityServic
         sessionVersionIncremented: true
       },
       reason: "Password recovered",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
   });
 }
@@ -1861,8 +1850,7 @@ export async function revokeSession(
         revokedAt: new Date().toISOString()
       },
       reason: "Session revoked",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
     await publishNotification(tx, ctx.organizationId, {
       kind: "security_session_revoked", recipientId: session.userAccountId, targetId: session.userAccountId
@@ -2087,8 +2075,7 @@ export async function startTotpEnrollment(
         expiresAt: expiresAt.toISOString()
       },
       reason: "TOTP enrollment started",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return created;
@@ -2164,8 +2151,7 @@ export async function confirmTotpEnrollment(
         firstEnrollment: confirmation.firstEnrollment, revokedSessionCount: confirmation.revokedSessionCount
       },
       reason: "TOTP enrollment confirmed",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
   });
 
@@ -2305,8 +2291,7 @@ export async function finishPasskeyRegistration(
         backedUp: credential.backedUp
       },
       reason: "Passkey registered",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
   });
 }
@@ -2460,8 +2445,7 @@ export async function verifyPasskeyAuthentication(
         challengeRecordId: challenge.id
       },
       reason: "Passkey authentication verified",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return { userAccountId: account.id, sessionVersion: account.sessionVersion };

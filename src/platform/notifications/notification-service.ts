@@ -55,7 +55,7 @@ export async function saveNotificationPreferences(actor: NotificationActor, inpu
     if (JSON.stringify(before) !== JSON.stringify(preferences)) await writeAuditEvent(tx, {
       organizationId: actor.organizationId, actorId: actor.accountId, action: "notification.preferences.update", resourceType: "notification", resourceId: actor.accountId,
       before: { inApp: before.in_app, emailSecurity: before.email.security, emailSettings: before.email, push: before.push ?? null, digest: before.digest ?? null }, after: { inApp: preferences.in_app, emailSecurity: preferences.email.security, emailSettings: preferences.email, push: preferences.push ?? null, digest: preferences.digest ?? null },
-      reason: null, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: new Date()
+      reason: null, requestId: deps.requestId ?? crypto.randomUUID()
     });
     return preferences;
   });

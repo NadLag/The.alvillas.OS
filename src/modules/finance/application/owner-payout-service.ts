@@ -111,6 +111,7 @@ export async function getOwnerPayout(ctx: FinanceActorContext, rawId: string, de
 }
 
 export async function submitOwnerPayout(ctx: FinanceActorContext, raw: unknown, deps: Deps = {}) {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const input = ownerPayoutCommandSchema.parse(raw);
   return withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const repository = new OwnerPayoutRepository(tx,ctx.organizationId), initial = await repository.find(input.id);
@@ -139,7 +140,7 @@ export async function submitOwnerPayout(ctx: FinanceActorContext, raw: unknown, 
     let state="PENDING_APPROVAL", version=row.version+1, approvalId:string|null=null;
     await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"finance.owner_payout.submitted",resourceType:"owner_payout",resourceId:row.id,
       propertyScopeId:row.propertyId,before:{version:row.version,state:row.state},after:{payoutId:row.id,version,state,policy:policy.snapshot},
-      reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:now});
+      reason:input.reason,requestId,occurredAt:now});
     if (policy.stages.length) {
       const approvals = new ApprovalRepository(tx,ctx.organizationId), approval = await approvals.createFinancial({payoutId:row.id,propertyId:row.propertyId,
         requestedBy:ctx.actorId,title:row.purpose.slice(0,160),details:row.purpose.length>=6?row.purpose:input.reason,stages:policy.stages});
@@ -151,7 +152,7 @@ export async function submitOwnerPayout(ctx: FinanceActorContext, raw: unknown, 
       if ((await repository.transition(row.id,version,"PENDING_APPROVAL","APPROVED",ctx.actorId,{approvedAt:now})).count!==1) throw new OwnerPayoutConflictError();
       await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"finance.owner_payout.approved",resourceType:"owner_payout",resourceId:row.id,
         propertyScopeId:row.propertyId,before:{version,state},after:{payoutId:row.id,version:version+1,state:"APPROVED",approvalByPolicy:true},
-        reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:now});
+        reason:input.reason,requestId,occurredAt:now});
       state="APPROVED";version++;
     }
     return {id:row.id,version,state,approvalId,idempotent:false};

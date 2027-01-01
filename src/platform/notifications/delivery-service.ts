@@ -21,7 +21,7 @@ export function canManageDeliveries(actor: NotificationActor, action: "view" | "
 function assertAccess(actor: NotificationActor, action: "view" | "edit") { if (!canManageDeliveries(actor, action)) throw new NotificationAccessError(); }
 export async function deliveryAudit(tx: TenantTransaction, organizationId: string, id: string, action: string, after: Record<string, unknown>, actorId: string | null = null, requestId = crypto.randomUUID()) {
   await writeAuditEvent(tx, { organizationId, actorId, action: `notification.delivery.${action}`, resourceType: "notification_delivery", resourceId: id,
-    before: null, after, reason: null, requestId, occurredAt: new Date() });
+    before: null, after, reason: null, requestId });
 }
 export async function deliveryPage(actor: NotificationActor, input: unknown = {}, deps: Deps = {}) {
   const parsed = deliveryPageSchema.parse(input); assertAccess(actor, "view"); const now = deps.now ?? new Date();

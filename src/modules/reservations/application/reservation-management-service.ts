@@ -44,7 +44,7 @@ function financialAllowed(ctx: ReservationActorContext, action: Action, property
   if (!authorize(ctx.authContext, action, { type: "financial_transaction", organizationId: ctx.organizationId, propertyId, reservationId, city: location?.cityId ?? location?.city, region: location?.regionId ?? location?.region, dataClass: "financial" })) throw new ReservationAuthorizationError();
 }
 function audit(tx: TenantTransaction, ctx: ReservationActorContext, metadata: ReservationAuditMeta, action: string, propertyId: string, resourceId: string, before: unknown, after: unknown, reason: string) {
-  return writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action, resourceType: action.startsWith("task.") ? "task" : "reservation", resourceId, propertyScopeId: propertyId, before, after, reason, ...metadata, occurredAt: new Date() });
+  return writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action, resourceType: action.startsWith("task.") ? "task" : "reservation", resourceId, propertyScopeId: propertyId, before, after, reason, ...metadata });
 }
 type PropertyLocation = { id: string; city: string; cityId: string | null; region: string | null; regionId: string | null };
 function visibleStates(ctx: ReservationActorContext, property: PropertyLocation) {
@@ -624,7 +624,7 @@ export async function mergeReservationGuests(ctx: ReservationActorContext, input
     const [from, to] = await Promise.all([repository.guestRecord(parsed.fromId), repository.guestRecord(parsed.toId)]);
     if (!from || !to) throw new ReservationNotFoundError();
     await repository.mergeGuests(from.id, to.id);
-    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "guest.merged", resourceType: "guest", resourceId: from.id, before: { fromId: from.id }, after: { mergedIntoId: to.id }, reason: parsed.reason, ...metadata, occurredAt: new Date() });
+    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "guest.merged", resourceType: "guest", resourceId: from.id, before: { fromId: from.id }, after: { mergedIntoId: to.id }, reason: parsed.reason, ...metadata });
   });
 }
 

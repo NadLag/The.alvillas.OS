@@ -473,6 +473,15 @@ describe("native expenses on real PostgreSQL", () => {
     await withTenant(db,f.org,async tx=>{
       expect(await tx.financialTransaction.count()).toBe(3);expect(await tx.financialTransaction.count({where:{reversesTransactionId:posted.transactionId}})).toBe(1);
       expect(await tx.auditLog.count({where:{action:"finance.expense.correction_posted"}})).toBe(1);expect(await tx.accountingPeriodAdjustment.count()).toBe(0);
+      const chain=await tx.auditLog.findMany({where:{organizationId:f.org,OR:[
+        {action:"expense.voided",resourceId:original.id},
+        {action:"expense.posted",resourceId:winner.value.id},
+        {action:"finance.expense.correction_posted",resourceId:winner.value.transactionId}
+      ]},orderBy:{recordingOrder:"asc"}});
+      expect(chain.map(row=>row.action)).toEqual(["expense.voided","expense.posted","finance.expense.correction_posted"]);
+      expect(chain[1].occurredAt.getTime()).toBeGreaterThanOrEqual(chain[0].occurredAt.getTime());
+      expect(chain[2].occurredAt.getTime()).toBeGreaterThanOrEqual(chain[1].occurredAt.getTime());
+      expect(new Set(chain.map(row=>row.requestId)).size).toBe(1);
       expect(await tx.expense.count({where:{correctsExpenseId:original.id,state:"POSTED"}})).toBe(1);
       expect(await tx.expense.count({where:{correctsExpenseId:original.id,state:"APPROVED",transactionId:null}})).toBe(1);
     });
@@ -1101,6 +1110,13 @@ describe("native expenses on real PostgreSQL", () => {
     await withTenant(db, f.org, async tx => {
       expect(await tx.expense.findFirstOrThrow()).toMatchObject({ state: "APPROVED", version: 3, transactionId: null });
       expect(await tx.auditLog.count({ where: { action: "expense.approval_stage_decided" } })).toBe(2);
+      const decisions = await tx.auditLog.findMany({where:{organizationId:f.org,actorId:owner.account.id,
+        action:{in:["expense.approval_stage_decided","expense.approved"]}},orderBy:{recordingOrder:"asc"}});
+      expect(decisions.map(row=>row.action)).toEqual(["expense.approval_stage_decided","expense.approved"]);
+      expect(decisions[0].requestId).toBe(decisions[1].requestId);
+      expect(decisions[0].recordingTransaction).toBe(decisions[1].recordingTransaction);
+      expect(decisions[0].recordingOrder!.lt(decisions[1].recordingOrder!)).toBe(true);
+      expect(decisions[0].occurredAt.getTime()).toBeLessThanOrEqual(decisions[1].occurredAt.getTime());
       expect(await tx.outboxEvent.count({ where: { type: "ExpenseOverThreshold" } })).toBe(1); expect(await tx.outboxEvent.count({ where: { type: "ApprovalDecided" } })).toBe(1);
       expect(await tx.notification.count({ where: { recipientId: operations.account.id } })).toBe(0); expect(await tx.financialTransaction.count()).toBe(0);
       const notice = await tx.notification.findFirstOrThrow({ where: { recipientId: owner.account.id, targetId: requestId } });

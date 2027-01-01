@@ -48,6 +48,7 @@ async function recheckPriorSource(ctx: FinanceActorContext, row: SupplierInvoice
 
 /** Submission freezes policy and review context; it never recognizes or pays the supplier claim. */
 export async function submitSupplierInvoice(ctx: FinanceActorContext, raw: unknown, deps: Deps = {}) {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const input = supplierInvoiceSubmissionInput.parse(raw);
   const fingerprint = createHash("sha256").update(JSON.stringify({ actorId: ctx.actorId, ...input,
     lineNotes: Object.entries(input.lineNotes).sort(([a], [b]) => a.localeCompare(b)) })).digest("hex");
@@ -91,7 +92,7 @@ export async function submitSupplierInvoice(ctx: FinanceActorContext, raw: unkno
       if ((await repository.startSubmission(row.id, row.version, source.id, ctx.actorId)).count !== 1) throw new SupplierInvoiceConflictError();
       await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.supplier_invoice.submitted", resourceType: "supplier_invoice", resourceId: row.id,
         before: { state: "DRAFT", version: row.version }, after: { state: "PENDING_APPROVAL", version: row.version + 1, revisionId: source.revisionId, submissionId: source.id },
-        reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: submittedAt });
+        reason: input.reason, requestId, occurredAt: submittedAt });
       let approvalId: string | null = null, state = "PENDING_APPROVAL", version = row.version + 1;
       if (stages.length) {
         const approvals = new ApprovalRepository(tx, ctx.organizationId), approval = await approvals.createFinancial({ invoiceSubmissionId: source.id, propertyId: null,
@@ -104,13 +105,13 @@ export async function submitSupplierInvoice(ctx: FinanceActorContext, raw: unkno
         state = "APPROVED"; version++;
         await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.supplier_invoice.approved_by_policy", resourceType: "supplier_invoice", resourceId: row.id,
           before: { state: "PENDING_APPROVAL", version: version - 1 }, after: { state, version, revisionId: source.revisionId, submissionId: source.id },
-          reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: await finance.clock() });
+          reason: input.reason, requestId, occurredAt: await finance.clock() });
       }
       if (plan.postHocNotices.length) {
         const receipt = await new NotificationRepository(tx, ctx.organizationId).publishInvoiceEmergencyNotices(source.id, plan.postHocNotices);
         await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.supplier_invoice.emergency_owner_notified", resourceType: "supplier_invoice", resourceId: row.id,
           after: { submissionId: source.id, noticeCount: receipt.count, ownerApprovalBypassed: true }, reason: input.reason,
-          requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: await finance.clock() });
+          requestId, occurredAt: await finance.clock() });
       }
       await repository.event("SupplierInvoiceSubmitted", row.id, source.id, submittedAt);
       await plan.recheckAuthorization();

@@ -122,8 +122,7 @@ async function auditReservationCreate(
     propertyScopeId: reservation.propertyId,
     after: reservation,
     reason: "S3 manual reservation",
-    requestId: meta.requestId,
-    occurredAt: new Date()
+    requestId: meta.requestId
   });
 }
 
@@ -145,8 +144,7 @@ function taskCreateAuditEvent(
     propertyScopeId: propertyId,
     after: task,
     reason: reservationTaskReason,
-    requestId: meta.requestId,
-    occurredAt: new Date()
+    requestId: meta.requestId
   };
 }
 
@@ -256,8 +254,7 @@ export async function createManualReservationInTransaction(ctx: ReservationActor
           reason: "OVERLAPPING_CONFIRMED_RESERVATION"
         },
         reason: "S3 overlap detection",
-        requestId: meta.requestId,
-        occurredAt: new Date()
+        requestId: meta.requestId
       });
     }
 
@@ -501,8 +498,7 @@ export async function completeAssignedFieldTaskInTransaction(
       completionIdempotencyKey: input.idempotencyKey
     },
     reason: input.note ?? "S4 field task completion",
-    requestId: meta.requestId,
-    occurredAt: new Date()
+    requestId: meta.requestId
   });
 
   await publishNotification(tx, ctx.organizationId, { kind: "task_completed", recipientId: ctx.actorId, targetId: completed.id }, `notification:task:${completed.id}:completed`);

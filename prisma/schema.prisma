@@ -2748,6 +2748,7 @@ model VarianceWorkflowEvent {
 }
 
 model OutboxEvent {
+  dependentAudits AuditLog[] @relation("AuditOutboxOrigin")
   guestHubServiceOrderRequest GuestHubServiceOrderRequest? @relation("GuestServiceRequestOutbox")
   issuedGuestHubLinks GuestHubLink[] @relation("GuestHubLinkOutbox")
   guestHubRevocations GuestHubLinkRevocation[] @relation("GuestHubRevocationOutbox")
@@ -2922,12 +2923,19 @@ model AuditLog {
   after           Json?
   reason          String?
   requestId       String       @map("request_id")
-  occurredAt      DateTime     @default(now()) @map("occurred_at") @db.Timestamptz(6)
-  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  occurredAt      DateTime     @default(dbgenerated("clock_timestamp()")) @map("occurred_at") @db.Timestamptz(6)
+  createdAt       DateTime     @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz(6)
+  recordingOrder  Decimal?     @map("recording_order") @db.Decimal(20, 0)
+  recordingTransaction String? @map("recording_transaction")
+  statementAt     DateTime?    @map("statement_at") @db.Timestamptz(6)
+  originOutboxId  String?      @map("origin_outbox_id") @db.Uuid
+  originOutbox    OutboxEvent? @relation("AuditOutboxOrigin", fields: [organizationId, originOutboxId], references: [organizationId, id], onDelete: Restrict, onUpdate: NoAction, map: "audit_log_outbox_origin_fk")
   organization    Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([organizationId, id], map: "audit_log_org_id_unique")
   @@index([organizationId, occurredAt], map: "audit_log_org_occurred_idx")
+  @@index([organizationId, recordingOrder], map: "audit_log_recording_idx")
+  @@index([organizationId, originOutboxId], map: "audit_log_origin_idx")
   @@index([organizationId, resourceType, resourceId], map: "audit_log_org_resource_idx")
   @@map("audit_log")
 }
@@ -7415,11 +7423,16 @@ model PersonalAuditEvent {
   after Json?
   reason String?
   requestId String @map("request_id")
-  occurredAt DateTime @map("occurred_at") @db.Timestamptz(6)
+  occurredAt DateTime @default(dbgenerated("clock_timestamp()")) @map("occurred_at") @db.Timestamptz(6)
+  createdAt DateTime? @map("created_at") @db.Timestamptz(6)
+  recordingOrder Decimal? @map("recording_order") @db.Decimal(20, 0)
+  recordingTransaction String? @map("recording_transaction")
+  statementAt DateTime? @map("statement_at") @db.Timestamptz(6)
   actor PersonalMember @relation(fields: [organizationId, householdId, actorId], references: [organizationId, householdId, accountId], onDelete: Restrict, onUpdate: NoAction, map: "personal_audit_event_actor_fk")
 
   @@id([organizationId, householdId, id])
   @@index([organizationId, householdId, occurredAt, id], map: "personal_audit_event_timeline_idx")
+  @@index([organizationId, householdId, recordingOrder], map: "personal_audit_event_recording_idx")
   @@map("personal_audit_event")
 }
 

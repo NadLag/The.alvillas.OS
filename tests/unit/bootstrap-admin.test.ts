@@ -195,6 +195,7 @@ describe("first-admin bootstrap", () => {
       scopeType: "organization"
     });
     expect(tx.auditLog.create).toHaveBeenCalledWith({
+      select: { id: true },
       data: expect.objectContaining({
         organizationId: bootstrapOrganizationId,
         action: "authorization.role_assignment.create",

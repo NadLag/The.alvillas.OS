@@ -29,6 +29,19 @@ const actor=async(f:Fixture)=>({organizationId:f.org,actorId:f.account.id,authCo
 const financial=async(f:Fixture)=>withTenant(db,f.org,async tx=>({transactions:await tx.$queryRaw`SELECT id::text,xmin::text,to_jsonb(t) body FROM financial_transaction t ORDER BY id`,postings:await tx.$queryRaw`SELECT id::text,xmin::text,to_jsonb(p) body FROM posting p ORDER BY id`,propertyExpenses:await tx.expense.count(),invoices:await tx.supplierInvoice.count()}));
 async function recurring(f:Fixture,batch_size=20,days=1){return withTenant(db,f.org,async tx=>{const start=new Date(f.on+"T00:00:00Z");start.setUTCDate(start.getUTCDate()-days+1);return new ConfigRuleRepository(tx,f.org).createVersion({key:"finance.recurring_company_expenses",scopeType:"organization",effectiveFrom:new Date("2020-01-01"),createdBy:f.account.id,reason:"Actual configured company civil recurrence",value:{source:"COMPANY_EXPENSE_PLAN",principal:"CURRENT_CONFIGURATION_AUTHOR",batch_size,expenses:[{id:randomUUID(),start_on:start.toISOString().slice(0,10),end_on:f.on,run_at:"00:00",cadence:{kind:"DAY",every:1},draft:{amount:"0.07",currency:"MAD",category:"software",costCenter:"office",purpose:"Actual company recurring software"}}]}});});}
 describe("actual independent company cost planning and recurring admission",()=>{
+ it("records each scheduled occurrence after its own company plan under the same request",async()=>{
+  const f=await fixture();await recurring(f);
+  expect((await scheduleRecurringCompanyExpenses(f.org,{db})).created).toBe(1);
+  await withTenant(db,f.org,async tx=>{
+   const occurrence=await tx.recurringCompanyExpenseOccurrence.findFirstOrThrow();
+   const rows=await tx.auditLog.findMany({where:{organizationId:f.org,resourceId:occurrence.companyExpenseId,
+    action:{in:["company_expense.created","company_expense.recurring_generated"]}},orderBy:{recordingOrder:"asc"}});
+   expect(rows.map(row=>row.action)).toEqual(["company_expense.created","company_expense.recurring_generated"]);
+   expect(rows[1].occurredAt.getTime()).toBeGreaterThanOrEqual(rows[0].occurredAt.getTime());
+   expect(rows[1].requestId).toBe(rows[0].requestId);
+   expect(rows[1].occurredAt).toEqual(occurrence.createdAt);
+  });
+ });
  it("requires actual configured categories and company calendar without fabricating financial sources",async()=>{const f=await fixture(false),ctx=await actor(f),before=await financial(f);await expect(createCompanyExpensePlan(ctx,input(f),{db})).rejects.toBeInstanceOf(CompanyExpenseConfigurationError);expect(await financial(f)).toEqual(before);expect(await withTenant(db,f.org,tx=>tx.companyExpensePlan.count())).toBe(0);});
  it("uses canonical currency minor units for company plans without creating a journal or invoice",async()=>{const f=await fixture(),ctx=await actor(f);await withTenant(db,f.org,tx=>tx.currency.upsert({where:{code:"JPY"},update:{},create:{code:"JPY",name:"Yen",minorUnit:0}}));const before=await financial(f);await expect(createCompanyExpensePlan(ctx,{...input(f),currency:"JPY",amount:"1.01"},{db})).rejects.toBeInstanceOf(CompanyExpenseConfigurationError);expect(await withTenant(db,f.org,tx=>tx.companyExpensePlan.count())).toBe(0);const created=await createCompanyExpensePlan(ctx,{...input(f),currency:"JPY",amount:"1"},{db});expect((await getCompanyExpensePlan(ctx,created.id,{db})).current).toMatchObject({currency:"JPY",amount:"1.00"});expect(await financial(f)).toEqual(before);});
  it("rejects a currency whose configured precision exceeds the canonical Money engine",async()=>{const f=await fixture(),ctx=await actor(f);await withTenant(db,f.org,tx=>tx.currency.upsert({where:{code:"BHD"},update:{},create:{code:"BHD",name:"Dinar",minorUnit:3}}));await expect(createCompanyExpensePlan(ctx,{...input(f),currency:"BHD",amount:"1.00"},{db})).rejects.toBeInstanceOf(CompanyExpenseConfigurationError);expect(await withTenant(db,f.org,tx=>tx.companyExpensePlan.count())).toBe(0);});

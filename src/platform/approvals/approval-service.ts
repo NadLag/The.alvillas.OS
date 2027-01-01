@@ -37,7 +37,7 @@ async function assertFinancialDecision(actor: NotificationActor, row: Approval, 
   return now;
 }
 async function decideFinancial(actor: NotificationActor, input: z.infer<typeof approvalDecisionSchema>, row: Approval,
-  tx: TenantTransaction, repository: ApprovalRepository, deps: Deps) {
+  tx: TenantTransaction, repository: ApprovalRepository, requestId: string) {
   const stage = row.financialStages.find(stage => stage.id === input.stageId), action = input.decision === "APPROVED" ? "approve" : "reject";
   const invoice = row.invoiceSubmission?.invoice;
   const employee=row.employeeSubmission;
@@ -66,7 +66,7 @@ async function decideFinancial(actor: NotificationActor, input: z.infer<typeof a
     resourceId, propertyScopeId: lineSource ? stage.propertyId : row.propertyId, before: { stageId: stage.id, position: stage.position, state: stage.state },
     after: { stageId: stage.id, position: stage.position, state: input.decision, amount: (document?.amount ?? stage.amount).toFixed(2),
       currency: document?.currency ?? stage.currency, ...(lineSource ? { lineId: employee ? stage.employeeCostId : stage.invoiceLineId } : {}) },
-    reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: now });
+    reason: input.reason, requestId, occurredAt: now });
   const next = input.decision === "APPROVED" ? row.financialStages.find(candidate => candidate.state === "PENDING" && candidate.position > stage.position) : undefined;
   await repository.resolveNotifications(row.id, input.decision, now);
   if (next) {
@@ -103,7 +103,7 @@ async function decideFinancial(actor: NotificationActor, input: z.infer<typeof a
     resourceType, resourceId, propertyScopeId: row.propertyId, before: { state: source.state, ...(version !== undefined ? { version } : {}) },
     after: { state, approvalId: row.id, ...(version !== undefined ? { version: version + 1 } : {}),
       ...(row.payout ? { payoutId: row.payout.id } : {}), ...(invoice ? { revisionId: invoice.currentRevisionId, submissionId: row.invoiceSubmissionId } : {}) },
-    reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: now });
+    reason: input.reason, requestId, occurredAt: now });
   await new NotificationRepository(tx, actor.organizationId).publish({ kind: "approval_decided", recipientId: row.requestedBy, targetId: row.id }, `approval:${row.id}:decided`);
   await assertFinancialDecision(actor, row, stage, action, tx, repository);
 }
@@ -215,6 +215,7 @@ export async function getApproval(actor: NotificationActor, id: string, deps: De
 }
 export async function decideApproval(actor: NotificationActor, raw: unknown, deps: Deps = {}) {
   const input = approvalDecisionSchema.parse(raw); assertActor(actor);
+  const requestId = deps.requestId ?? crypto.randomUUID();
   return withTenant(deps.db ?? prisma, actor.organizationId, async (tx) => {
     const repository = new ApprovalRepository(tx, actor.organizationId);
     const initial = await repository.find(input.id);
@@ -229,7 +230,7 @@ export async function decideApproval(actor: NotificationActor, raw: unknown, dep
     if (initial?.maintenanceEstimate) await new WorkOrderRepository(tx, actor.organizationId).lockTask(initial.maintenanceEstimate.taskId);
     const row = await repository.find(input.id, true);
     if (row?.expenseId || row?.invoiceSubmissionId || row?.employeeSubmissionId || row?.maintenanceEstimateId || row?.payoutId) {
-      return decideFinancial(actor, input, row, tx, repository, deps);
+      return decideFinancial(actor, input, row, tx, repository, requestId);
     }
     const action = input.decision === "APPROVED" ? "approve" : "reject";
     if (!row || !await new NotificationRepository(tx, actor.organizationId).activeRecipient(actor.accountId) || !row.recipients.some((recipient) => recipient.userAccountId === actor.accountId) || !authorize(actor.authContext, "view", approvalResource(row)) || !authorize(actor.authContext, action, approvalResource(row))) throw new ApprovalAccessError();
@@ -237,12 +238,12 @@ export async function decideApproval(actor: NotificationActor, raw: unknown, dep
       if (row.state === input.decision && row.decidedBy === actor.accountId && row.decisionReason === input.reason) return;
       throw new ApprovalConflictError();
     }
-    const now = new Date();
+    const now = await repository.clock();
     await repository.decide(row.id, input.decision, actor.accountId, input.reason, now);
     await repository.event("ApprovalDecided",row.id,row.propertyId);
     await repository.resolveNotifications(row.id, input.decision, now);
     await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.accountId, action: input.decision === "APPROVED" ? "approval.approved" : "approval.rejected", resourceType: "approval", resourceId: row.id,
-      propertyScopeId: row.propertyId, before: { state: row.state }, after: { state: input.decision }, reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: now });
+      propertyScopeId: row.propertyId, before: { state: row.state }, after: { state: input.decision }, reason: input.reason, requestId, occurredAt: now });
     await new NotificationRepository(tx, actor.organizationId).publish({ kind: "approval_decided", recipientId: row.requestedBy, targetId: row.id }, `approval:${row.id}:decided`);
   });
 }

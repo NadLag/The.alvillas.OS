@@ -37,7 +37,7 @@ async function authorizedItems(notifications: NotificationRepository, recipientI
 }
 async function audit(tx: TenantTransaction, organizationId: string, accountId: string, id: string, action: string, after: Record<string, unknown>) {
   await writeAuditEvent(tx, { organizationId, actorId: null, action: `notification.digest.${action}`, resourceType: "notification", resourceId: id,
-    before: null, after: { recipientId: accountId, ...after }, reason: null, requestId: crypto.randomUUID(), occurredAt: new Date() });
+    before: null, after: { recipientId: accountId, ...after }, reason: null, requestId: crypto.randomUUID() });
 }
 export async function digestSettings(actor: NotificationActor, input: unknown = {}, deps: Deps = {}) {
   assertInbox(actor, "view");

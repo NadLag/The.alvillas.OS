@@ -188,6 +188,18 @@ describe("native exact service allocation journals",()=>{
   const {f,ctx,admission,closed,at}=await closedSource(),before=await getAccountingPeriod(ctx,closed.id,undefined,{db}),financialBefore=await financial(f),input={...command(admission),currentPeriod:true};
   await expect(recognizeServiceAllocation(ctx,command(admission),{db})).rejects.toThrow();expect(await financial(f)).toEqual(financialBefore);
   const posted=await recognizeServiceAllocation(ctx,input,{db});expect(await recognizeServiceAllocation(ctx,input,{db})).toEqual({...posted,idempotent:true});
+  const proof = await withTenant(db,f.org,tx => tx.auditLog.findMany({
+    where: { organizationId: f.org, resourceId: admission.sourceId, action: { in: ["finance.period.adjustment_posted","service_allocation.recognized"] } },
+    orderBy: { recordingOrder: "asc" }
+  }));
+  const native = await withTenant(db,f.org,tx => tx.serviceAllocationPosting.findUniqueOrThrow({ where: { id: posted.postingId } }));
+  expect(proof.map(row => row.action)).toEqual(["service_allocation.recognized","finance.period.adjustment_posted"]);
+  expect(proof[0].occurredAt).toEqual(native.createdAt);
+  expect(proof[1].after).toMatchObject({serviceAllocationPostingId:native.id,transactionId:native.transactionId});
+  expect(proof[1].recordingOrder?.gt(proof[0].recordingOrder!)).toBe(true);
+  expect(proof[1].occurredAt.getTime()).toBeGreaterThanOrEqual(proof[0].occurredAt.getTime());
+  expect(proof[1].recordingTransaction).toBe(proof[0].recordingTransaction);
+  expect(proof[1].requestId).toBe(proof[0].requestId);
   await withTenant(db,f.org,async tx=>{const row=await new ServiceAllocationPostingRepository(tx,f.org).posting(posted.postingId);expect(row!.periodAdjustment).toMatchObject({serviceAllocationPostingId:posted.postingId,periodId:closed.id,sourceOccurredAt:at,transactionId:posted.transactionId});expect(row!.transaction.occurredAt.getTime()).toBeGreaterThan(at.getTime());expect(row!.transaction.postings.map(p=>p.amount.toFixed(2)).sort()).toEqual(["0.03","0.04","0.07"]);expect(await tx.auditLog.count({where:{resourceType:"service_allocation",resourceId:admission.sourceId,action:"finance.period.adjustment_posted"}})).toBe(1);});
   const after=await getAccountingPeriod(ctx,closed.id,undefined,{db});expect(after.now.getTime()).toBeGreaterThanOrEqual(before.now.getTime());expect({...after,now:before.now}).toEqual(before);await originalRows(f,financialBefore);
  });

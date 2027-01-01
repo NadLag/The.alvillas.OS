@@ -396,7 +396,7 @@ export async function readDocumentHistory(actor: DocumentActorContext, raw: unkn
     const document = documentItemSchema.parse(present({ ...ctx.authContext, visibleDataClasses: new Set<DataClass>(current.privacy) }, "view",
       { ...current.native.resource, type: "document", id: root.id, documentId: root.id, assignedUserAccountId: root.createdBy, data }, {}, current.now));
     const history={ document, versions: rows.slice(0,50).map(row => publicVersion(ctx, current, root, row)), next: rows.length>50 ? rows[49].number : null },result=input.format?documentEffectiveHistorySchema.parse({...history,observedAt:observedAt.toISOString(),effectiveVersion:effective?{id:effective.id,number:effective.number,effectiveAt:(effective.effectiveFrom??effective.createdAt).toISOString()}:null}):documentHistorySchema.parse(history);
-    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "documents.history_read", resourceType: "document", resourceId: root.id,
+    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "documents.history_read", reason: "Retrieve authorized document versions and archive evidence.", resourceType: "document", resourceId: root.id,
       after: { documentId: root.id, count: result.versions.length }, requestId: deps.requestId ?? randomUUID(), occurredAt: current.now });
     const finalRoot = await repository.document(root.id); if (!finalRoot) throw new DocumentAccessError();
     const final = await context(ctx, tx, sourceOf(finalRoot), "view", finalRoot, undefined, deps.env); if (final.fingerprint !== current.fingerprint) throw new DocumentConflictError(); return result;
@@ -440,7 +440,7 @@ export async function readDocumentTemplateDefinition(actor: DocumentActorContext
     const current = await context(ctx, tx, sourceOf(root), "export", root,undefined,deps.env);
     if (root.archivedAt || current.native.archived || row.admission.contentType !== documentTemplateMediaType || !row.admission.payloadCipher) throw new DocumentConflictError();
     const locale = z.enum(["en", "fr", "ar"]).parse(root.locale), bytes = openDocumentTemplatePayload({ ...identity(ctx, row.admission), templateKey: root.template.key, locale }, row.admission.payloadCipher, deps.env), definition = decodeDocumentTemplate(bytes);
-    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "documents.template_read_for_generation", resourceType: "document", resourceId: root.id,
+    await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "documents.template_read_for_generation", reason: "Retrieve the authorized template version for document generation.", resourceType: "document", resourceId: root.id,
       after: { documentId: root.id, versionId: row.id }, requestId: deps.requestId ?? randomUUID(), occurredAt: current.now });
     const latest = await repository.document(root.id); if (!latest) throw new DocumentAccessError();
     const final = await context(ctx, tx, sourceOf(latest), "export", latest,undefined,deps.env); if (final.fingerprint !== current.fingerprint) throw new DocumentConflictError();

@@ -134,8 +134,7 @@ export async function createRegion(
       propertyScopeId: null,
       after: region,
       reason: "Region created",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return region;
@@ -169,8 +168,7 @@ export async function createCity(
       propertyScopeId: null,
       after: city,
       reason: "City created",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return city;
@@ -212,8 +210,7 @@ export async function archiveRegion(
       before,
       after,
       reason: "Region archived",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return after;
@@ -253,8 +250,7 @@ export async function archiveCity(
       before,
       after,
       reason: "City archived",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return after;

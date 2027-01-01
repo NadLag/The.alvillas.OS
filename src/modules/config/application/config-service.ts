@@ -522,8 +522,7 @@ export async function createConfigRuleVersion(
       propertyScopeId: created.scopeType === "property" ? created.scopeId : null,
       after: created,
       reason: input.reason,
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     await recheckRecurringExpenseRuleAccess(ctx,tx,key,checks,new ConfigAuthorizationError());
@@ -575,8 +574,7 @@ export async function activateConfigRuleVersion(
       before: source,
       after: created,
       reason: input.reason,
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     await recheckRecurringExpenseRuleAccess(ctx,tx,source.key,checks,new ConfigAuthorizationError());
@@ -626,8 +624,7 @@ export async function retireConfigRuleVersion(
       before: source,
       after: created,
       reason: input.reason,
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     await recheckRecurringExpenseRuleAccess(ctx,tx,source.key,checks,new ConfigAuthorizationError());

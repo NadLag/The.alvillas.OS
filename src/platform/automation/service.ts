@@ -14,6 +14,7 @@ import {
 import { authContextForAccount } from "@/platform/authz/account-context";
 import { present } from "@/platform/authz/present";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
+import { withAuditOrigin } from "@/platform/audit/audit-origin";
 import {
   ConfigRuleRepository,
   resolveConfigCandidates,
@@ -165,7 +166,6 @@ async function audit(
     after:source?{...z.record(z.string(),z.unknown()).parse(after),inventorySource:source}:after,
     reason,
     requestId,
-    occurredAt: new Date(),
   });
 }
 async function principal(
@@ -816,6 +816,7 @@ export async function executeAutomationRun(
       (run.nextAttemptAt && run.nextAttemptAt > now)
     )
       return run.status;
+    return withAuditOrigin({ organizationId, outboxEventId: run.eventId }, async () => {
     const source = await repo.rule(run.configRuleId);
     if (!source) throw new Error("automation_rule_missing");
     const config = new ConfigRuleRepository(tx, organizationId);
@@ -955,7 +956,6 @@ export async function executeAutomationRun(
         after: { status, errorCode, attempt: number },
         reason: "Automation failed safely",
         requestId,
-        occurredAt: now,
       });
       logger.error(
         "automation execution failed",
@@ -971,6 +971,7 @@ export async function executeAutomationRun(
       });
       return status;
     }
+    });
   });
 }
 export async function replayAutomation(

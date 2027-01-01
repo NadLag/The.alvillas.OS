@@ -41,6 +41,7 @@ describe("writeAuditEvent", () => {
     await writeAuditEvent({ auditLog: { create } }, baseEvent);
 
     expect(create).toHaveBeenCalledWith({
+      select: { id: true },
       data: {
         organizationId: baseEvent.organizationId,
         actorId: baseEvent.actorId,
@@ -105,6 +106,7 @@ describe("writeAuditEvent", () => {
     );
 
     expect(create).toHaveBeenCalledWith({
+      select: { id: true },
       data: {
         organizationId: baseEvent.organizationId,
         actorId: baseEvent.actorId,
@@ -170,6 +172,7 @@ describe("writeAuditEvent", () => {
     );
 
     expect(create).toHaveBeenCalledWith({
+      select: { id: true },
       data: {
         organizationId: baseEvent.organizationId,
         actorId: baseEvent.actorId,

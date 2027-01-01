@@ -59,6 +59,7 @@ export async function nativeGuestAgreementSignatureDistributionCommand(actor:Doc
  return withTenant(deps.db,ctx.organizationId,async tx=>{await boundary.prepareAdmission(ctx,tx);const current=await nativeSignatureDistributionContext(ctx,tx,boundary.provenance.preparationId,deps.env);return nativeGuestAgreementSignatureDistributionCommandSchema.parse({preparationId:boundary.provenance.preparationId,delivery:"EMAIL",idempotencyKey:boundary.provenance.guestRequestId,reviewFingerprint:signatureDistributionReviewFingerprint(ctx,current),reason:"Guest requested the released original agreement signature email",guestAgreement:boundary.provenance});});
 }
 async function admitSignatureDistributionCommand(ctx:DocumentActorContext,command:ReturnType<typeof storedSignatureDistributionCommandSchema.parse>,deps:SignatureDistributionDependencies){
+  const requestId = deps.requestId ?? randomUUID();
   const original = { organizationId: ctx.organizationId, actorId: ctx.actorId, input: command }, canonicalRequest = JSON.stringify(original), commandHash = commandFingerprint(original);
   const replay = await withTenant(deps.db, ctx.organizationId, async tx => { const repository = new SignaturePreparationRepository(tx, ctx.organizationId); await repository.lock("nonce:" + ctx.actorId + ":" + command.idempotencyKey);
     await assertNativeGuestAgreementDistribution(ctx,tx,command,deps.nativeGuestAgreement);
@@ -78,10 +79,10 @@ async function admitSignatureDistributionCommand(ctx:DocumentActorContext,comman
     await repository.appendPreparation({ id, signatureId: current.row.id, phase: "SEND", commandKey: command.idempotencyKey, commandHash, canonicalRequest, input: documentJson(command), policySnapshot: documentJson(snapshot),
       authorizationCap: documentJson(captureAuthorizationCap(ctx.authContext)), sourceFingerprint: current.current.archive.native.fingerprint, providerScopeHash: current.providerScopeHash, reason: command.reason, requestedBy: ctx.actorId, requestedAt: now });
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: "guestAgreement"in command?null:ctx.actorId, action: "documents.signature.distribution_requested", resourceType: "signature", resourceId: id,
-      after: { signatureId: current.row.id, intentId: id, preparationId: current.preparation.id, commandHash, contractHash: current.contractHash }, reason: "Private distribution reason retained with its original native intent", requestId: deps.requestId ?? randomUUID(), occurredAt: now });
+      after: { signatureId: current.row.id, intentId: id, preparationId: current.preparation.id, commandHash, contractHash: current.contractHash }, reason: "Private distribution reason retained with its original native intent", requestId, occurredAt: now });
     await new OutboxRepository(tx, ctx.organizationId).append(signatureDistributionRequested, { intentId: id }, signatureDistributionOutboxKey(ctx.actorId, command.idempotencyKey), now);
     const final = await nativeSignatureDistributionContext(ctx, tx, command.preparationId, deps.env); if (final.fingerprint !== current.fingerprint) throw new DocumentConflictError(); const row = await repository.distribution(id); if (!row) throw new DocumentConflictError();
-    if("guestAgreement"in command){if(!deps.nativeGuestAgreement)throw new DocumentAccessError();await deps.nativeGuestAgreement.recordAdmission(ctx,tx,row,deps.requestId??randomUUID());}
+    if("guestAgreement"in command){if(!deps.nativeGuestAgreement)throw new DocumentAccessError();await deps.nativeGuestAgreement.recordAdmission(ctx,tx,row,requestId);}
     return signatureDistributionResult(ctx, tx, row, deps.env,deps.nativeGuestAgreement);
   });
 }

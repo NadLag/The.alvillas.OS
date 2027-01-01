@@ -89,7 +89,7 @@ export async function saveWhatsappGuestContact(actor: NotificationActor, input: 
     if (!reservation || !output.some((option) => option.kind === "guest") || !authorize(actor.authContext, "edit", resource) || !authorize(actor.authContext, "edit", { ...resource, type: "guest" })) throw new NotificationAccessError();
     await new WhatsappRepository(tx, actor.organizationId).saveGuestContact(reservation.id, request.phone ?? null, request.locale);
     await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.accountId, action: "reservation.guest_contact.updated", resourceType: "reservation", resourceId: reservation.id,
-      propertyScopeId: resource.propertyId ?? null, before: { phone: reservation.guestPhone, locale: reservation.guestPreferredLocale }, after: { phone: request.phone ?? null, locale: request.locale }, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: new Date() });
+      propertyScopeId: resource.propertyId ?? null, before: { phone: reservation.guestPhone, locale: reservation.guestPreferredLocale }, after: { phone: request.phone ?? null, locale: request.locale }, requestId: deps.requestId ?? crypto.randomUUID() });
   });
 }
 
@@ -113,7 +113,7 @@ export async function prepareWhatsapp(actor: NotificationActor, input: unknown, 
     if (event === "opened" && deps.fingerprint !== fingerprint) throw new NotificationAccessError();
     await writeAuditEvent(tx, { organizationId: actor.organizationId, actorId: actor.accountId, action: `notification.whatsapp.${event}`, resourceType: resource.type, resourceId: resource.id ?? null,
       propertyScopeId: resource.propertyId ?? null, after: { sourceType: request.source.type, sourceId: request.source.id, recipientKind: recipient.kind, recipientId: recipient.id, locale },
-      requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: new Date() });
+      requestId: deps.requestId ?? crypto.randomUUID() });
     return { phone, message, locale, url, fingerprint };
   });
 }

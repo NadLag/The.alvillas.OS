@@ -11,5 +11,7 @@ export type AuditEvent = {
   after?: unknown;
   reason?: string | null;
   requestId: string;
-  occurredAt: Date;
+  // Only supply a timestamp when a native source already owns the event time.
+  // Otherwise the database observes this action at insertion.
+  occurredAt?: Date;
 };

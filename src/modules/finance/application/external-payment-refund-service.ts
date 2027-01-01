@@ -44,6 +44,7 @@ async function prepare(ctx: FinanceActorContext, saved: ReturnType<typeof retain
   return { repository, prepared, capture, providerIntent: paymentRefundIntent({ captureId: capture.paymentId, requestId: saved.idempotencyKey, amount: saved.input.refund.amount, currency: saved.input.refund.currency }) };
 }
 export async function requestExternalPaymentRefund(inputContext: FinanceActorContext, raw: unknown, deps: Deps = {}) {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const ctx = externalPaymentContext(inputContext), saved = retainExternalPaymentRefund(raw, ctx.organizationId, ctx.actorId);
   return withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const native = new GuestDepositRepository(tx, ctx.organizationId), repository = new ExternalPaymentRefundRepository(tx, ctx.organizationId);
@@ -55,9 +56,9 @@ export async function requestExternalPaymentRefund(inputContext: FinanceActorCon
     const before = await prepare(ctx, saved, tx); if (before.prepared.fingerprint !== saved.input.refund.reviewFingerprint) throw new ExternalPaymentRefundError();
     const request = await repository.create(saved, captureAuthorizationCap(ctx.authContext));
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.external_payment.refund_requested", resourceType: "financial_transaction", resourceId: request.id,
-      after: { intentId: request.id, captureId: request.captureId, depositId: request.depositId, requestFingerprint: saved.fingerprint, amount: before.prepared.amount.toJSON() }, reason: saved.input.refund.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: request.requestedAt });
+      after: { intentId: request.id, captureId: request.captureId, depositId: request.depositId, requestFingerprint: saved.fingerprint, amount: before.prepared.amount.toJSON() }, reason: saved.input.refund.reason, requestId, occurredAt: request.requestedAt });
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.external_payment.refund_review_retained", resourceType: "financial_transaction", resourceId: request.id,
-      after: { intentId: request.id, reviewFingerprint: saved.input.refund.reviewFingerprint, policy: before.prepared.policy }, reason: saved.input.refund.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: request.requestedAt });
+      after: { intentId: request.id, reviewFingerprint: saved.input.refund.reviewFingerprint, policy: before.prepared.policy }, reason: saved.input.refund.reason, requestId, occurredAt: request.requestedAt });
     const outbox = new OutboxRepository(tx, ctx.organizationId); await outbox.append(externalPaymentRefundRequested, { intentId: request.id }, key(request.id), request.requestedAt); await outbox.requestDispatch("external-payment-refund:" + request.id + ":dispatch");
     await prepare(ctx, saved, tx, true); await repository.flushGuards(); return view(request, false);
   });
@@ -71,6 +72,7 @@ async function referenced(tx: TenantTransaction, reference: z.infer<typeof refer
   return { repository, request: (await repository.find(request.id))!, payload: payload.data };
 }
 export async function executeExternalPaymentRefundReference(raw: unknown, deps: Deps = {}) {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const reference = referenceSchema.parse(raw), db = deps.db ?? prisma, start = await withTenant(db, reference.organizationId, async tx => {
     const { repository, request, payload } = await referenced(tx, reference), saved = retained(request), providerIntent = paymentRefundIntent({ captureId: request.capture.paymentId, requestId: request.idempotencyKey, amount: request.amount.toString(), currency: request.currency });
     if (await repository.cancellation(request.id)) return { request, providerIntent, post: false, lookup: null, cancelled: true };
@@ -83,7 +85,7 @@ export async function executeExternalPaymentRefundReference(raw: unknown, deps: 
     await prepare(originalActor(request), saved, tx, true);
     const attempt = await repository.attempt(request.id);
     await writeAuditEvent(tx, { organizationId: reference.organizationId, actorId: null, action: "finance.external_payment.refund_started", resourceType: "financial_transaction", resourceId: request.id,
-      after: { intentId: request.id, attemptId: attempt.id }, reason: "Committed the original reserved refund attempt before its single provider POST", requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: attempt.startedAt });
+      after: { intentId: request.id, attemptId: attempt.id }, reason: "Committed the original reserved refund attempt before its single provider POST", requestId, occurredAt: attempt.startedAt });
     await prepare(originalActor(request), saved, tx, true); await repository.flushGuards();
     return { request, providerIntent, post: true, lookup: null };
   });
@@ -94,11 +96,11 @@ export async function executeExternalPaymentRefundReference(raw: unknown, deps: 
     const { repository, request } = await referenced(tx, reference); if (request.id !== start.request.id || retained(request).fingerprint !== retained(start.request).fingerprint) throw new ExternalPaymentRefundError();
     const retainedEvidence = await repository.observe(request, evidence);
     if (!retainedEvidence.idempotent) await writeAuditEvent(tx, { organizationId: reference.organizationId, actorId: null, action: "finance.external_payment.refund_observed", resourceType: "financial_transaction", resourceId: request.id,
-      after: { intentId: request.id, identityId: retainedEvidence.identity.id, evidenceId: retainedEvidence.observation.id, evidence }, reason: "Retained independently verified original provider refund without financial admission", requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
+      after: { intentId: request.id, identityId: retainedEvidence.identity.id, evidenceId: retainedEvidence.observation.id, evidence }, reason: "Retained independently verified original provider refund without financial admission", requestId, occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
     if (settlement) {
       const retainedSettlement = await repository.retainSettlement(retainedEvidence.observation.id, settlement);
       if (!retainedSettlement.idempotent) await writeAuditEvent(tx, { organizationId: reference.organizationId, actorId: null, action: "finance.external_payment.refund_settlement_retained", resourceType: "financial_transaction", resourceId: request.id,
-        after: { intentId: request.id, evidenceId: retainedEvidence.observation.id, settlementId: retainedSettlement.row.id, settlement }, reason: "Retained exact original refund gross, deductions and merchant net without guessing fees", requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
+        after: { intentId: request.id, evidenceId: retainedEvidence.observation.id, settlementId: retainedSettlement.row.id, settlement }, reason: "Retained exact original refund gross, deductions and merchant net without guessing fees", requestId, occurredAt: await new FinanceRepository(tx, reference.organizationId).clock() });
     }
     await repository.flushGuards(); return view((await repository.find(request.id))!, retainedEvidence.idempotent);
   });
