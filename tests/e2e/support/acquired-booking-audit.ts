@@ -5,9 +5,15 @@ import { listAuditHistory } from "@/modules/audit/application/audit-service";
 import type { AccountActorContext } from "@/platform/authz/session-context";
 import { withTenant } from "@/platform/db/tenant";
 
-function chronological(first: AuditLog, second: AuditLog) {
+export function chronological(first: AuditLog, second: AuditLog) {
   const label = `${first.action} before ${second.action}`;
   if (!first.recordingOrder || !second.recordingOrder) throw Error("Missing native recording position");
+  expect(first.organizationId, label).toBe(second.organizationId);
+  for (const row of [first, second]) {
+    expect(row.recordingTransaction, label).toMatch(/^\d+$/u);
+    expect(row.requestId, label).toMatch(/\S/u);
+    expect(row.statementAt, label).toBeInstanceOf(Date);
+  }
   expect(first.recordingOrder.lt(second.recordingOrder), label).toBe(true);
   expect(second.occurredAt.getTime(), label).toBeGreaterThanOrEqual(first.occurredAt.getTime());
   expect(second.createdAt.getTime(), label).toBeGreaterThanOrEqual(first.createdAt.getTime());

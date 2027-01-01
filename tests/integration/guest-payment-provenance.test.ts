@@ -23,7 +23,10 @@ let legacy: Awaited<ReturnType<typeof actualGuestDepositFixture>>, legacyId: str
 function facts(org: string) { return withTenant(db, org, tx => tx.$queryRaw<Array<{ kind: string; id: string; xmin: string; body: string }>>`
   SELECT 'journal' AS kind,id::text,xmin::text,to_jsonb(t)::text AS body FROM financial_transaction t WHERE organization_id=${org}::uuid
   UNION ALL SELECT 'posting',id::text,xmin::text,to_jsonb(p)::text FROM posting p WHERE organization_id=${org}::uuid
-  UNION ALL SELECT 'audit',id::text,xmin::text,to_jsonb(a)::text FROM audit_log a WHERE organization_id=${org}::uuid AND resource_type='financial_transaction' ORDER BY kind,id`); }
+  -- The original tuples must gain only NULL recording metadata. Actual values always win.
+  UNION ALL SELECT 'audit',id::text,xmin::text,
+    ('{"recording_order":null,"recording_transaction":null,"statement_at":null,"origin_outbox_id":null}'::jsonb || to_jsonb(a))::text
+    FROM audit_log a WHERE organization_id=${org}::uuid AND resource_type='financial_transaction' ORDER BY kind,id`); }
 beforeAll(async () => {
   const target = url ? new URL(url) : null;
   if (!target || !["localhost", "127.0.0.1"].includes(target.hostname) || !(target.pathname.startsWith("/alvillas_automation_") || process.env.GITHUB_ACTIONS === "true" && target.pathname === "/alvillas_os")) throw Error("Owned provenance acceptance database required");
@@ -50,6 +53,7 @@ beforeAll(async () => {
     legacyDepositId = randomUUID();
     legacyId = (await postGuestDepositReceipt(legacy.ctx, { ...legacy.receiptInput, reviewFingerprint: review.reviewFingerprint, idempotencyKey: legacyDepositId, reason: "Original receipt committed before provenance migration" }, { db })).id;
     beforeUpgrade = await facts(legacy.org);
+    expect(beforeUpgrade.some(row => row.kind === "audit")).toBe(true);
   } finally { former.mockRestore(); }
   migrate(resolve("prisma/schema.prisma")); await provisionIntegrationRole(admin, "alvillas_ops_tests");
   expect(await facts(legacy.org)).toEqual(beforeUpgrade);

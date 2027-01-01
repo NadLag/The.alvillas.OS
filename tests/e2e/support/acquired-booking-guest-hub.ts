@@ -11,6 +11,7 @@ import type { AccountActorContext } from "@/platform/authz/session-context";
 import { ConfigRuleRepository } from "@/platform/config/config-rule-repository";
 import { withTenant } from "@/platform/db/tenant";
 import { ownedGuestHubProfilePolicy } from "../../integration/support/guest-hub-profile-fixture";
+import { chronological } from "./acquired-booking-audit";
 
 export async function verifyAcquiredBookingGuestHub(db: PrismaClient, actor: AccountActorContext, reservationId: string) {
   const { organizationId, actorId } = actor;
@@ -74,6 +75,19 @@ export async function verifyAcquiredBookingGuestHub(db: PrismaClient, actor: Acc
     expect(Buffer.from(profiles[0].encryptedPayload).includes(Buffer.from(values.email))).toBe(false);
     expect(await tx.guestRecord.findUniqueOrThrow({ where: { id: original.guest.id } })).toEqual(original.guest);
     expect(await tx.reservation.findUniqueOrThrow({ where: { id: reservationId } })).toEqual(original.reservation);
-    expect(await tx.auditLog.count({ where: { action: "guest_hub.link_issued", resourceId: link.id } })).toBe(1);
+    const profile = profiles[0];
+    const chain = await tx.auditLog.findMany({ where: { organizationId, OR: [
+      { action: "guest_hub.link_issued", resourceId: link.id },
+      { action: "guest_hub.form_grant_recorded", resourceId: profile.grantId },
+      { action: "guest_hub.profile_submitted", resourceId: accepted.id }
+    ] }, orderBy: { recordingOrder: "asc" } });
+    expect(chain).toMatchObject([
+      { action: "guest_hub.link_issued", actorId, after: { linkId: link.id, reservationId } },
+      { action: "guest_hub.form_grant_recorded", actorId, after: { linkId: link.id, reservationId, decision: "GRANTED" } },
+      { action: "guest_hub.profile_submitted", actorId: null, requestId: profile.requestId, occurredAt: profile.createdAt,
+        after: { linkId: link.id, reservationId, grantId: profile.grantId, revisionId: profile.id, outboxEventId: profile.outboxEventId } }
+    ]);
+    chronological(chain[0], chain[1]);
+    chronological(chain[1], chain[2]);
   });
 }

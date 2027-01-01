@@ -45,6 +45,7 @@ async function prepareOperation(ctx: FinanceActorContext, raw: unknown, operatio
 
 /** Both operations capture the original caller and reuse the same immutable request, outbox and worker. */
 async function requestFinancialOperation(ctx: FinanceActorContext, raw: unknown, operation: SupplierInvoiceFinancialOperation, deps: Deps) {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const input = (operation === "RECOGNIZE" ? supplierInvoiceRecognitionInput : supplierInvoiceReversalInput).parse(raw), cap = captureAuthorizationCap(ctx.authContext);
   return withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const prepared = await prepareOperation(ctx, input, operation, tx);
@@ -61,12 +62,12 @@ async function requestFinancialOperation(ctx: FinanceActorContext, raw: unknown,
       requestedBy: ctx.actorId, authorizationCap: cap, operation });
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: operation === "RECOGNIZE" ? "finance.supplier_invoice.recognition_requested" : "finance.supplier_invoice.reversal_requested",
       resourceType: "supplier_invoice", resourceId: input.id, after: { [operation === "RECOGNIZE" ? "recognitionRequestId" : "reversalRequestId"]: request.id, submissionId: request.submissionId },
-      reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: await prepared.finance.clock() });
+      reason: input.reason, requestId, occurredAt: await prepared.finance.clock() });
     const outbox = new OutboxRepository(tx, ctx.organizationId);
     await outbox.append(eventType(operation), { requestId: request.id }, eventKey(request.id, operation), request.requestedAt);
     await outbox.requestDispatch(`${eventPrefix(operation)}:${request.id}:dispatch`);
     // Adopt an exact pre-queue cancellation atomically; never leave pending work that contradicts committed money.
-    if (prepared.completedRecognitionId) await writeOutcome(tx, { ...request, outcome: null }, "SUCCEEDED", prepared.completedRecognitionId, null, deps.requestId ?? crypto.randomUUID());
+    if (prepared.completedRecognitionId) await writeOutcome(tx, { ...request, outcome: null }, "SUCCEEDED", prepared.completedRecognitionId, null, requestId);
     await requests.flushGuards();
     await prepared.recheck(await prepared.finance.clock());
     return { requestId: request.id, id: input.id, state: prepared.completedRecognitionId ? "SUCCEEDED" as const : "PENDING" as const, idempotent: Boolean(prepared.completedRecognitionId) };

@@ -14,8 +14,16 @@ CRM uses the same request ID for evidence and decisions. It samples the database
 
 The recurring expense schedulers use tick time for eligibility. Each occurrence and its audit share a database time sampled after the original draft or plan exists. In a correction the original void and replacement posting share a request. The posting audit follows the reversal and transition while the journal retains its accounting date. Approval stages and the decision share a request even when a caller supplies no request ID.
 
+The closed-period service adjustment names the original posting. The posting audit must carry the exact native posting time. Both identities exist before the transaction records the posting first, then its adjustment. Deferred guards still require both records. A new database sample on the posting would violate the original-source invariant.
+
+Commands that append multiple related records allocate one fallback request ID at the command boundary. This covers signature preparation, provider observations, inventory purchases, invitation activation, imports, payments, submissions and allocations. Native identifiers still distinguish the records. The static check rejects multiple inline request generators in one audit-writing callback.
+
+For CRM and template reads the audit states the operation's purpose. A read has no previous mutation state. Its result identifies the source version or reviewed evidence. Never attribute an invented explanation to an operator. A transition still requires its original reason and retains the protected reason separately with the revision and its digest.
+
 ## Release and verification
 
 Apply both forward migrations before the new application. Leave old rows without recording metadata. A historical defect stays disqualifying. The application can roll back with the new columns and triggers in place. Verify original-column digests, pending events, role restrictions and tenant isolation before and after a release. Investigate a decreasing clock or a missing edge without changing recorded evidence. Do not replay events to add provenance.
 
-The PostgreSQL tests exercise source time, deferred work, nested and batched writes, direct inserts, rollbacks, simultaneous requests, household pagination and the native provider callback. The connected browser test checks the original WEBSITE acquisition, native CRM and task history, audit times and recording order. These tests do not replace independent or hosted acceptance.
+The writer requests only the original primary key on insert. The upgrade test compares complete pre-existing row bodies and PostgreSQL tuple versions, including the requirement that the new recording columns stay null on old rows.
+
+The PostgreSQL tests exercise source time, deferred work, nested and batched writes, direct inserts, rollbacks, simultaneous requests, household pagination and the native provider callback. The connected browser test checks the original WEBSITE acquisition, native CRM and task history, Guest Hub grant and submission, both orders through allocation, audit times and recording order. These tests do not replace independent or hosted acceptance.

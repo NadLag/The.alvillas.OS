@@ -68,6 +68,7 @@ for (const path of walk("src").filter(file => /\.tsx?$/u.test(file))) {
   if (!/writeAuditEvent|auditLog|personalAuditEvent|audit_log|personal_audit_event/u.test(source)) continue;
   const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const normalized = path.replaceAll("\\","/");
+  const inlineRequests = new Map<ts.Node, string>();
   const location = (node: ts.Node) => normalized + ":" + (file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1);
   function check(node: ts.Node) {
     if (ts.isCallExpression(node)) {
@@ -75,6 +76,15 @@ for (const path of walk("src").filter(file => /\.tsx?$/u.test(file))) {
       if (/\bwriteAuditEvents?$/u.test(call)) {
         const area = normalized.split("/")[2];
         sites.set(area, (sites.get(area) ?? 0) + 1);
+        const event = node.arguments[1];
+        // Generate a fallback once per command, never independently per append.
+        if (event && ts.isObjectLiteralExpression(event) && event.properties.some(p =>
+          ts.isPropertyAssignment(p) && p.name.getText(file) === "requestId" && /\brandomUUID\s*\(/u.test(p.initializer.getText(file)))) {
+          const scope = ts.findAncestor(node, ts.isFunctionLike) ?? file;
+          const previous = inlineRequests.get(scope);
+          if (previous) failures.push(location(node) + " must reuse the request ID from " + previous);
+          inlineRequests.set(scope, location(node));
+        }
       }
       if (/\bauditLog\.(create|createMany|createManyAndReturn|upsert)$/u.test(call) && normalized !== "src/platform/audit/audit-writer.ts" ||
           /\bpersonalAuditEvent\.(create|createMany|createManyAndReturn|upsert)$/u.test(call) && normalized !== "src/modules/personal/infrastructure/household-repository.ts") {

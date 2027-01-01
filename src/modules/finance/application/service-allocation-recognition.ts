@@ -50,6 +50,7 @@ async function access(ctx:FinanceActorContext,tx:TenantTransaction,root:Allocati
 
 /** Existing admitted tax, ownership and native cost decisions are frozen; current policy never silently reprices them. */
 export async function recognizeServiceAllocation(ctx:FinanceActorContext,raw:unknown,deps:Deps={}){
+ const requestId = deps.requestId ?? randomUUID();
  const parsed=serviceAllocationRecognitionInput.parse(raw),{currentPeriod,...original}=parsed,input={...original,currentPeriod:currentPeriod===true},intent=input.currentPeriod?input:original,requestHash=commandFingerprint({actorId:ctx.actorId,input:intent});return withTenant(deps.db??prisma,ctx.organizationId,async tx=>{
   const admissions=new ServiceAllocationRepository(tx,ctx.organizationId),postings=new ServiceAllocationPostingRepository(tx,ctx.organizationId),finance=new FinanceRepository(tx,ctx.organizationId);await admissions.lockRequest(input.idempotencyKey);
   const recovered=await postings.byNonce(input.idempotencyKey);if(recovered){if(recovered.kind!=="RECOGNITION"||recovered.sourceId!==input.sourceId||recovered.admissionId!==input.admissionId||recovered.requestHash!==requestHash||recovered.createdBy!==ctx.actorId)throw new ServiceAllocationSourceChangedError();const root=await admissions.source(recovered.sourceId);if(!root)throw new ServiceAllocationAccessError();await access(ctx,tx,root,{action:"view",occurredAt:recovered.transaction.occurredAt});return{sourceId:root.id,postingId:recovered.id,transactionId:recovered.transactionId,version:recovered.version,idempotent:true};}
@@ -75,8 +76,25 @@ export async function recognizeServiceAllocation(ctx:FinanceActorContext,raw:unk
   };
   await recheck();
   const draft=serviceAllocationPostings({ownerCostException:retained.snapshot.ownerCostException,source:{organizationId:ctx.organizationId,propertyId:source.collection.propertyId,reservationId:source.collection.reservationId,collectionId:source.collection.id,taskId:source.collection.taskId,completionEventId:source.completed.event.id,policyRuleId:retained.snapshot.rules.allocation.id,serviceKey:admission.serviceKey,serviceSourceId:root.id,admissionId:admission.id},accounts,gross:retained.gross,parts:retained.parts,owners:retained.owners,providerCosts:retained.providerCosts,providerTreatment:retained.snapshot.recipe.provider_treatment}),journal=await finance.createFinancialTransaction({reference:'SERVICE-ALLOCATION:'+root.id+':'+((latest?.version??0)+1),description:'SERVICE_ALLOCATION',occurredAt:postedAt,idempotencyKey:'service-allocation:'+input.idempotencyKey,createdBy:ctx.actorId,postings:draft,recheckAuthorization:recheck}),now=await finance.clock(),row=await postings.append({sourceId:root.id,admissionId:admission.id,transactionId:journal.id,version:(latest?.version??0)+1,previousPostingId:latest?.id??null,kind:"RECOGNITION",reversesPostingId:null,idempotencyKey:input.idempotencyKey,requestHash,reason:input.reason,createdBy:ctx.actorId,createdAt:now});
-  let adjustmentId:string|null=null;if(closed){const adjustment=await new AccountingPeriodAdjustmentRepository(tx,ctx.organizationId).create({serviceAllocationPostingId:row.id,transactionId:journal.id,periodId:closed.id,periodEventId:closed.events[0].id,sourceOccurredAt:at,createdBy:ctx.actorId,reason:input.reason});adjustmentId=adjustment.id;await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,resourceType:"service_allocation",resourceId:root.id,propertyScopeId:source.collection.propertyId,action:"finance.period.adjustment_posted",after:{adjustmentId:adjustment.id,serviceAllocationPostingId:row.id,sourceId:root.id,admissionId:admission.id,transactionId:journal.id,sourcePeriodId:closed.id,sourcePeriodEventId:closed.events[0].id,sourceOccurredAt:at.toISOString(),postedAt:journal.occurredAt.toISOString()},reason:input.reason,requestId:deps.requestId??randomUUID(),occurredAt:await finance.clock()});}
-  await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,resourceType:"service_allocation",resourceId:root.id,propertyScopeId:source.collection.propertyId,action:"service_allocation.recognized",after:{sourceId:root.id,admissionId:admission.id,postingId:row.id,transactionId:journal.id,version:row.version,idempotencyKey:row.idempotencyKey,requestHash,postingDateMode:input.currentPeriod?"ADJUST_CLOSED_SOURCES":"SOURCE_DATES",accountingPeriodAdjustmentId:adjustmentId},reason:row.reason,requestId:deps.requestId??randomUUID(),occurredAt:now});await recheck();await admissions.flushGuards();await recheck();return{sourceId:root.id,postingId:row.id,transactionId:journal.id,version:row.version,idempotent:false};
+  const adjustment = closed ? await new AccountingPeriodAdjustmentRepository(tx,ctx.organizationId).create({
+    serviceAllocationPostingId:row.id,transactionId:journal.id,periodId:closed.id,periodEventId:closed.events[0].id,
+    sourceOccurredAt:at,createdBy:ctx.actorId,reason:input.reason
+  }) : null;
+  // The adjustment references the original posting. Record that parent first,
+  // retaining the exact posting timestamp required by the atomic audit guard.
+  const audit = {organizationId:ctx.organizationId,actorId:ctx.actorId,resourceType:"service_allocation",
+    resourceId:root.id,propertyScopeId:source.collection.propertyId,requestId};
+  await writeAuditEvent(tx,{...audit,action:"service_allocation.recognized",after:{
+    sourceId:root.id,admissionId:admission.id,postingId:row.id,transactionId:journal.id,version:row.version,
+    idempotencyKey:row.idempotencyKey,requestHash,postingDateMode:input.currentPeriod?"ADJUST_CLOSED_SOURCES":"SOURCE_DATES",
+    accountingPeriodAdjustmentId:adjustment?.id ?? null
+  },reason:row.reason,occurredAt:now});
+  if (closed && adjustment) await writeAuditEvent(tx,{...audit,action:"finance.period.adjustment_posted",after:{
+    adjustmentId:adjustment.id,serviceAllocationPostingId:row.id,sourceId:root.id,admissionId:admission.id,
+    transactionId:journal.id,sourcePeriodId:closed.id,sourcePeriodEventId:closed.events[0].id,
+    sourceOccurredAt:at.toISOString(),postedAt:journal.occurredAt.toISOString()
+  },reason:input.reason,occurredAt:await finance.clock()});
+  await recheck();await admissions.flushGuards();await recheck();return{sourceId:root.id,postingId:row.id,transactionId:journal.id,version:row.version,idempotent:false};
  },{timeout:120000});
 }
 

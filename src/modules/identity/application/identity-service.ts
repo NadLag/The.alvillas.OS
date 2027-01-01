@@ -1169,6 +1169,7 @@ export async function activateInvitation(
   input: ActivationInput,
   deps: IdentityServiceDeps = {}
 ): Promise<{ userAccountId: string; ownerPortal?: true }> {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const parsed = activationInputSchema.parse(input);
   const organizationId = bootstrapOrganizationId;
   const rateLimit = await withTenant(db(deps), organizationId, (tx) => consumeRateLimit(tx, organizationId, {
@@ -1272,7 +1273,7 @@ export async function activateInvitation(
         after: { ownerId: ownerScope, representativeId, assignmentId: assignment.id, userAccountId: account.id,
           invitationId: invitation.id },
         reason: "Activated the scoped owner portal invitation",
-        requestId: deps.requestId ?? crypto.randomUUID()
+        requestId
       });
     }
 
@@ -1298,7 +1299,7 @@ export async function activateInvitation(
         phone: parsed.phone
       },
       reason: "Invitation accepted",
-      requestId: deps.requestId ?? crypto.randomUUID()
+      requestId
     });
 
     return { userAccountId: account.id, ...(portalRole ? { ownerPortal: true as const } : {}) };

@@ -20,6 +20,7 @@ export function readNativeSignatureProviderEvidence(row: Intent, evidence: Attem
 /** Append only a worker-verified fact tied to its original committed attempt. */
 export async function appendNativeSignatureProviderEvidence(tx: TenantTransaction, repository: SignaturePreparationRepository, row: Intent, attempt: Attempt,
   snapshot: { contractHash: string; document: { sha256: string } }, value: SignatureProviderObservation, deps: { env?: NodeJS.ProcessEnv; requestId?: string }) {
+  const requestId = deps.requestId ?? randomUUID();
   const observationHash = commandFingerprint(value), existing = await repository.preparationEvidence(attempt.id, observationHash); if (existing) return existing;
   if (value.kind !== "UNCERTAIN") { const confirmed = attempt.evidence.find(item => item.kind === value.kind && (item.webhookId ?? null) === (value.webhook?.id ?? null)); if (confirmed) return confirmed; }
   const id = randomUUID(), sealed = sealSignatureProviderEvidence({ protocol: signatureProviderEvidenceProtocol, schemaVersion: 1, identity: { organizationId: row.organizationId, signatureId: row.signatureId, intentId: row.id, attemptId: attempt.id, evidenceId: id,
@@ -28,14 +29,14 @@ export async function appendNativeSignatureProviderEvidence(tx: TenantTransactio
     providerRequestId: value.providerRequestId, providerState: value.kind === "UNCERTAIN" ? null : value.observation?.status ?? null, originalPdfSha256: sealed.identity.originalPdfSha256, contractHash: sealed.identity.contractHash,
     observationHash, payloadSha256: sealed.identity.sha256, payloadByteSize: sealed.identity.byteSize, payloadCipher: sealed.cipher, observedAt: now });
   await writeAuditEvent(tx, { organizationId: row.organizationId, actorId: null, action: "documents.signature.provider_observed", resourceType: "signature", resourceId: id,
-    after: { signatureId: row.signatureId, intentId: row.id, attemptId: attempt.id, evidenceId: id, kind: value.kind, payloadSha256: sealed.identity.sha256, observationHash }, requestId: deps.requestId ?? randomUUID(), occurredAt: now });
+    after: { signatureId: row.signatureId, intentId: row.id, attemptId: attempt.id, evidenceId: id, kind: value.kind, payloadSha256: sealed.identity.sha256, observationHash }, requestId, occurredAt: now });
   if (["SENT", "VIEWED", "DECLINED", "EXPIRED", "SIGNED"].includes(value.kind)) {
     const archive = value.kind === "SIGNED" ? value.signedArchive : null, completedAt = archive ? new Date(Math.max(...value.observation!.recipients.filter(recipient => ["SIGNER", "APPROVER"].includes(recipient.role)).map(recipient => Date.parse(recipient.signedAt!)))) : null;
     if (archive && (!archive.signedVersionId || !archive.certificateVersionId || !completedAt || !Number.isFinite(completedAt.getTime()) || completedAt > now)) throw new DocumentConflictError();
     const eventId = randomUUID(); await repository.appendSignatureEvent({ id: eventId, signatureId: row.signatureId, state: value.kind, providerIdentityHash: row.providerScopeHash, providerRequestId: value.providerRequestId,
       providerEventId: archive ? "native-signed-archive:" + archive.id : value.webhook ? "native-webhook:" + value.webhook.providerEventId + ":" + value.kind : "native-distribution:" + id, providerEvidenceId: id, evidenceHash: sealed.identity.sha256, evidenceCipher: sealed.cipher, signedVersionId: archive?.signedVersionId ?? null, occurredAt: completedAt ?? (value.webhook ? new Date(value.webhook.occurredAt) : now), observedAt: now });
     await writeAuditEvent(tx, { organizationId: row.organizationId, actorId: null, action: "documents.signature." + value.kind.toLowerCase(), resourceType: "signature", resourceId: row.signatureId,
-      after: { signatureId: row.signatureId, intentId: row.id, attemptId: attempt.id, evidenceId: id, signatureEventId: eventId, ...archive ? { signedArchiveId: archive.id, signedVersionId: archive.signedVersionId, certificateVersionId: archive.certificateVersionId } : {} }, requestId: deps.requestId ?? randomUUID(), occurredAt: now });
+      after: { signatureId: row.signatureId, intentId: row.id, attemptId: attempt.id, evidenceId: id, signatureEventId: eventId, ...archive ? { signedArchiveId: archive.id, signedVersionId: archive.signedVersionId, certificateVersionId: archive.certificateVersionId } : {} }, requestId, occurredAt: now });
   }
   return recorded;
 }

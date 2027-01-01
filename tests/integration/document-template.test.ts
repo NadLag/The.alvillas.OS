@@ -60,6 +60,11 @@ describe("native durable authored template admission",()=>{
     const objects=store(()=>{contacted=true;return Promise.reject(Error("Original server-held definition must not require another object read"));}),read=await readDocumentTemplateDefinition(ctx,{versionId:complete.version!.id},{db,env,objects});
     expect(read.definition).toEqual(original.command.definition);expect(read.sha256).toBe(sha(original.bytes));expect(read.templateKey).toBe(original.command.definition.templateKey);expect(contacted).toBe(false);
     expect(await withTenant(db,f.organizationId,tx=>tx.auditLog.count({where:{action:"documents.template_read_for_generation"}}))).toBe(1);
+    const entry = await withTenant(db,f.organizationId,tx=>tx.auditLog.findFirstOrThrow({
+      where:{action:"documents.template_read_for_generation"}
+    }));
+    expect(entry.reason).toMatch(/template version for document generation/u);
+    expect(entry).toMatchObject({actorId:ctx.actorId,before:null,after:{versionId:complete.version!.id}});
   });
   it("denies revoked template authority before attempting to decrypt its original private input",async()=>{
     const f=await fixture(),ctx=await actor(f),original=await admitted(f,ctx),complete=await completeDocumentParts(ctx,{admissionId:original.admission.id},{db,env,objects:store()});

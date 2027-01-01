@@ -66,6 +66,7 @@ export async function reviewServiceAllocation(ctx:FinanceActorContext,raw:unknow
 
 /** Persist a consecutive reviewed decision and native provider references; collected cash and existing payables stay unchanged. */
 export async function admitServiceAllocation(ctx:FinanceActorContext,raw:unknown,deps:Deps={}){
+ const requestId = deps.requestId ?? randomUUID();
  const input=serviceAllocationAdmissionInput.parse(raw),requestHash=commandFingerprint({actorId:ctx.actorId,input});return withTenant(deps.db??prisma,ctx.organizationId,async tx=>{
   const repository=new ServiceAllocationRepository(tx,ctx.organizationId);await repository.lockRequest(input.idempotencyKey);
   const recovered=await repository.admissionByNonce(input.idempotencyKey);
@@ -79,10 +80,10 @@ export async function admitServiceAllocation(ctx:FinanceActorContext,raw:unknown
   if((previous?.version??0)!==input.expectedVersion||prepared.fingerprint!==input.reviewFingerprint)throw new ServiceAllocationSourceChangedError();
   const now=await prepared.source.finance.clock(),root=existingRoot??await repository.registerSource({sourceKind:"COMPLETED_SERVICE_COLLECTION",cashCollectionId:input.collectionId,completionEventId:input.completionEventId,createdBy:ctx.actorId,createdAt:now});
   if(root.completionEventId!==input.completionEventId)throw new ServiceAllocationSourceChangedError();
-  if(!existingRoot)await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,resourceType:"service_allocation",resourceId:root.id,propertyScopeId:prepared.source.collection.propertyId,action:"service_allocation.source_registered",after:{sourceId:root.id,collectionId:input.collectionId,completionEventId:input.completionEventId},requestId:deps.requestId??randomUUID(),occurredAt:now});
+  if(!existingRoot)await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,resourceType:"service_allocation",resourceId:root.id,propertyScopeId:prepared.source.collection.propertyId,action:"service_allocation.source_registered",after:{sourceId:root.id,collectionId:input.collectionId,completionEventId:input.completionEventId},requestId,occurredAt:now});
   const row=await repository.appendAdmission({sourceId:root.id,version:(previous?.version??0)+1,previousAdmissionId:previous?.id??null,idempotencyKey:input.idempotencyKey,requestHash,reviewFingerprint:input.reviewFingerprint,allocationRuleId:prepared.snapshot.rules.allocation.id,taxRuleId:prepared.snapshot.rules.tax.id,serviceKey:input.serviceKey,snapshot:prepared.snapshot,reason:input.reason,createdBy:ctx.actorId,createdAt:now});
   for(const cost of prepared.snapshot.providerCosts)await repository.appendProviderPart({admissionId:row.id,bindingId:cost.bindingId,componentKey:cost.componentKey});
-  await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,resourceType:"service_allocation",resourceId:root.id,propertyScopeId:prepared.source.collection.propertyId,action:"service_allocation.admitted",before:previous?{admissionId:previous.id,version:previous.version}:null,after:{sourceId:root.id,admissionId:row.id,version:row.version,idempotencyKey:row.idempotencyKey,requestHash,reviewFingerprint:row.reviewFingerprint},reason:row.reason,requestId:deps.requestId??randomUUID(),occurredAt:now});
+  await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,resourceType:"service_allocation",resourceId:root.id,propertyScopeId:prepared.source.collection.propertyId,action:"service_allocation.admitted",before:previous?{admissionId:previous.id,version:previous.version}:null,after:{sourceId:root.id,admissionId:row.id,version:row.version,idempotencyKey:row.idempotencyKey,requestHash,reviewFingerprint:row.reviewFingerprint},reason:row.reason,requestId,occurredAt:now});
   await prepared.recheck();await repository.flushGuards();await prepared.recheck();return{sourceId:root.id,admissionId:row.id,version:row.version,idempotent:false};
  },{timeout:120000});
 }

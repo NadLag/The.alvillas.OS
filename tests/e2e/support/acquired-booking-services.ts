@@ -21,6 +21,7 @@ import { prepareGuestServiceOrderCapability } from "../../integration/support/gu
 import { prepareNativeServiceCatalogForReservation } from "../../integration/support/service-catalog-fixture";
 import { fulfillNativeFixtureServiceOrder } from "../../integration/support/service-order-financial-fixture";
 import { prepareNativeServiceOrderForReservation } from "../../integration/support/service-order-fixture";
+import { chronological } from "./acquired-booking-audit";
 
 export async function verifyAcquiredBookingServices(db: PrismaClient, ctx: AccountActorContext & { personId: string }, reservationId: string, settlementId: string) {
   const { organizationId, actorId, personId } = ctx;
@@ -133,7 +134,7 @@ export async function verifyAcquiredBookingServices(db: PrismaClient, ctx: Accou
       expect(await tx.guestHubServiceOrderRequest.count({ where: { orderId: receipt.orderId } })).toBe(1);
       const request = await tx.guestHubServiceOrderRequest.findFirstOrThrow({
         where: { organizationId, id: receipt.id, orderId: recorded.id, commandKey: order.idempotencyKey },
-        select: { eventId: true, link: { select: { reservationId: true, propertyId: true } } }
+        select: { eventId: true, requestId: true, createdAt: true, link: { select: { reservationId: true, propertyId: true } } }
       });
       expect(request.link).toEqual({ reservationId, propertyId: property.id });
       const history = await tx.serviceOrderEvent.findMany({
@@ -146,11 +147,15 @@ export async function verifyAcquiredBookingServices(db: PrismaClient, ctx: Accou
       expect(history[0].id).toBe(request.eventId);
       const audits = await tx.auditLog.findMany({
         where: { organizationId, propertyScopeId: property.id, OR: [
+          { action: "guest_hub.service_order_requested", resourceId: receipt.id },
+          { resourceType: "service_allocation", resourceId: admitted.sourceId, action: { in: [
+            "service_allocation.source_registered", "service_allocation.provider_attached",
+            "service_allocation.admitted", "service_allocation.recognized"
+          ] } },
           { resourceType: "service_order", resourceId: recorded.id, action: "service.order.changed" },
           { resourceType: "task", resourceId: task.id, action: { in: ["task.create", "task.assigned", "task.complete"] } }
         ] },
-        select: { action: true, actorId: true, requestId: true, occurredAt: true, after: true },
-        orderBy: [{ occurredAt: "asc" }, { id: "asc" }]
+        orderBy: { recordingOrder: "asc" }
       });
       // Reasons belong to the private event. The shared audit identifies it without copying the text.
       const changes = audits.filter(row => row.action === "service.order.changed");
@@ -165,6 +170,23 @@ export async function verifyAcquiredBookingServices(db: PrismaClient, ctx: Accou
       const work = audits.filter(row => row.action.startsWith("task."));
       expect(work.map(row => row.action)).toEqual(["task.create", "task.assigned", "task.complete"]);
       expect(work[0].requestId).toBe(history[1].requestId);
+      const requests = audits.filter(row => row.action === "guest_hub.service_order_requested");
+      expect(requests).toMatchObject([{ actorId: null, requestId: request.requestId, occurredAt: request.createdAt,
+        after: { requestId: receipt.id, orderId: recorded.id } }]);
+      expect(requests[0].requestId).toBe(changes[0].requestId);
+      expect(requests[0].recordingTransaction).toBe(changes[0].recordingTransaction);
+      expect(work[0].recordingTransaction).toBe(changes[1].recordingTransaction);
+      const allocations = audits.filter(row => row.resourceType === "service_allocation");
+      expect(allocations).toMatchObject([
+        { action: "service_allocation.source_registered", after: { sourceId: admitted.sourceId } },
+        { action: "service_allocation.provider_attached", after: { bindingId: binding.bindingId } },
+        { action: "service_allocation.admitted", after: { admissionId: admitted.admissionId } },
+        { action: "service_allocation.recognized", after: { admissionId: admitted.admissionId, postingId: first.postingId } }
+      ]);
+      expect(allocations[0].requestId).toBe(allocations[1].requestId);
+      expect(allocations[0].recordingTransaction).toBe(allocations[1].recordingTransaction);
+      const chain = [changes[0], requests[0], work[0], changes[1], work[1], work[2], changes[2], ...allocations];
+      for (let i = 1; i < chain.length; i++) chronological(chain[i - 1], chain[i]);
       expect(work[2].actorId).toBe(worker.id);
       expect(work[2].occurredAt.getTime()).toBeLessThanOrEqual(history[2].createdAt.getTime());
       expect(await tx.airbnbSettlement.findUniqueOrThrow({ where: { id: settlementId } })).toEqual(source.settlement);

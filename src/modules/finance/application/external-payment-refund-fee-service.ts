@@ -112,6 +112,7 @@ export async function readExternalPaymentRefundFee(inputContext: FinanceActorCon
 
 /** Prepare the ordinary correction with the original agreement; never guess who bears a provider fee. */
 export async function prepareExternalPaymentRefundFee(inputContext: FinanceActorContext, raw: unknown, deps: { db?: TenantTransactionRunner; requestId?: string; supervision?: ExternalRefundSupervisionAuthority } = {}) {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   const ctx = externalPaymentContext(inputContext), input = externalRefundIdentityInput.parse(raw);
   return withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const refunds = new ExternalPaymentRefundRepository(tx, ctx.organizationId), request = await refunds.find(input.intentId);
@@ -133,7 +134,7 @@ export async function prepareExternalPaymentRefundFee(inputContext: FinanceActor
       gross: Money.of(request.amount.toString(), request.currency), returnedFee: Money.of(settlement.data.fee.amount, settlement.data.fee.currency), merchantDebit: Money.of(settlement.data.net.amount, settlement.data.net.currency) });
     await authorizeExternalRefundFee(ctx, tx, request, head.id, target.remainingCost, undefined, undefined, deps.supervision);
     const correction = target.remainingCost.amount.gt(0) ? await createExpenseCorrectionDraft(ctx, { id: head.id, expectedVersion: head.version, amount: target.remainingCost.toJSON().amount,
-      idempotencyKey: request.id, reason: saved.input.refund.reason }, { db: nativeTransaction(tx), requestId: deps.requestId }) : null;
+      idempotencyKey: request.id, reason: saved.input.refund.reason }, { db: nativeTransaction(tx), requestId }) : null;
     if (correction?.idempotent) throw new ExternalPaymentRefundError();
     const binding = await fees.create({ refundIntentId: request.id, captureId: request.captureId, originalExpenseId: head.id, correctionExpenseId: correction?.id ?? null,
       originalExpenseVersion: head.version, currentCost: head.amount.toString(), returnedFee: target.returnedFee.toJSON().amount, remainingCost: target.remainingCost.toJSON().amount,
@@ -141,12 +142,12 @@ export async function prepareExternalPaymentRefundFee(inputContext: FinanceActor
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.external_payment.refund_fee_prepared", resourceType: "financial_transaction", resourceId: request.id,
       after: { intentId: request.id, bindingId: binding.id, captureId: request.captureId, originalExpenseId: head.id, originalExpenseVersion: head.version, correctionExpenseId: correction?.id ?? null,
         currentCost: Money.of(head.amount.toString(), head.currency).toJSON(), returnedFee: target.returnedFee.toJSON(), remainingCost: target.remainingCost.toJSON(), propertyTimezone: source.propertyTimezone },
-      reason: saved.input.refund.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: (await new ExpenseRepository(tx, ctx.organizationId).clock()).now });
+      reason: saved.input.refund.reason, requestId, occurredAt: (await new ExpenseRepository(tx, ctx.organizationId).clock()).now });
     if (deps.supervision) {
       const review = externalRefundSupervisionAuthorityDetails(deps.supervision, ctx, tx, request.id).review; if (!review) throw new ExternalPaymentRefundError();
       await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.external_payment.refund_fee_supervised_prepared", resourceType: "financial_transaction", resourceId: request.id,
         after: { intentId: request.id, bindingId: binding.id, reviewId: review.id, reviewFingerprint: review.fingerprint, originalRequestedBy: request.requestedBy, preparedBy: ctx.actorId },
-        reason: review.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: (await new ExpenseRepository(tx, ctx.organizationId).clock()).now });
+        reason: review.reason, requestId, occurredAt: (await new ExpenseRepository(tx, ctx.organizationId).clock()).now });
     }
     await authorizeExternalRefundSourceView(ctx, tx, request, undefined, deps.supervision);
     await authorizeExternalRefundFee(ctx, tx, request, head.id, target.remainingCost, correction?.id, undefined, deps.supervision);

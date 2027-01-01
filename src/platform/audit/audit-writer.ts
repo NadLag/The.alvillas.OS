@@ -5,6 +5,7 @@ import { currentAuditOrigin } from "@/platform/audit/audit-origin";
 type AuditClient = {
   auditLog: {
     create(args: {
+      select: { id: true };
       data: {
         organizationId: string;
         actorId: string | null;
@@ -170,7 +171,8 @@ function auditEventData(event: AuditEvent): Parameters<AuditClient["auditLog"]["
 }
 
 export async function writeAuditEvent(client: AuditClient, event: AuditEvent): Promise<void> {
-  await client.auditLog.create({ data: auditEventData(event) });
+  // Never request newly introduced recording columns from a pre-upgrade database.
+  await client.auditLog.create({ data: auditEventData(event), select: { id: true } });
 }
 
 export async function writeAuditEvents(client: { auditLog: { createMany(args: { data: Array<ReturnType<typeof auditEventData>> }): Promise<unknown> } }, events: AuditEvent[]): Promise<void> {

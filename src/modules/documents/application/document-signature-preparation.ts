@@ -76,6 +76,7 @@ async function otherProtocol(repository: SignaturePreparationRepository, actorId
   if (await repository.byNonce(actorId, nonce) || await repository.instanceByNonce(actorId, nonce) || await repository.signatureByNonce(actorId, nonce)) throw new DocumentConflictError();
 }
 export async function admitSignaturePreparation(actor: DocumentActorContext, raw: unknown, deps: SignaturePreparationDependencies) {
+  const requestId = deps.requestId ?? randomUUID();
   const ctx = documentActorContext(actor), parsed = signaturePreparationCommandSchema.parse(raw), draft = normalizedPreparationDraft(parsed), command = { ...parsed, recipients: draft.recipients },
     canonicalRequest = JSON.stringify({ organizationId: ctx.organizationId, actorId: ctx.actorId, input: command }), commandHash = commandFingerprint({ organizationId: ctx.organizationId, actorId: ctx.actorId, input: command });
   const replay = await withTenant(deps.db, ctx.organizationId, async tx => { const repository = new SignaturePreparationRepository(tx, ctx.organizationId); await repository.lock("nonce:" + ctx.actorId + ":" + command.idempotencyKey);
@@ -91,13 +92,13 @@ export async function admitSignaturePreparation(actor: DocumentActorContext, raw
     await repository.lockProviderScope(current.providerScopeHash); const scope = await repository.scope(current.providerScopeHash), now = current.current.archive.now;
     if (!scope) { await repository.appendScope({ scopeHash: current.providerScopeHash, origin: current.policy.value.account.origin, teamId: current.policy.value.account.teamId, policyId: current.policy.id, policyVersion: current.policy.version, claimedBy: ctx.actorId, claimedAt: now });
       await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "documents.signature.provider_scope_claimed", resourceType: "config_rule", resourceId: current.policy.id,
-        after: { providerScopeHash: current.providerScopeHash, policyId: current.policy.id }, requestId: deps.requestId ?? randomUUID(), occurredAt: now }); }
+        after: { providerScopeHash: current.providerScopeHash, policyId: current.policy.id }, requestId, occurredAt: now }); }
     else if (scope.origin !== current.policy.value.account.origin || scope.teamId !== current.policy.value.account.teamId) throw new DocumentConfigurationError();
     const id = randomUUID(), snapshot = signaturePreparationSnapshotSchema.parse({ protocol: signaturePreparationProtocol, schemaVersion: 1, command, commandHash, signatureCommandHash: current.row.commandHash, contextFingerprint: current.fingerprint, contractHash: current.contractHash, document: current.original.snapshot.document, providerPolicy: current.policy,
       providerScopeHash: current.providerScopeHash, recipients: current.recipients.map(({ id, identityHash, fingerprint }) => ({ id, identityHash, fingerprint })) });
     await repository.appendPreparation({ id, signatureId: current.row.id, phase: "PREPARE", commandKey: command.idempotencyKey, commandHash, canonicalRequest, input: documentJson(command), policySnapshot: documentJson(snapshot), authorizationCap: documentJson(captureAuthorizationCap(ctx.authContext)), sourceFingerprint: current.current.archive.native.fingerprint, providerScopeHash: current.providerScopeHash, reason: command.reason, requestedBy: ctx.actorId, requestedAt: now });
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "documents.signature.preparation_requested", resourceType: "signature", resourceId: id,
-      after: { signatureId: current.row.id, intentId: id, commandHash, contractHash: current.contractHash }, reason: "Private preparation reason retained with its original native intent", requestId: deps.requestId ?? randomUUID(), occurredAt: now });
+      after: { signatureId: current.row.id, intentId: id, commandHash, contractHash: current.contractHash }, reason: "Private preparation reason retained with its original native intent", requestId, occurredAt: now });
     await new OutboxRepository(tx, ctx.organizationId).append(signaturePreparationRequested, { intentId: id }, outboxKey(ctx.actorId, command.idempotencyKey), now);
     const final = await nativeSignaturePreparationContext(ctx, tx, draft, "create", deps.env); if (final.fingerprint !== current.fingerprint) throw new DocumentConflictError(); const row = await repository.preparation(id); if (!row) throw new DocumentConflictError(); return signaturePreparationResult(ctx, tx, row, deps.env);
   });

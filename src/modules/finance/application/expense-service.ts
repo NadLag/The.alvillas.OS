@@ -129,6 +129,7 @@ export async function createExpenseDraft(ctx: FinanceActorContext, raw: unknown,
 
 /** Prepare a revised invoice for its own approval; the posted source remains unchanged. */
 export async function createExpenseCorrectionDraft(ctx: FinanceActorContext, raw: unknown, deps: Deps = {}) {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   assertActor(ctx); const input = correctionDraftSchema.parse(raw);
   return withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const repository = new ExpenseRepository(tx, ctx.organizationId);
@@ -164,11 +165,11 @@ export async function createExpenseCorrectionDraft(ctx: FinanceActorContext, raw
     if(purchase){await inspectExpensePurchase(ctx,tx,{...draft,...purchase},resource(ctx,original.property,{...row,amount:input.amount}),"create",true);await new ExpensePurchaseRepository(tx,ctx.organizationId).create({...purchase,expenseId:row.id,createdBy:ctx.actorId,createdAt:clock.now});}
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "expense.created", resourceType: "expense", resourceId: row.id,
       propertyScopeId: row.propertyId, after: { ...facts(row), correctsExpenseId: original.id, correctsExpenseVersion: original.version }, reason: input.reason,
-      requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: clock.now });
+      requestId, occurredAt: clock.now });
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "finance.expense.correction_requested",
       resourceType: "financial_transaction", resourceId: original.transactionId, propertyScopeId: row.propertyId,
       after: { originalExpenseId: original.id, originalExpenseVersion: original.version, correctionExpenseId: row.id, amount: Money.of(input.amount, row.currency).toJSON() },
-      reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: clock.now });
+      reason: input.reason, requestId, occurredAt: clock.now });
     return { id: row.id, version: row.version, idempotent: false };
   });
 }
@@ -198,6 +199,7 @@ export async function updateExpenseDraft(ctx: FinanceActorContext, raw: unknown,
 }
 
 export async function submitExpense(ctx: FinanceActorContext, raw: unknown, deps: Deps = {}) {
+  const requestId = deps.requestId ?? crypto.randomUUID();
   assertActor(ctx); const input = submitSchema.parse(raw);
   return withTenant(deps.db ?? prisma, ctx.organizationId, async tx => {
     const repository = new ExpenseRepository(tx, ctx.organizationId); await repository.lock(input.id);
@@ -233,7 +235,7 @@ export async function submitExpense(ctx: FinanceActorContext, raw: unknown, deps
       state = "APPROVED"; version++;
       await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "expense.approved_by_policy", resourceType: "expense", resourceId: row.id,
         propertyScopeId: row.propertyId, before: { state: "PENDING_APPROVAL" }, after: { state, submissionId: submission.id },
-        reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: clock.now });
+        reason: input.reason, requestId, occurredAt: clock.now });
     }
     const payload = { expenseId: row.id, propertyId: row.propertyId, ...(row.reservationId ? { reservationId: row.reservationId } : {}),
       submissionId: submission.id, version: row.version + 1, state, ...(approvalId ? { approvalId } : {}) };
@@ -243,11 +245,11 @@ export async function submitExpense(ctx: FinanceActorContext, raw: unknown, deps
       const receipt = await new NotificationRepository(tx,ctx.organizationId).publishExpenseEmergencyNotices(row.id,plan.postHocNotices);
       await writeAuditEvent(tx,{ organizationId:ctx.organizationId,actorId:ctx.actorId,action:"expense.emergency_owner_notified",resourceType:"expense",resourceId:row.id,
         propertyScopeId:row.propertyId,after:{ ownerIds:plan.postHocNotices.map(notice=>notice.ownerId),noticeCount:receipt.count,ownerApprovalBypassed:true },
-        reason:input.reason,requestId:deps.requestId??crypto.randomUUID(),occurredAt:clock.now });
+        reason:input.reason,requestId,occurredAt:clock.now });
     }
     await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "expense.submitted", resourceType: "expense", resourceId: row.id,
       propertyScopeId: row.propertyId, before: facts(row), after: { state, version, submissionId: submission.id, approvalId, policy: plan.snapshot },
-      reason: input.reason, requestId: deps.requestId ?? crypto.randomUUID(), occurredAt: clock.now });
+      reason: input.reason, requestId, occurredAt: clock.now });
     return { id: row.id, version, state, approvalId, idempotent: false };
   });
 }
