@@ -15,6 +15,7 @@ import {recheckFinanceAuthorization} from "./finance-access";
 type Deps={db?:TenantTransactionRunner;requestId?:string};
 /** Creates original drafts only. Submission, invoices, approval, accounting periods and actual payment keep their existing gates. */
 export async function scheduleRecurringExpenses(organizationId:string,deps:Deps={}){
+ const requestId=deps.requestId??randomUUID();
  return withTenant(deps.db??prisma,organizationId,async tx=>{
   const repository=new RecurringExpenseRepository(tx,organizationId),rules=new ConfigRuleRepository(tx,organizationId),finance=new FinanceRepository(tx,organizationId);
   await rules.lockVersion(recurringExpensePolicyKey,"organization",null);await repository.lock();
@@ -29,10 +30,12 @@ export async function scheduleRecurringExpenses(organizationId:string,deps:Deps=
   let created=0;const generated:Array<{input:ExpenseDraftInput;id:string}>=[];
   while(created<policy.batch_size){
    due.sort((a,b)=>a.on.localeCompare(b.on)||a.schedule.id.localeCompare(b.schedule.id));const index=due.findIndex(item=>recurringExpenseDue(item.on,item.schedule,now,item.timezone));if(index===-1)break;
-   const item=due.splice(index,1)[0],input={...item.schedule.draft,occurredOn:item.on,emergency:false,idempotencyKey:randomUUID(),reason:rule.reason},draft=await createExpenseDraft(ctx,input,{db:repository.runner(),requestId:deps.requestId});generated.push({input,id:draft.id});
-   const occurrence=await repository.record({scheduleId:item.schedule.id,on:item.on,configRuleId:rule.id,expenseId:draft.id,createdBy:ctx.actorId,createdAt:now});
+   const item=due.splice(index,1)[0],input={...item.schedule.draft,occurredOn:item.on,emergency:false,idempotencyKey:randomUUID(),reason:rule.reason},draft=await createExpenseDraft(ctx,input,{db:repository.runner(),requestId});generated.push({input,id:draft.id});
+   // Eligibility is evaluated at tick start. Record the occurrence only after its draft exists.
+   const createdAt=await finance.clock();
+   const occurrence=await repository.record({scheduleId:item.schedule.id,on:item.on,configRuleId:rule.id,expenseId:draft.id,createdBy:ctx.actorId,createdAt});
    await writeAuditEvent(tx,{organizationId,actorId:ctx.actorId,action:"expense.recurring_generated",resourceType:"expense",resourceId:draft.id,propertyScopeId:item.schedule.draft.propertyId,
-    after:{occurrenceId:occurrence.id,scheduleId:item.schedule.id,on:item.on,configRuleId:rule.id,timezone:item.timezone},reason:rule.reason,requestId:deps.requestId??randomUUID(),occurredAt:now});
+    after:{occurrenceId:occurrence.id,scheduleId:item.schedule.id,on:item.on,configRuleId:rule.id,timezone:item.timezone},reason:rule.reason,requestId,occurredAt:occurrence.createdAt});
    created++;const next=nextRecurringExpenseDate(item.schedule,item.on);if(next)due.push({...item,on:next});
   }
   for(const item of generated)await recheckExpenseDraftCreation(ctx,tx,item.input,item.id);

@@ -956,7 +956,6 @@ export async function executeAutomationRun(
         after: { status, errorCode, attempt: number },
         reason: "Automation failed safely",
         requestId,
-        occurredAt: now,
       });
       logger.error(
         "automation execution failed",

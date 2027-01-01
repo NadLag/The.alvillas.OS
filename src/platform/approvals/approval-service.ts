@@ -215,6 +215,7 @@ export async function getApproval(actor: NotificationActor, id: string, deps: De
 }
 export async function decideApproval(actor: NotificationActor, raw: unknown, deps: Deps = {}) {
   const input = approvalDecisionSchema.parse(raw); assertActor(actor);
+  deps = { ...deps, requestId: deps.requestId ?? crypto.randomUUID() };
   return withTenant(deps.db ?? prisma, actor.organizationId, async (tx) => {
     const repository = new ApprovalRepository(tx, actor.organizationId);
     const initial = await repository.find(input.id);
@@ -237,7 +238,7 @@ export async function decideApproval(actor: NotificationActor, raw: unknown, dep
       if (row.state === input.decision && row.decidedBy === actor.accountId && row.decisionReason === input.reason) return;
       throw new ApprovalConflictError();
     }
-    const now = new Date();
+    const now = await repository.clock();
     await repository.decide(row.id, input.decision, actor.accountId, input.reason, now);
     await repository.event("ApprovalDecided",row.id,row.propertyId);
     await repository.resolveNotifications(row.id, input.decision, now);

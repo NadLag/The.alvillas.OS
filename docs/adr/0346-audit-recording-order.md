@@ -12,6 +12,8 @@ Use the tenant, native identity, predecessor, request and version to establish a
 
 CRM uses the same request ID for evidence and decisions. It samples the database clock after prerequisite reads and before final rechecks. Revision, audit and outbox keep the same native movement time. Original callback claims remain in the sealed provider evidence. A worker scopes its native outbox reference to the asynchronous invocation. A composite foreign key rejects an absent or foreign parent. Existing authorization, signature, idempotency and source checks still apply.
 
+The recurring expense schedulers use tick time for eligibility. Each occurrence and its audit share a database time sampled after the original draft or plan exists. In a correction the original void and replacement posting share a request. The posting audit follows the reversal and transition while the journal retains its accounting date. Approval stages and the decision share a request even when a caller supplies no request ID.
+
 ## Release and verification
 
 Apply both forward migrations before the new application. Leave old rows without recording metadata. A historical defect stays disqualifying. The application can roll back with the new columns and triggers in place. Verify original-column digests, pending events, role restrictions and tenant isolation before and after a release. Investigate a decreasing clock or a missing edge without changing recorded evidence. Do not replay events to add provenance.
