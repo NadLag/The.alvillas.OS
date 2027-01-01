@@ -85,7 +85,8 @@ async function recovered(actor:AccountActorContext,tx:TenantTransaction,row:Lead
 }
 export async function reviewLeadConversion(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
  const input=canonicalLeadConversionDraft(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
-  const base=await reviewed(actor,tx,input,deps);await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_reviewed",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,mode:input.target.mode,sourceFingerprint:base.sourceFingerprint,reviewFingerprint:base.reviewFingerprint,policyId:base.configured.rule.id},requestId:deps.requestId??randomUUID(),occurredAt:base.now});const fresh=await reviewed(actor,tx,input,deps);if(fresh.reviewFingerprint!==base.reviewFingerprint)throw new LeadConversionConflictError();
+  const base=await reviewed(actor,tx,input,deps);
+  await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_reviewed",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,mode:input.target.mode,sourceFingerprint:base.sourceFingerprint,reviewFingerprint:base.reviewFingerprint,policyId:base.configured.rule.id},requestId:deps.requestId??randomUUID(),occurredAt:await new LeadRepository(tx,actor.organizationId).clock()});const fresh=await reviewed(actor,tx,input,deps);if(fresh.reviewFingerprint!==base.reviewFingerprint)throw new LeadConversionConflictError();
   return{...input,reviewFingerprint:base.reviewFingerprint,owner:present({...actor.authContext,visibleDataClasses:new Set(["personal"]as const)},input.target.mode==="CREATE"?"create":"view",{...ownerResource(actor.organizationId,input.target.mode==="LINK"?{id:input.target.ownerId,createdAt:base.ownerCreatedAt}:undefined),data:base.owner},{},base.now)};
  });
 }
