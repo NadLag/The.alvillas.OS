@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import type { AuditEvent } from "@/platform/audit/audit-event";
+import { currentAuditOrigin } from "@/platform/audit/audit-origin";
 
 type AuditClient = {
   auditLog: {
@@ -17,7 +18,8 @@ type AuditClient = {
         after?: Prisma.InputJsonValue | typeof Prisma.JsonNull;
         reason: string | null;
         requestId: string;
-        occurredAt: Date;
+        occurredAt?: Date;
+        originOutboxId?: string;
       };
     }): Promise<unknown>;
   };
@@ -138,6 +140,11 @@ function toAuditJson(
 }
 
 function auditEventData(event: AuditEvent): Parameters<AuditClient["auditLog"]["create"]>[0]["data"] {
+  const originOutboxId = currentAuditOrigin(event.organizationId);
+  if (!event.requestId.trim()) throw new TypeError("Audit request ID is required");
+  if (event.occurredAt !== undefined && !Number.isFinite(event.occurredAt.getTime())) {
+    throw new TypeError("Invalid audit source time");
+  }
   const reason = normalizeAuditReason(event.reason);
 
   if (isReasonRequiredAuditAction(event.action) && reason === null) {
@@ -157,7 +164,8 @@ function auditEventData(event: AuditEvent): Parameters<AuditClient["auditLog"]["
     after: toAuditJson(event.after),
     reason,
     requestId: event.requestId,
-    occurredAt: event.occurredAt
+    ...(originOutboxId ? { originOutboxId } : {}),
+    ...(event.occurredAt === undefined ? {} : { occurredAt: event.occurredAt })
   };
 }
 

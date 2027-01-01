@@ -340,8 +340,7 @@ export async function createOwner(
       propertyScopeId: null,
       after: owner,
       reason: "S2 owner creation",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return owner;
@@ -474,7 +473,7 @@ export async function revokeOwnerRepresentative(ctx: CoreActorContext, ownerId: 
       organizationId: ctx.organizationId, actorId: ctx.actorId, action: "owner.representative.revoke",
       resourceType: "owner", resourceId: ownerId, ipAddress: meta.ipAddress,
       before: { representativeId, status: before.status }, after: { representativeId, status: "REVOKED" },
-      reason: "Owner representative delegation revoked", requestId: meta.requestId, occurredAt: new Date()
+      reason: "Owner representative delegation revoked", requestId: meta.requestId
     });
   });
 }
@@ -509,8 +508,7 @@ export async function createProperty(
       propertyScopeId: property.id,
       after: property,
       reason: "S2 property creation",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return property;
@@ -596,8 +594,7 @@ export async function transitionPropertyLifecycle(
         readiness: propertyLifecycleReadiness(before, agreements)
       },
       reason: input.reason,
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return {
@@ -725,8 +722,7 @@ export async function upsertPropertyBookingChannel(
       before: before ? compactBookingChannelSummary(before) : null,
       after: compactBookingChannelSummary(channel),
       reason: `F-ORG-10 ${input.sourceKey} booking channel configuration`,
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     await check();
@@ -753,7 +749,7 @@ export async function listPropertyManagementAgreements(
     }
 
     const agreements=await repository.listManagementAgreementsForProperty(propertyId, agreementConfigKeys);
-    await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"owner_agreement.read",resourceType:"property",resourceId:propertyId,propertyScopeId:propertyId,after:{count:agreements.length,rules:agreementConfigKeys.map(key=>({key}))},requestId:deps.requestId??crypto.randomUUID(),occurredAt:new Date()});
+    await writeAuditEvent(tx,{organizationId:ctx.organizationId,actorId:ctx.actorId,action:"owner_agreement.read",resourceType:"property",resourceId:propertyId,propertyScopeId:propertyId,after:{count:agreements.length,rules:agreementConfigKeys.map(key=>({key}))},requestId:deps.requestId??crypto.randomUUID()});
     await currentAgreementFinancialAuthority(ctx,tx,propertyId);
     return agreements;
   });
@@ -816,8 +812,7 @@ export async function createManagementAgreement(
       propertyScopeId: property.id,
       after: compactAgreementSummary(created),
       reason: input.reason,
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     await currentAgreementFinancialAuthority(ctx,tx,input.propertyId,true);
@@ -880,8 +875,7 @@ export async function amendManagementAgreement(
       before: compactAgreementSummary(before),
       after: compactAgreementSummary(after),
       reason: input.reason,
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     await currentAgreementFinancialAuthority(ctx,tx,input.propertyId,true);
@@ -931,8 +925,7 @@ export async function updatePropertyOwnership(
         owners: property.owners
       },
       reason: ownershipInput.reason,
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return property;
@@ -977,8 +970,7 @@ export async function updatePropertyOperatingProfile(
         operatingProfile: property.operatingProfile
       },
       reason: "F-ORG-06 property operating profile update",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return property;

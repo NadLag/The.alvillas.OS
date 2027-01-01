@@ -155,7 +155,6 @@ export async function saveOperationSeries(
       after: series,
       reason: value.reason,
       ...meta,
-      occurredAt: new Date(),
     });
     return saved;
   });

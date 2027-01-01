@@ -28,5 +28,5 @@ export async function initializeReservationHistory(tx: TenantTransaction, ctx: R
     return;
   }
   const snapshot = await captureConfirmation(tx, ctx, reservation.id, quote, 1);
-  await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "reservation.financial_snapshot.captured", resourceType: "reservation", resourceId: reservation.id, propertyScopeId: reservation.propertyId, after: { snapshotId: snapshot.id, version: 1 }, reason: "Confirmation rules locked", requestId: meta.requestId, ipAddress: meta.ipAddress, occurredAt: new Date() });
+  await writeAuditEvent(tx, { organizationId: ctx.organizationId, actorId: ctx.actorId, action: "reservation.financial_snapshot.captured", resourceType: "reservation", resourceId: reservation.id, propertyScopeId: reservation.propertyId, after: { snapshotId: snapshot.id, version: 1 }, reason: "Confirmation rules locked", requestId: meta.requestId, ipAddress: meta.ipAddress });
 }

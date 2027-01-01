@@ -120,8 +120,7 @@ export async function teamAudit(
     propertyScopeId: deps.propertyScopeId,
     after,
     reason,
-    requestId: deps.requestId ?? randomUUID(),
-    occurredAt: new Date()
+    requestId: deps.requestId ?? randomUUID()
   });
 }
 async function member(

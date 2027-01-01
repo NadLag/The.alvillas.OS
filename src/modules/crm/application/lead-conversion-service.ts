@@ -84,6 +84,7 @@ async function recovered(actor:AccountActorContext,tx:TenantTransaction,row:Lead
  await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_recovered",resourceType:"lead",resourceId:row.leadId,after:{leadId:row.leadId,conversionId:row.id,ownerId:row.ownerId,commandHash:row.commandHash},requestId:deps.requestId??randomUUID(),occurredAt:base.now});await readFence(actor,tx,row,base);return receipt(row,true);
 }
 export async function reviewLeadConversion(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
+ deps={...deps,requestId:deps.requestId??randomUUID()};
  const input=canonicalLeadConversionDraft(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
   const base=await reviewed(actor,tx,input,deps);
   await writeAuditEvent(tx,{organizationId:actor.organizationId,actorId:actor.actorId,action:"crm.lead_conversion_reviewed",resourceType:"lead",resourceId:input.leadId,after:{leadId:input.leadId,mode:input.target.mode,sourceFingerprint:base.sourceFingerprint,reviewFingerprint:base.reviewFingerprint,policyId:base.configured.rule.id},requestId:deps.requestId??randomUUID(),occurredAt:await new LeadRepository(tx,actor.organizationId).clock()});const fresh=await reviewed(actor,tx,input,deps);if(fresh.reviewFingerprint!==base.reviewFingerprint)throw new LeadConversionConflictError();
@@ -91,6 +92,7 @@ export async function reviewLeadConversion(actor:AccountActorContext,raw:unknown
  });
 }
 export async function admitLeadConversion(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
+ deps={...deps,requestId:deps.requestId??randomUUID()};
  const input=canonicalLeadConversionCommand(raw),draft=canonicalLeadConversionDraft({leadId:input.leadId,profileRevisionId:input.profileRevisionId,signedStageId:input.signedStageId,target:input.target});
  const budget=await withTenant(deps.db,actor.organizationId,async tx=>{
   const existing=await new LeadConversionRepository(tx,actor.organizationId).byNonce(input.idempotencyKey);if(existing){if(existing.createdBy!==actor.actorId||existing.leadId!==input.leadId)throw new LeadAccessError();return null;}

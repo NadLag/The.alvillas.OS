@@ -53,6 +53,7 @@ describe("native pipeline supporting record selection",()=>{
   for(const event of events){
    const decision=actions.includes(event.action);
    if(!decision&&!["documents.history_read","documents.signature.history_read"].includes(event.action))continue;
+   if(!event.occurredAt)throw Error("Expected a native evidence time");
    const previous=lastByRequest.get(event.requestId);
    if(previous){
     expect(event.occurredAt.getTime(),event.action).toBeGreaterThanOrEqual(previous.getTime());

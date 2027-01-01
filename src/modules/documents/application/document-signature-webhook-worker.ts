@@ -4,6 +4,7 @@ import { prisma } from "@/platform/db/client";
 import { withTenant, type TenantTransaction, type TenantTransactionRunner } from "@/platform/db/tenant";
 import { OutboxRepository } from "@/platform/events/outbox-repository";
 import { writeAuditEvent } from "@/platform/audit/audit-writer";
+import { withAuditOrigin } from "@/platform/audit/audit-origin";
 import type { SignatureProvider } from "@/platform/providers";
 import { captureSignatureRequest, assertSignatureRequestObservation, signatureRequestObservationSchema, signatureObservationFactsSchema } from "@/platform/providers/signature-request";
 import { DocumentAccessError, DocumentConflictError } from "../domain/document-command";
@@ -44,7 +45,11 @@ async function retain(reference: Reference, value: SignatureProviderObservation,
   });
 }
 export async function executeSignatureWebhookReference(raw: unknown, deps: Dependencies = {}) {
-  const reference = referenceSchema.parse(raw), db = deps.db ?? prisma, current = await withTenant(db, reference.organizationId, async tx => { const source = await referenced(tx, reference, deps.env); return { ...source, recorded: await source.repository.webhookEvidence(source.row.id) }; });
+  const reference = referenceSchema.parse(raw);
+  return withAuditOrigin(reference, () => observeSignatureWebhook(reference, { ...deps, requestId: deps.requestId ?? randomUUID() }));
+}
+async function observeSignatureWebhook(reference: Reference, deps: Dependencies) {
+  const db = deps.db ?? prisma, current = await withTenant(db, reference.organizationId, async tx => { const source = await referenced(tx, reference, deps.env); return { ...source, recorded: await source.repository.webhookEvidence(source.row.id) }; });
   if (current.recorded.some(row => row.kind !== "UNCERTAIN")) {
     const completion = current.recorded.find(row => row.kind === "COMPLETION"); if (completion) await withTenant(db, reference.organizationId, tx => admitOriginalSignedArchive(tx, new SignedSignatureRepository(tx, reference.organizationId), completion, deps));
     return { webhookId: current.row.id, state: "RECORDED" as const };

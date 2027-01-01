@@ -67,7 +67,19 @@ async function callback(f:ProviderFixture,event:"DOCUMENT_OPENED"|"DOCUMENT_COMP
  const prepared=await withTenant(db,f.organizationId,tx=>tx.signatureProviderEvidence.findFirstOrThrow({where:{signatureId:f.signature.saved.id,kind:"PREPARED"}}));if(!prepared.providerRequestId)throw Error("Actual acknowledged native provider identity required");
  const actual=await f.http.provider.readSignatureRequest({requestId:prepared.providerRequestId,reference:f.signature.saved.id}),bytes=new TextEncoder().encode(JSON.stringify({event,createdAt:new Date().toISOString(),payload:{envelopeId:prepared.providerRequestId,externalId:f.signature.saved.id,source:"DOCUMENT",status:actual.status,completedAt:f.http.state.lifecycle.completedAt??null,
   recipients:actual.recipients.map(recipient=>({id:recipient.id,envelopeId:prepared.providerRequestId,role:recipient.role,readStatus:recipient.readStatus,signingStatus:recipient.signingStatus,sendStatus:recipient.sendStatus,signedAt:recipient.signedAt,expiresAt:recipient.expiresAt}))}})),receipt=await receiveSignatureWebhook({organizationId:f.organizationId,providerScopeHash:prepared.providerScopeHash},f.deps.env.DOCUMENSO_WEBHOOK_SECRET,bytes,f.deps),work=await reference(f.organizationId,signatureWebhookOutboxKey(receipt.id));
- expect((await executeSignatureWebhookReference(work,f.deps)).state).toBe("RECORDED");return{receipt,reference:work};
+ expect((await executeSignatureWebhookReference(work,f.deps)).state).toBe("RECORDED");
+ await withTenant(db,f.organizationId,async tx=>{
+  const parent=await tx.auditLog.findFirstOrThrow({where:{organizationId:f.organizationId,action:"documents.signature.webhook_received",resourceId:receipt.id}});
+  const children=await tx.auditLog.findMany({where:{organizationId:f.organizationId,originOutboxId:work.outboxEventId},orderBy:{recordingOrder:"asc"}});
+  expect(children.some(row=>row.action==="documents.signature.provider_observed")).toBe(true);
+  expect(new Set(children.map(row=>row.requestId)).size).toBe(1);
+  for(const row of children){
+   expect(row.recordingTransaction).not.toBe(parent.recordingTransaction);
+   expect(row.recordingOrder!.gt(parent.recordingOrder!)).toBe(true);
+   expect(row.createdAt.getTime()).toBeGreaterThanOrEqual(parent.createdAt.getTime());
+  }
+ });
+ return{receipt,reference:work};
 }
 return{fixture,admit,reference,providerFixture,prepareAndSend,callback};
 }

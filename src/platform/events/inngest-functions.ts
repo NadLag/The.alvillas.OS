@@ -1,4 +1,5 @@
 import { tickSupplierAlerts } from "@/platform/notifications/supplier-alerts";
+import { withAuditOrigin } from "@/platform/audit/audit-origin";
 import { kpiCalendarNeedsRefresh, refreshKpiCalendar } from "@/modules/finance/application/kpi-materialization-job";
 import { tickScheduledReports } from "@/modules/finance/application/scheduled-report-job";
 import { tickAssetWarrantyReminders } from "@/modules/assets/application/warranty-alerts";
@@ -58,6 +59,11 @@ import {executeDocumentGenerationReference,failDocumentGenerationReference} from
 
 export { outboxDispatchEvent };
 export const outboxDispatchInput = z.object({ organizationId: z.string().uuid(), outboxEventId: z.string().uuid() }).strict();
+function fromOutbox<T>(reference: unknown, execute: () => T): T {
+  const source = outboxDispatchInput.safeParse(reference);
+  if (!source.success) throw new NonRetriableError("outbox_reference_invalid");
+  return withAuditOrigin(source.data, execute);
+}
 
 const runtime = inngestRuntime();
 const schedulesEnabled = inngestSchedulesEnabled();
@@ -308,7 +314,7 @@ export async function consumeAutomationReference(input: unknown, eventType: stri
   const { organizationId, outboxEventId } = parsed.data;
   const event = await withTenant(db, organizationId, tx => new OutboxRepository(tx,organizationId).event(outboxEventId));
   if (!event || event.type !== eventType || !(automationEvents as readonly string[]).includes(eventType)) throw new NonRetriableError("automation_reference_denied");
-  return enqueueAutomationEvent(organizationId,outboxEventId,{db});
+  return withAuditOrigin(parsed.data, () => enqueueAutomationEvent(organizationId,outboxEventId,{db}));
 }
 const triggerGroups = Array.from({length:Math.ceil(automationEvents.length/10)},(_,index)=>automationEvents.slice(index*10,index*10+10));
 const inventoryMinimumEvent = "InventoryBelowMinimum";
@@ -387,19 +393,19 @@ export const consumeInventoryMinimums = automationConsumer(
 export const recognizeSupplierInvoices = inngest.createFunction({ id: "supplier-invoice-recognition", name: "ALVILLAS OS financial commands",
   triggers: [{ event: supplierInvoiceRecognitionRequested }, { event: supplierInvoiceReversalRequested },{event:employeeCompensationSubmissionRequested},{event:employeeCompensationRecognitionRequested},{event:employeeMonthlyRunRequested},{event:employeeEarningRunRequested},{event:externalPaymentCaptureRequested},{event:externalPaymentRefundRequested}], concurrency: { limit: 1 }, retries: 3
 }, async ({ event, step }) => event.name===externalPaymentRefundRequested?
-  step.run("refund-original-provider-capture",()=>executeExternalPaymentRefundReference(event.data)):
+  step.run("refund-original-provider-capture",()=>fromOutbox(event.data, () => executeExternalPaymentRefundReference(event.data))):
   event.name===externalPaymentCaptureRequested?
-  step.run("capture-original-external-order",()=>executeExternalPaymentCaptureReference(event.data)):
+  step.run("capture-original-external-order",()=>fromOutbox(event.data, () => executeExternalPaymentCaptureReference(event.data))):
   event.name===employeeEarningRunRequested?
-  step.run("create-reviewed-actual-earning-run",()=>executeEmployeeEarningRunReference(event.data,{eventType:event.name})):
+  step.run("create-reviewed-actual-earning-run",()=>fromOutbox(event.data, () => executeEmployeeEarningRunReference(event.data,{eventType:event.name}))):
   event.name===employeeMonthlyRunRequested?
-  step.run("create-reviewed-monthly-contractual-run",()=>executeEmployeeMonthlyRunReference(event.data,{eventType:event.name})):
+  step.run("create-reviewed-monthly-contractual-run",()=>fromOutbox(event.data, () => executeEmployeeMonthlyRunReference(event.data,{eventType:event.name}))):
   event.name===employeeCompensationRecognitionRequested?
-  step.run("recognize-actual-approved-employee-claim",()=>executeEmployeeCompensationFinancialReference(event.data,{eventType:event.name})):
+  step.run("recognize-actual-approved-employee-claim",()=>fromOutbox(event.data, () => executeEmployeeCompensationFinancialReference(event.data,{eventType:event.name}))):
   event.name===employeeCompensationSubmissionRequested?
-  step.run("submit-actual-completed-employee-work",()=>executeEmployeeCompensationSubmissionReference(event.data,{eventType:event.name})):
+  step.run("submit-actual-completed-employee-work",()=>fromOutbox(event.data, () => executeEmployeeCompensationSubmissionReference(event.data,{eventType:event.name}))):
   step.run(event.name === supplierInvoiceReversalRequested ? "reverse-actual-recognized-invoice" : "recognize-actual-approved-invoice",
-  () => executeSupplierInvoiceRecognitionReference(event.data, { eventType: event.name })));
+  () => fromOutbox(event.data, () => executeSupplierInvoiceRecognitionReference(event.data, { eventType: event.name }))));
 const failedInvoiceExecution = z.object({ function_id: z.literal("alvillas-os-supplier-invoice-recognition"),
   event: z.object({ name: z.enum([supplierInvoiceRecognitionRequested, supplierInvoiceReversalRequested,employeeCompensationSubmissionRequested,employeeCompensationRecognitionRequested,employeeMonthlyRunRequested,employeeEarningRunRequested,externalPaymentCaptureRequested,externalPaymentRefundRequested]), data: outboxDispatchInput }) });
 // The SDK's automatic onFailure registration omits concurrency. An explicit consumer
@@ -409,34 +415,34 @@ export const failSupplierInvoiceRecognitions = inngest.createFunction({ id: "sup
 }, async ({ event, step }) => {
   const failure = failedInvoiceExecution.safeParse(event.data);
   if (!failure.success) throw new NonRetriableError("supplier_invoice_failure_reference_denied");
-  if(failure.data.event.name===externalPaymentRefundRequested)return step.run("retain-unconfirmed-original-refund-outcome",()=>failExternalPaymentRefundReference(failure.data.event.data));
-  if(failure.data.event.name===externalPaymentCaptureRequested)return step.run("retain-unconfirmed-original-provider-outcome",()=>failExternalPaymentCaptureReference(failure.data.event.data));
-  if(failure.data.event.name===employeeEarningRunRequested)return step.run("record-terminal-earning-run-failure",()=>failEmployeeEarningRunReference(failure.data.event.data,{eventType:employeeEarningRunRequested}));
-  if(failure.data.event.name===employeeMonthlyRunRequested)return step.run("record-terminal-monthly-run-failure",()=>failEmployeeMonthlyRunReference(failure.data.event.data,{eventType:employeeMonthlyRunRequested}));
-  if(failure.data.event.name===employeeCompensationRecognitionRequested)return step.run("record-terminal-employee-recognition-failure",()=>failEmployeeCompensationFinancialReference(failure.data.event.data,{eventType:employeeCompensationRecognitionRequested}));
-  if(failure.data.event.name===employeeCompensationSubmissionRequested)return step.run("record-terminal-employee-submission-failure",()=>failEmployeeCompensationSubmissionReference(failure.data.event.data,{eventType:employeeCompensationSubmissionRequested}));
+  if(failure.data.event.name===externalPaymentRefundRequested)return step.run("retain-unconfirmed-original-refund-outcome",()=>fromOutbox(failure.data.event.data, () => failExternalPaymentRefundReference(failure.data.event.data)));
+  if(failure.data.event.name===externalPaymentCaptureRequested)return step.run("retain-unconfirmed-original-provider-outcome",()=>fromOutbox(failure.data.event.data, () => failExternalPaymentCaptureReference(failure.data.event.data)));
+  if(failure.data.event.name===employeeEarningRunRequested)return step.run("record-terminal-earning-run-failure",()=>fromOutbox(failure.data.event.data, () => failEmployeeEarningRunReference(failure.data.event.data,{eventType:employeeEarningRunRequested})));
+  if(failure.data.event.name===employeeMonthlyRunRequested)return step.run("record-terminal-monthly-run-failure",()=>fromOutbox(failure.data.event.data, () => failEmployeeMonthlyRunReference(failure.data.event.data,{eventType:employeeMonthlyRunRequested})));
+  if(failure.data.event.name===employeeCompensationRecognitionRequested)return step.run("record-terminal-employee-recognition-failure",()=>fromOutbox(failure.data.event.data, () => failEmployeeCompensationFinancialReference(failure.data.event.data,{eventType:employeeCompensationRecognitionRequested})));
+  if(failure.data.event.name===employeeCompensationSubmissionRequested)return step.run("record-terminal-employee-submission-failure",()=>fromOutbox(failure.data.event.data, () => failEmployeeCompensationSubmissionReference(failure.data.event.data,{eventType:employeeCompensationSubmissionRequested})));
   return step.run(failure.data.event.name === supplierInvoiceReversalRequested ? "record-terminal-reversal-failure" : "record-terminal-recognition-failure",
-    () => failSupplierInvoiceRecognitionReference(failure.data.event.data, { eventType: failure.data.event.name }));
+    () => fromOutbox(failure.data.event.data, () => failSupplierInvoiceRecognitionReference(failure.data.event.data, { eventType: failure.data.event.name })));
 });
 export const generateDocuments=inngest.createFunction({id:"native-document-generation",name:"ALVILLAS OS document generation",triggers:[{event:documentGenerationRequested}],concurrency:{limit:1},retries:3},
-  async({event,step})=>step.run("publish-original-native-document",()=>executeDocumentGenerationReference(event.data)));
+  async({event,step})=>step.run("publish-original-native-document",()=>fromOutbox(event.data, () => executeDocumentGenerationReference(event.data))));
 const failedDocumentExecution=z.object({function_id:z.literal("alvillas-os-native-document-generation"),event:z.object({name:z.literal(documentGenerationRequested),data:outboxDispatchInput})});
 export const failDocumentGenerations=inngest.createFunction({id:"native-document-generation-failure",name:"ALVILLAS OS retained document generation failures",triggers:[{event:"inngest/function.failed",if:"event.data.function_id == 'alvillas-os-native-document-generation'"}],concurrency:{limit:1},retries:3},
-  async({event,step})=>{const failure=failedDocumentExecution.safeParse(event.data);if(!failure.success)throw new NonRetriableError("document_generation_failure_reference_denied");return step.run("retain-original-generation-failure",()=>failDocumentGenerationReference(failure.data.event.data));});
+  async({event,step})=>{const failure=failedDocumentExecution.safeParse(event.data);if(!failure.success)throw new NonRetriableError("document_generation_failure_reference_denied");return step.run("retain-original-generation-failure",()=>fromOutbox(failure.data.event.data, () => failDocumentGenerationReference(failure.data.event.data)));});
 export const prepareSignatures=inngest.createFunction({id:"native-signature-preparation",name:"ALVILLAS OS private signature preparation",triggers:[{event:signaturePreparationRequested}],concurrency:{limit:1},retries:3},
-  async({event,step})=>step.run("prepare-original-private-signature-once",()=>executeSignaturePreparationReference(event.data)));
+  async({event,step})=>step.run("prepare-original-private-signature-once",()=>fromOutbox(event.data, () => executeSignaturePreparationReference(event.data))));
 export const distributeSignatures=inngest.createFunction({id:"native-signature-distribution",name:"ALVILLAS OS explicit signature distribution",triggers:[{event:signatureDistributionRequested}],concurrency:{limit:1},retries:3},
-  async({event,step})=>step.run("distribute-original-private-signature-once",()=>executeComposedSignatureDistributionReference(event.data)));
+  async({event,step})=>step.run("distribute-original-private-signature-once",()=>fromOutbox(event.data, () => executeComposedSignatureDistributionReference(event.data))));
 export const admitGuestAgreementSignatures=inngest.createFunction({id:"native-guest-agreement-signature-admission",name:"ALVILLAS OS released guest agreement signature admission",triggers:[{event:guestHubAgreementSignatureRequested}],concurrency:{limit:1},retries:3},
- async({event,step})=>step.run("admit-original-guest-agreement-distribution",()=>admitGuestAgreementSignatureReference(event.data)));
+ async({event,step})=>step.run("admit-original-guest-agreement-distribution",()=>fromOutbox(event.data, () => admitGuestAgreementSignatureReference(event.data))));
 export const observeSignatureWebhooks=inngest.createFunction({id:"native-signature-webhook-observation",name:"ALVILLAS OS authenticated original signature observations",triggers:[{event:signatureWebhookReceived}],concurrency:{limit:1},retries:3},
-  async({event,step})=>step.run("verify-original-authenticated-signature-observation",()=>executeSignatureWebhookReference(event.data)));
+  async({event,step})=>step.run("verify-original-authenticated-signature-observation",()=>fromOutbox(event.data, () => executeSignatureWebhookReference(event.data))));
 export const recoverSignatureIdentities=inngest.createFunction({id:"native-signature-identity-recovery",name:"ALVILLAS OS reviewed original signature identity recovery",triggers:[{event:signatureIdentityRecoveryRequested}],concurrency:{limit:1},retries:3},
-  async({event,step})=>step.run("bind-reviewed-original-signature-through-readback",()=>executeSignatureIdentityRecoveryReference(event.data)));
+  async({event,step})=>step.run("bind-reviewed-original-signature-through-readback",()=>fromOutbox(event.data, () => executeSignatureIdentityRecoveryReference(event.data))));
 export const archiveSignedDocuments=inngest.createFunction({id:"native-signed-document-archive",name:"ALVILLAS OS original signed document archive",triggers:[{event:signedArchiveRequested}],concurrency:{limit:1},retries:3},
-  async({event,step})=>step.run("retain-original-signed-pdf-and-certificate",()=>executeSignedArchiveReference(event.data)));
-export const advanceNativeOnboarding=inngest.createFunction({id:"native-onboarding-activation",name:"ALVILLAS OS native onboarding activation",triggers:[{event:onboardingActivationRequested},{event:onboardingActivationContinuationRequested}],concurrency:{limit:1},retries:3},async({event,step})=>step.run("advance-original-native-activation",()=>executeOnboardingActivationJob(event.data,{db:prisma})));
+  async({event,step})=>step.run("retain-original-signed-pdf-and-certificate",()=>fromOutbox(event.data, () => executeSignedArchiveReference(event.data))));
+export const advanceNativeOnboarding=inngest.createFunction({id:"native-onboarding-activation",name:"ALVILLAS OS native onboarding activation",triggers:[{event:onboardingActivationRequested},{event:onboardingActivationContinuationRequested}],concurrency:{limit:1},retries:3},async({event,step})=>step.run("advance-original-native-activation",()=>fromOutbox(event.data, () => executeOnboardingActivationJob(event.data,{db:prisma}))));
 export const reconcileInventoryMinimums=inngest.createFunction({id:"native-inventory-minimum-reconciliation",name:"ALVILLAS OS original inventory minimum reconciliation",triggers:[{event:inventoryReorderConfigurationRequested}],concurrency:{limit:1},retries:3},async({event,step})=>{
- const source=outboxDispatchInput.safeParse(event.data);if(!source.success)throw new NonRetriableError("inventory_reorder_reference_invalid");return step.run("reconcile-original-configured-inventory",()=>consumeInventoryReorderConfiguration(source.data.organizationId,source.data.outboxEventId));
+ const source=outboxDispatchInput.safeParse(event.data);if(!source.success)throw new NonRetriableError("inventory_reorder_reference_invalid");return step.run("reconcile-original-configured-inventory",()=>fromOutbox(source.data, () => consumeInventoryReorderConfiguration(source.data.organizationId,source.data.outboxEventId)));
 });
 export const inngestFunctions = [eventOnlyPreview() ? previewFeedSync : dispatchOutbox,...consumeAutomations,consumeInventoryMinimums,...(outboxRecovery ? [outboxRecovery] : []),...(schedulesEnabled ? [scheduledBusinessWork] : []),recognizeSupplierInvoices,failSupplierInvoiceRecognitions,generateDocuments,failDocumentGenerations,prepareSignatures,distributeSignatures,admitGuestAgreementSignatures,observeSignatureWebhooks,recoverSignatureIdentities,archiveSignedDocuments,advanceNativeOnboarding,reconcileInventoryMinimums];

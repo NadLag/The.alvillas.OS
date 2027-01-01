@@ -99,6 +99,7 @@ export class HouseholdRepository {
 }
 
 export class HouseholdScope {
+  private readonly requestId = randomUUID();
   constructor(
     readonly tx: TenantTransaction,
     readonly identity: HouseholdIdentity,
@@ -178,10 +179,9 @@ export class HouseholdScope {
   async auditTrail(after?: { occurredAt: Date; id: string }) {
     this.require("audit");
     const rows = await this.tx.personalAuditEvent.findMany({
-      where: { ...this.key, ...(after ? { OR: [{ occurredAt: { lt: after.occurredAt } }, {
-        occurredAt: after.occurredAt, id: { lt: after.id }
-      }] } : {}) },
-      orderBy: [{ occurredAt: "desc" }, { id: "desc" }], take: 51,
+      where: this.key,
+      ...(after ? { cursor: { organizationId_householdId_id: { ...this.key, id: after.id } }, skip: 1 } : {}),
+      orderBy: [{ recordingOrder: { sort: "desc", nulls: "last" } }, { occurredAt: "desc" }, { id: "desc" }], take: 51,
       select: { id: true, action: true, occurredAt: true, actorId: true, resourceId: true }
     });
     return {
@@ -192,12 +192,12 @@ export class HouseholdScope {
 
   audit(action: string, resourceType: string, resourceId: string | null, before?: unknown, after?: unknown, reason?: string) {
     return writeAuditEvent({ auditLog: { create: ({ data }) => {
-      const { propertyScopeId, actorId, ...event } = data;
-      if (propertyScopeId !== null || actorId !== this.identity.accountId) throw new PersonalAccessDenied();
+      const { propertyScopeId, actorId, originOutboxId, ...event } = data;
+      if (originOutboxId || propertyScopeId !== null || actorId !== this.identity.accountId) throw new PersonalAccessDenied();
       return this.tx.personalAuditEvent.create({ data: { ...event, householdId: this.id, actorId } });
     } } }, {
       organizationId: this.identity.organizationId, actorId: this.identity.accountId,
-      action, resourceType, resourceId, before, after, reason, requestId: randomUUID(), occurredAt: new Date()
+      action, resourceType, resourceId, before, after, reason, requestId: this.requestId
     });
   }
 }

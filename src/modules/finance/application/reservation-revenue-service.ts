@@ -745,8 +745,7 @@ export async function recordReservationAccommodationRevenue(
         }))
       }),
       reason: "S6 reservation revenue posting",
-      requestId: meta.requestId,
-      occurredAt: new Date()
+      requestId: meta.requestId
     });
 
     return result;

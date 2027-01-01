@@ -203,8 +203,7 @@ export async function savePropertyTemplate(ctx: TemplateActorContext, raw: unkno
       propertyScopeId: input.propertyId,
       before,
       after,
-      reason: input.reason,
-      occurredAt: new Date()
+      reason: input.reason
     });
     await inventoryAuthority();
     if (input.kind !== "SERVICE_CATALOG") return after;
@@ -497,8 +496,7 @@ export async function changePropertyTemplate(ctx: TemplateActorContext, raw: unk
         values: Object.fromEntries(Object.keys(base).map((p) => [p, readSetting(before, p) ?? null]))
       },
       after: { revision: revision.revision, templateVersionId: template.id, snapshot, overrides },
-      reason: input.reason,
-      occurredAt: new Date()
+      reason: input.reason
     });
     await writeAuthority(kind);
     await inventoryApplicability();

@@ -55,6 +55,7 @@ function retainedCommand(row:LeadStageRevision,env?:NodeJS.ProcessEnv){
 }
 
 export async function reviewLeadStage(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
+  deps={...deps,requestId:deps.requestId??randomUUID()};
   const input=canonicalLeadStageDraft(raw);return withTenant(deps.db,actor.organizationId,async tx=>{
     const base=await draftContext(actor,tx,input,deps);
     // Evidence reads write their own audits. The policy snapshot time predates those reads.
@@ -63,6 +64,7 @@ export async function reviewLeadStage(actor:AccountActorContext,raw:unknown,deps
   },input.toStage==="GO_LIVE"?{timeout:120000}:undefined);
 }
 export async function admitLeadStage(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
+  deps={...deps,requestId:deps.requestId??randomUUID()};
   const input=canonicalLeadStageCommand(raw);
   const budget=await withTenant(deps.db,actor.organizationId,async tx=>{
     const base=await leadContext(actor,tx,input.leadId),configured=await settings(tx,actor.organizationId,base.now),existing=await base.repository.byNonce(input.idempotencyKey);
@@ -102,6 +104,7 @@ export async function readLeadStageHistory(actor:AccountActorContext,raw:unknown
 
 /** Native catalogs select records; the existing review/admission protocol remains the sole stage writer. */
 export async function readLeadStageEvidenceChoices(actor:AccountActorContext,raw:unknown,deps:LeadDependencies){
+  deps={...deps,requestId:deps.requestId??randomUUID()};
  const input=leadStageEvidenceChoicesInputSchema.parse(raw),draft=canonicalLeadStageDraft({leadId:input.leadId,previousRevisionId:input.previousRevisionId,toStage:input.toStage,evidenceReferences:input.evidenceReferences});
  return withTenant(deps.db,actor.organizationId,async tx=>{
   const base=await leadContext(actor,tx,input.leadId),configured=await settings(tx,actor.organizationId,base.now),edge=configuredLeadTransition(base.position,draft,configured.policy),prefix=leadStageEvidencePrefix(edge.transition.evidence,draft);

@@ -98,7 +98,11 @@ export class AuditRepository {
   async list(filters: AuditHistoryFilters, limit: number): Promise<AuditHistoryRow[]> {
     return this.tx.auditLog.findMany({
       where: whereFor(this.organizationId, filters),
-      orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+      // Keep internal sequence, transaction and worker references out of every projection.
+      select: { id:true, actorId:true, action:true, resourceType:true, resourceId:true, ipAddress:true,
+        deviceId:true, propertyScopeId:true, before:true, after:true, reason:true, requestId:true,
+        occurredAt:true, createdAt:true },
+      orderBy: [{ recordingOrder: { sort: "desc", nulls: "last" } }, { occurredAt: "desc" }, { id: "desc" }],
       take: limit
     });
   }

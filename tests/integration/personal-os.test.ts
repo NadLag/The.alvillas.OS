@@ -54,6 +54,22 @@ const input = (kind = "INCOME", changes: Record<string, unknown> = {}) => ({
 });
 
 describe("Personal OS on isolated PostgreSQL", () => {
+  it("keeps one household request in native order across a page boundary without publishing recording metadata", async () => {
+    const {actor, household} = await fixture();
+    await households.scoped(actor, household, async scope => {
+      for(let i=0;i<51;i++) await scope.audit("personal.test_" + i,"personal_household",household);
+      const first = await scope.auditTrail();
+      expect(first.items.map(row=>row.action)).toEqual(Array.from({length:50},(_,i)=>"personal.test_"+(50-i)));
+      expect(first.items[0]).not.toHaveProperty("recordingOrder");
+      expect(first.next).toBeDefined();
+      const next = await scope.auditTrail(first.next);
+      expect(next.items[0].action).toBe("personal.test_0");
+      const rows=await scope.tx.personalAuditEvent.findMany({where:{...scope.key,action:{startsWith:"personal.test_"}}});
+      expect(new Set(rows.map(row=>row.requestId)).size).toBe(1);
+      expect(new Set(rows.map(row=>row.recordingTransaction)).size).toBe(1);
+      expect(new Set(rows.map(row=>row.recordingOrder?.toString())).size).toBe(51);
+    });
+  });
   it("isolates household and tenant reads, authorizes only grants and preserves a private audit", async () => {
     const { actor, child, financeActor, household, organizationId } = await fixture();
     const other = await fixture();

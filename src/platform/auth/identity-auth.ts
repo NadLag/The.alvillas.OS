@@ -338,8 +338,7 @@ async function createAuthSession(
         expiresAt: expiresAt.toISOString()
       },
       reason: "Account access",
-      requestId: requestId(input.headers),
-      occurredAt: new Date()
+      requestId: requestId(input.headers)
     });
 
     return session.id;
