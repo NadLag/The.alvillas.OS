@@ -22,6 +22,8 @@ For CRM and template reads the audit states the operation's purpose. A read has 
 
 ## Release and verification
 
+The sequence belongs exclusively to the recording function owner. A provider can apply named grants at creation even when PUBLIC has no privileges. The follow-up migration removes non-owner grants from this sequence alone, verifies the function owner and rejects dependent grants that would require a cascade. It preserves the sequence value, other objects, provider defaults and all audit records. Check the effective application privileges again after any role provisioning.
+
 Apply both forward migrations before the new application. Leave old rows without recording metadata. A historical defect stays disqualifying. The application can roll back with the new columns and triggers in place. Verify original-column digests, pending events, role restrictions and tenant isolation before and after a release. Investigate a decreasing clock or a missing edge without changing recorded evidence. Do not replay events to add provenance.
 
 The writer requests only the original primary key on insert. The upgrade test compares complete pre-existing row bodies and PostgreSQL tuple versions, including the requirement that the new recording columns stay null on old rows.
