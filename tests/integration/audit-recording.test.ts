@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { withAuditOrigin } from "@/platform/audit/audit-origin";
@@ -32,6 +33,34 @@ beforeAll(async () => {
 afterAll(async () => { await db?.$disconnect(); await admin?.$disconnect(); });
 
 describe("database recording order", () => {
+  it("removes named provider grants only from the audit sequence and preserves trigger ownership", async () => {
+    const migration = readFileSync("prisma/migrations/20270102100000_audit_sequence_privileges/migration.sql", "utf8");
+    const rollback = new Error("Rollback the isolated permission fixture");
+    await expect(admin.$transaction(async tx => {
+      // Model the resulting ACL without changing cluster-wide role defaults.
+      await tx.$executeRaw`CREATE TEMP SEQUENCE other_allocator`;
+      await tx.$executeRaw`GRANT SELECT, USAGE, UPDATE ON SEQUENCE
+        public.audit_recording_order_seq, pg_temp.other_allocator TO alvillas_ops_tests`;
+      const grants = () => tx.$queryRaw<Array<{ direct: boolean; unrelated: boolean; trigger_owner: boolean }>>`
+        SELECT has_sequence_privilege('alvillas_ops_tests', s.oid, 'SELECT,USAGE,UPDATE') AS direct,
+          has_sequence_privilege('alvillas_ops_tests', 'pg_temp.other_allocator', 'UPDATE') AS unrelated,
+          p.prosecdef AND p.proowner = s.relowner AND
+            has_sequence_privilege(p.proowner, s.oid, 'USAGE') AS trigger_owner
+        FROM pg_class s, pg_proc p
+        WHERE s.oid = 'public.audit_recording_order_seq'::regclass
+          AND p.oid = 'public.stamp_audit_recording()'::regprocedure`;
+      expect(await grants()).toEqual([{ direct: true, unrelated: true, trigger_owner: true }]);
+      for (let pass = 0; pass < 2; pass++) {
+        await tx.$executeRawUnsafe(migration);
+        expect(await grants()).toEqual([{ direct: false, unrelated: true, trigger_owner: true }]);
+      }
+      throw rollback;
+    }, { timeout: 30000 })).rejects.toBe(rollback);
+    const [app] = await db.$queryRaw<Array<{ direct: boolean }>>`
+      SELECT has_sequence_privilege(current_user, 'public.audit_recording_order_seq', 'SELECT,USAGE,UPDATE') AS direct`;
+    expect(app.direct).toBe(false);
+  });
+
   it("separates source, statement and insertion time across nested reads, bulk writes and direct SQL", async () => {
     const request = randomUUID(), delayed = new Date("2020-01-01T00:00:00Z");
     await withTenant(db, org, async tx => {
